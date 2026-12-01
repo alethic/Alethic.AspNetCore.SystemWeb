@@ -1,0 +1,213 @@
+name: huygens
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this build to nuget.org, then create the GitHub release if one does not exist.
+        type: boolean
+        default: false
+  push:
+    branches:
+    - main
+    - develop
+  # Every pull request, whatever its base, so a pull request stacked on another's branch is checked too.
+  pull_request:
+  # A release publishes when it is published: GitHub sends no event when a draft is created. Its tag must be the
+  # version GitVersion computes for the tagged commit (its semVer, exactly, with no 'v' prefix); the build refuses any
+  # other tag, so the release, its tag and the package always carry one version.
+  release:
+    types:
+    - published
+
+permissions:
+  contents: read
+
+# System.Web, and so everything Huygens does, runs only on Windows: every job runs there.
+jobs:
+  build:
+    name: Build
+    runs-on: windows-2025
+    steps:
+    - name: Checkout Source
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - name: Setup .NET 10.0
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+    - name: Install GitVersion
+      uses: gittools/actions/gitversion/setup@v4
+      with:
+        versionSpec: 6.x
+    - name: Execute GitVersion
+      id: GitVersion
+      uses: gittools/actions/gitversion/execute@v4
+    - name: Check Release Tag
+      if: github.event_name == 'release'
+      shell: bash
+      env:
+        TAG: ${{ github.event.release.tag_name }}
+        SEMVER: ${{ steps.GitVersion.outputs.semVer }}
+      run: |
+        if [ "$TAG" != "$SEMVER" ]; then
+          echo "::error::The release's tag '$TAG' is not the version GitVersion computes for it, '$SEMVER'. Release tags must be GitVersion's semVer exactly, with no 'v' prefix."
+          exit 1
+        fi
+    - name: NuGet Restore
+      run: dotnet restore Huygens.slnx
+    - name: Build
+      shell: pwsh
+      run: |
+        dotnet msbuild /m /bl `
+          /p:Configuration="Release" `
+          /p:Platform="Any CPU" `
+          /p:PreReleaseLabel=$env:GitVersion_PreReleaseLabel `
+          /p:PreReleaseNumber=$env:GitVersion_WeightedPreReleaseNumber `
+          /p:Version=$env:GitVersion_FullSemVer `
+          /p:AssemblyVersion=$env:GitVersion_AssemblySemVer `
+          /p:InformationalVersion=$env:GitVersion_InformationalVersion `
+          /p:FileVersion=$env:GitVersion_AssemblySemFileVer `
+          /p:PackageVersion=$env:GitVersion_FullSemVer `
+          /p:RepositoryUrl="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" `
+          /p:PackageProjectUrl="$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY" `
+          /p:BuildInParallel=true `
+          /p:ContinuousIntegrationBuild=true `
+          Huygens.dist.msbuildproj
+    # The sample is not packed or run here; building it keeps a change that breaks it from passing CI.
+    - name: Build Sample
+      run: dotnet build src/Huygens.Sample/Huygens.Sample.csproj --no-restore -c Release -p:ContinuousIntegrationBuild=true
+    - name: Upload MSBuild Log
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: msbuild.binlog
+        path: msbuild.binlog
+    - name: Upload NuGet Packages
+      uses: actions/upload-artifact@v7
+      with:
+        name: nuget
+        path: dist/nuget
+    - name: Upload Tests
+      uses: actions/upload-artifact@v7
+      with:
+        name: tests
+        path: dist/tests
+  test:
+    strategy:
+      # Let every suite finish when one fails.
+      fail-fast: false
+      matrix:
+        tfm:
+        - net48
+        - net10.0
+    name: Test (Huygens.Tests:${{ matrix.tfm }}:win-x64)
+    needs:
+    - build
+    runs-on: windows-2025
+    steps:
+    - name: Setup .NET 10.0
+      if: matrix.tfm == 'net10.0'
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+    - name: Download Tests
+      uses: actions/download-artifact@v8
+      with:
+        name: tests
+        path: tests
+    # Each target's suite is its own runner: an executable, for .NET Framework and .NET 10 alike.
+    - name: Execute Tests
+      timeout-minutes: 30
+      shell: pwsh
+      run: |
+        $tfm = "${{ matrix.tfm }}"
+        $runner = "tests/Huygens.Tests/$tfm/Huygens.Tests.exe"
+        if (-not (Test-Path $runner)) {
+            # a suite that finds nothing to run is a broken artifact, not a pass
+            Write-Error "No test runner at $runner."
+            exit 1
+        }
+
+        New-Item -ItemType Directory -Force TestResults | Out-Null
+        & $runner -xml "TestResults/Huygens.Tests--$tfm--win-x64.xml"
+        exit $LASTEXITCODE
+    - name: Upload Test Results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: TestResults--${{ matrix.tfm }}
+        path: TestResults
+  release:
+    name: Release
+    if: github.event_name != 'pull_request'
+    needs:
+    - test
+    runs-on: ubuntu-24.04
+    # id-token lets the NuGet login step trade the job's OIDC token for a short-lived nuget.org API key.
+    # Naming any permission drops the others to none, so the release needs contents listed.
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      # Gates both the nuget.org push and the GitHub release: true for a published release, or for a manual run with
+      # publish checked (from any ref, a tag included).
+      PUBLISH: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish == true) }}
+      # The GitHub release's tag: the published release's own tag (the build checked that it is GitVersion's
+      # version), else the version GitVersion computes.
+      RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+    steps:
+    - name: Checkout Source
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - name: Setup .NET 10.0
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+    - name: Install GitVersion
+      uses: gittools/actions/gitversion/setup@v4
+      with:
+        versionSpec: 6.x
+    - name: Execute GitVersion
+      id: GitVersion
+      uses: gittools/actions/gitversion/execute@v4
+    - name: Download NuGet Packages
+      uses: actions/download-artifact@v8
+      with:
+        name: nuget
+        path: dist/nuget
+    # Trusted publishing: no stored key. NUGET_USER is the nuget.org username, not an organization, that
+    # created the trusted publishing policy for this repository and workflow.
+    - name: NuGet Login
+      if: env.PUBLISH == 'true'
+      id: NuGetLogin
+      uses: NuGet/login@v1
+      with:
+        user: ${{ secrets.NUGET_USER }}
+    # --skip-duplicate makes pushing a version nuget.org already has a no-op.
+    - name: Push NuGet
+      if: env.PUBLISH == 'true'
+      shell: pwsh
+      run: dotnet nuget push dist/nuget/*.nupkg --source $env:NUGET_REPOS --api-key $env:NUGET_TOKEN --skip-duplicate
+      env:
+        NUGET_REPOS: https://api.nuget.org/v3/index.json
+        NUGET_TOKEN: ${{ steps.NuGetLogin.outputs.NUGET_API_KEY }}
+    # After the nuget.org push, so a failed push in a manual publish creates no tag or release. A published release
+    # exists before the run starts; if the push fails, it stays without packages until a re-run. `commit` lets the
+    # action create the tag when it does not exist. When the release already exists (a published release or a re-run)
+    # it is updated in place, keeping hand-written notes and replacing the packages.
+    - name: Create Release
+      if: env.PUBLISH == 'true'
+      uses: ncipollo/release-action@v1
+      with:
+        tag: ${{ env.RELEASE_TAG || steps.GitVersion.outputs.semVer }}
+        commit: ${{ github.sha }}
+        allowUpdates: true
+        omitBodyDuringUpdate: true
+        replacesArtifacts: true
+        artifacts: dist/nuget/*.nupkg,dist/nuget/*.snupkg
+        prerelease: ${{ contains(steps.GitVersion.outputs.semVer, '-') }}
+        makeLatest: ${{ !contains(steps.GitVersion.outputs.semVer, '-') }}
+        token: ${{ secrets.GITHUB_TOKEN }}

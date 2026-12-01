@@ -1,0 +1,13 @@
+<Project>
+
+    <!--
+        Huygens runs System.Web in the .NET Framework runtime, which on .NET 10 it loads into the application's own
+        process. That runtime's exception handling violates CET hardware shadow stacks, which .NET 9 and later turn on
+        for an application's apphost by default, and Windows ends the process the first time it catches an exception.
+        So turn them off, unless the application has decided for itself. Ignored by .NET Framework projects.
+    -->
+    <PropertyGroup>
+        <CetCompat Condition=" '$(CetCompat)' == '' ">false</CetCompat>
+    </PropertyGroup>
+
+</Project>

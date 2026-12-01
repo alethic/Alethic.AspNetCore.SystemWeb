@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+        The .NET Framework half of Huygens: it runs inside the .NET Framework runtime, in the default AppDomain and in
+        each ASP.NET AppDomain. It is not a package of its own: Huygens embeds it, and at startup writes it into the
+        site's bin folder, the only place an ASP.NET AppDomain loads application assemblies from. So it depends on
+        nothing but the framework.
+    -->
+    <PropertyGroup>
+        <TargetFramework>net48</TargetFramework>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <IsPackable>false</IsPackable>
+        <RootNamespace>Huygens.SystemWeb</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Reference Include="System.Web" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Compile Include="..\Huygens\Interop\NativeTables.cs" Link="Interop\NativeTables.cs" />
+    </ItemGroup>
+
+</Project>

@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net48;net10.0</TargetFrameworks>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <Description>Serves classic ASP.NET (System.Web) applications from Kestrel, in-process, without IIS or HTTP.sys, on .NET Framework 4.8 and on .NET 10. On .NET 10 the .NET Framework runtime is loaded into the same process to run System.Web.</Description>
+        <PackageTags>aspnet;system.web;webforms;kestrel;iis;legacy;migration</PackageTags>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+    </PropertyGroup>
+
+    <!-- Kestrel and hosting per target: ASP.NET Core 2.3 on .NET Framework, the shared framework on .NET 10. -->
+    <ItemGroup Condition=" '$(TargetFramework)' == 'net10.0' ">
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <!--
+        The .NET Framework half runs inside the .NET Framework runtime, not in this assembly's process space as a
+        reference: build it, and embed it. At startup it is written out and loaded from there.
+    -->
+    <ItemGroup>
+        <ProjectReference Include="..\Huygens.SystemWeb\Huygens.SystemWeb.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" SetTargetFramework="TargetFramework=net48" PrivateAssets="all" />
+    </ItemGroup>
+
+    <Target Name="EmbedSystemWebAssembly" BeforeTargets="PrepareResourceNames">
+        <MSBuild Projects="..\Huygens.SystemWeb\Huygens.SystemWeb.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);TargetFramework=net48">
+            <Output TaskParameter="TargetOutputs" ItemName="_SystemWebAssembly" />
+        </MSBuild>
+        <ItemGroup>
+            <EmbeddedResource Include="@(_SystemWebAssembly)" LogicalName="Huygens.SystemWeb.dll" WithCulture="false" Type="Non-Resx" />
+            <EmbeddedResource Include="@(_SystemWebAssembly->'%(RootDir)%(Directory)%(Filename).pdb')" LogicalName="Huygens.SystemWeb.pdb" WithCulture="false" Type="Non-Resx" />
+        </ItemGroup>
+    </Target>
+
+    <!--
+        Applications on .NET 9 and later opt into CET hardware shadow stacks by default, which the .NET Framework runtime's
+        exception handling violates. This props file turns them off in the application referencing the package, unless
+        it sets CetCompat itself.
+    -->
+    <ItemGroup>
+        <None Include="buildTransitive\Huygens.props" Pack="true" PackagePath="build\;buildTransitive\" />
+    </ItemGroup>
+
+    <!-- The package page's readme is this project's README.md; the repository's README.md is the GitHub page. -->
+    <ItemGroup>
+        <None Remove="README.md" />
+        <None Include="README.md" Pack="true" PackagePath="\" />
+        <None Include="..\..\LICENSE" Pack="true" PackagePath="\" Visible="false" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Huygens.Tests" />
+    </ItemGroup>
+
+    <!-- WebUtilities is referenced directly to lift Kestrel 2.3.14's 2.3.12, which has a published advisory. -->
+    <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+      <PackageReference Include="Microsoft.AspNetCore.Hosting" Version="2.3.14" />
+      <PackageReference Include="Microsoft.AspNetCore.Server.Kestrel" Version="2.3.14" />
+      <PackageReference Include="Microsoft.AspNetCore.WebUtilities" Version="2.3.14" />
+      <PackageReference Include="System.Threading.Channels" Version="11.0.0" />
+    </ItemGroup>
+
+</Project>
