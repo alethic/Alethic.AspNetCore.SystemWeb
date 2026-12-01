@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web.Hosting;
@@ -43,8 +45,8 @@ public static unsafe class NativeEntry
         {
             // the host loads this assembly by path; let name lookups, remoting's among them, find it too
             var self = typeof(NativeEntry).Assembly;
-            var prefix = self.GetName().Name + ",";
-            AppDomain.CurrentDomain.AssemblyResolve += (s, e) => e.Name.StartsWith(prefix, StringComparison.Ordinal) ? self : null;
+            var identity = self.GetName();
+            AppDomain.CurrentDomain.AssemblyResolve += (s, e) => Matches(e.Name, identity) ? self : null;
 
             bridge = (NativeBridgeTable*)new IntPtr(long.Parse(argument, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
             HostCallbacks.Initialize(bridge);
@@ -61,6 +63,29 @@ public static unsafe class NativeEntry
         {
             HostCallbacks.Log(HostCallbacks.Error, "Bootstrap failed: " + e);
             return Marshal.GetHRForException(e);
+        }
+    }
+
+    /// <summary>
+    /// Whether a requested assembly name is this assembly: the same simple name, and the same version and public key
+    /// token where the request gives them. A different Huygens in the same process resolves its own.
+    /// </summary>
+    static bool Matches(string requested, AssemblyName identity)
+    {
+        try
+        {
+            var name = new AssemblyName(requested);
+            if (!string.Equals(name.Name, identity.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (name.Version != null && name.Version != identity.Version)
+                return false;
+
+            var token = name.GetPublicKeyToken();
+            return token == null || token.SequenceEqual(identity.GetPublicKeyToken() ?? Array.Empty<byte>());
+        }
+        catch
+        {
+            return false;
         }
     }
 

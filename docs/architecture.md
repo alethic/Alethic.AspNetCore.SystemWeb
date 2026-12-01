@@ -29,6 +29,10 @@ Huygens serves a classic ASP.NET (System.Web) application from Kestrel, in the s
   At startup Huygens checks it is the same version as itself, and copies it into the application's `bin` folder, the
   only place an ASP.NET AppDomain loads application assemblies from. It depends on nothing but the framework, so that
   copy brings no other assemblies into the application's `bin`.
+- **Both are strong-named**, like every assembly in the repository, with the checked-in `Huygens.snk`. An ASP.NET
+  AppDomain loads `Huygens.SystemWeb` by its full identity, and the default AppDomain's `AssemblyResolve` handler
+  answers only for the same name, version and public key token, so two versions of Huygens in one process each keep
+  their own.
 
 ## Starting
 

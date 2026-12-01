@@ -42,6 +42,9 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - **Never `Marshal.GetDelegateForFunctionPointer` on the bridge's pointers.** In a .NET Framework host both sides share
   one runtime, and .NET Framework hands back the original delegate, of the other side's type. Call through C#
   function pointers (`delegate* unmanaged[Stdcall]`), which compile for net48 too.
+- **Every assembly is strong-named** with `Huygens.snk`, which is checked in: a strong name is an identity, not a
+  secret. `Directory.Build.props` signs every project and sets `PublicKey`, which `InternalsVisibleTo` items pick up,
+  so they need no key of their own. `NativeEntry`'s `AssemblyResolve` handler answers only for its own identity.
 - **Create ASP.NET AppDomains one at a time.** `ApplicationManager.CreateObject` writes the default AppDomain's data
   store, a plain `Dictionary`; two at once corrupt it for the rest of the process. `NativeEntry` holds a lock.
 - Adding a package: `dotnet add package`, with `--framework net48` for the .NET Framework side of `Huygens`. When the

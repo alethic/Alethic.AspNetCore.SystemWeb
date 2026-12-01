@@ -1,5 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+*.snk binary
 
 # Custom for Visual Studio
 *.cs     eol=crlf diff=csharp
