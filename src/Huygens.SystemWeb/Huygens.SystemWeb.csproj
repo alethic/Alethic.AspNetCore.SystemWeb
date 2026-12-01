@@ -2,14 +2,21 @@
 
     <!--
         The .NET Framework half of Huygens: it runs inside the .NET Framework runtime, in the default AppDomain and in
-        each ASP.NET AppDomain. It is not a package of its own: Huygens embeds it, and at startup writes it into the
-        site's bin folder, the only place an ASP.NET AppDomain loads application assemblies from. So it depends on
-        nothing but the framework.
+        each ASP.NET AppDomain. It is not a package of its own: the Huygens package carries it in a huygens folder, which
+        lands beside the application, and at startup Huygens copies it into the site's bin folder, the only place an
+        ASP.NET AppDomain loads application assemblies from. So it depends on nothing but the framework.
+    -->
+    <!--
+        TargetFrameworks, plural, though there is one: Huygens references this project with TargetFramework=net48 set,
+        and only a multi-targeting project gives the solution's build of it that same inner build. Singular, the two
+        would be separate instances compiling into the same folder at once.
     -->
     <PropertyGroup>
-        <TargetFramework>net48</TargetFramework>
+        <TargetFrameworks>net48</TargetFrameworks>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <IsPackable>false</IsPackable>
+        <!-- nothing here is anyone's API: Huygens loads it at runtime, nobody compiles against it -->
+        <GenerateDocumentationFile>false</GenerateDocumentationFile>
         <RootNamespace>Huygens.SystemWeb</RootNamespace>
     </PropertyGroup>
 
@@ -18,7 +25,9 @@
     </ItemGroup>
 
     <ItemGroup>
-        <Compile Include="..\Huygens\Interop\NativeTables.cs" Link="Interop\NativeTables.cs" />
+        <!-- the bridge's two tables, shared with Huygens so both sides compile one layout -->
+        <Compile Include="..\Huygens\Interop\NativeBridgeTable.cs" Link="Interop\NativeBridgeTable.cs" />
+        <Compile Include="..\Huygens\Interop\NativeHostTable.cs" Link="Interop\NativeHostTable.cs" />
     </ItemGroup>
 
 </Project>

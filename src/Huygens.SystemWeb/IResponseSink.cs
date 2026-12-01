@@ -1,27 +1,24 @@
-namespace Huygens.SystemWeb
+namespace Huygens.SystemWeb;
+
+/// <summary>
+/// Receives what ASP.NET produces for one request.
+/// </summary>
+interface IResponseSink
 {
 
     /// <summary>
-    /// Receives what ASP.NET produces for one request.
+    /// Sends what ASP.NET produced since the last flush.
     /// </summary>
-    interface IResponseSink
-    {
+    /// <param name="statusCode">The status code, on the first call only; <c>0</c> once the head is sent.</param>
+    /// <param name="reasonPhrase">The reason phrase, on the first call only.</param>
+    /// <param name="headerNames">Response header names, on the first call only.</param>
+    /// <param name="headerValues">Response header values, on the first call only.</param>
+    /// <param name="body">Body bytes, or <c>null</c>.</param>
+    /// <param name="endOfRequest">Whether ASP.NET has finished the request.</param>
+    void Flush(int statusCode, string? reasonPhrase, string[]? headerNames, string[]? headerValues, byte[]? body, bool endOfRequest);
 
-        /// <summary>
-        /// Sends what ASP.NET produced since the last flush.
-        /// </summary>
-        /// <param name="statusCode">The status code, on the first call only; <c>0</c> once the head is sent.</param>
-        /// <param name="reasonPhrase">The reason phrase, on the first call only.</param>
-        /// <param name="headerNames">Response header names, on the first call only.</param>
-        /// <param name="headerValues">Response header values, on the first call only.</param>
-        /// <param name="body">Body bytes, or <c>null</c>.</param>
-        /// <param name="endOfRequest">Whether ASP.NET has finished the request.</param>
-        void Flush(int statusCode, string? reasonPhrase, string[]? headerNames, string[]? headerValues, byte[]? body, bool endOfRequest);
+    bool IsClientConnected();
 
-        bool IsClientConnected();
-
-        void CloseConnection();
-
-    }
+    void CloseConnection();
 
 }

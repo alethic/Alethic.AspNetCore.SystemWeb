@@ -11,244 +11,241 @@ using System.Runtime.CompilerServices;
 using System.Reflection;
 #endif
 
-namespace Huygens.Interop
+namespace Huygens.Interop;
+
+/// <summary>
+/// The host's half of the native bridge, one per process: the .NET Framework runtime, and the bridge into it, can
+/// be started only once. Owns the bridge table and the callbacks the .NET Framework side calls.
+/// </summary>
+static unsafe class HostBridge
 {
 
+    const string EntryType = "Huygens.SystemWeb.NativeEntry";
+    const string EntryMethod = "Bootstrap";
+
+    static readonly object startLock = new object();
+    static readonly ConcurrentDictionary<long, HostSlot> slots = new ConcurrentDictionary<long, HostSlot>();
+    static NativeBridgeTable* table;
+    static long nextToken;
+    static volatile ILogger? logger;
+    static volatile ILogger? frameworkLogger;
+
     /// <summary>
-    /// The host's half of the native bridge, one per process: the .NET Framework runtime, and the bridge into it, can
-    /// be started only once. Owns the bridge table and the callbacks the .NET Framework side calls.
+    /// Starts the bridge, once per process: on .NET Framework by loading the .NET Framework half into this
+    /// process's default AppDomain, on .NET 10 by first starting the .NET Framework runtime beside .NET 10.
     /// </summary>
-    static unsafe class HostBridge
+    public static void EnsureStarted(ILoggerFactory loggerFactory)
     {
+        // the latest host's loggers; the bridge outlives any one of them
+        logger = loggerFactory.CreateLogger("Huygens");
+        frameworkLogger = loggerFactory.CreateLogger("Huygens.SystemWeb");
 
-        const string EntryType = "Huygens.SystemWeb.NativeEntry";
-        const string EntryMethod = "Bootstrap";
+        if (table != null)
+            return;
 
-        static readonly object startLock = new object();
-        static readonly ConcurrentDictionary<long, HostSlot> slots = new ConcurrentDictionary<long, HostSlot>();
-        static NativeBridgeTable* table;
-        static long nextToken;
-        static volatile ILogger? logger;
-        static volatile ILogger? frameworkLogger;
-
-        /// <summary>
-        /// Starts the bridge, once per process: on .NET Framework by loading the .NET Framework half into this
-        /// process's default AppDomain, on .NET 10 by first starting the .NET Framework runtime beside .NET 10.
-        /// </summary>
-        public static void EnsureStarted(ILoggerFactory loggerFactory)
+        lock (startLock)
         {
-            // the latest host's loggers; the bridge outlives any one of them
-            logger = loggerFactory.CreateLogger("Huygens");
-            frameworkLogger = loggerFactory.CreateLogger("Huygens.SystemWeb");
-
             if (table != null)
                 return;
 
-            lock (startLock)
-            {
-                if (table != null)
-                    return;
+            var t = (NativeBridgeTable*)Marshal.AllocHGlobal(sizeof(NativeBridgeTable));
+            *t = default;
+            SetCallbacks(t);
 
-                var t = (NativeBridgeTable*)Marshal.AllocHGlobal(sizeof(NativeBridgeTable));
-                *t = default;
-                SetCallbacks(t);
-
-                var assemblyPath = SystemWebAssembly.ExtractToCache();
-                var argument = ((long)t).ToString("x", CultureInfo.InvariantCulture);
+            var assemblyPath = SystemWebAssembly.Path;
+            var argument = ((long)t).ToString("x", CultureInfo.InvariantCulture);
 #if NET
-                FrameworkRuntime.Start();
-                var hr = FrameworkRuntime.ExecuteInDefaultAppDomain(assemblyPath, EntryType, EntryMethod, argument);
+            FrameworkRuntime.Start();
+            var hr = FrameworkRuntime.ExecuteInDefaultAppDomain(assemblyPath, EntryType, EntryMethod, argument);
 #else
-                var entry = Assembly.LoadFrom(assemblyPath).GetType(EntryType, true)!.GetMethod(EntryMethod)!;
-                var hr = (int)entry.Invoke(null, new object[] { argument })!;
+            var entry = Assembly.LoadFrom(assemblyPath).GetType(EntryType, true)!.GetMethod(EntryMethod)!;
+            var hr = (int)entry.Invoke(null, new object[] { argument })!;
 #endif
-                if (hr != 0)
-                    throw new InvalidOperationException($"Starting the System.Web bridge failed: 0x{hr:X8}.", Marshal.GetExceptionForHR(hr));
-
-                table = t;
-            }
-        }
-
-        /// <summary>
-        /// Creates an ASP.NET AppDomain for an application.
-        /// </summary>
-        public static HostSlot CreateHost(string physicalPath, string virtualPath)
-        {
-            var slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
-            slots[slot.Token] = slot;
-
-            int hr;
-            fixed (char* p = physicalPath)
-            fixed (char* v = virtualPath)
-                hr = ((delegate* unmanaged[Stdcall]<char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, slot.Table);
-
             if (hr != 0)
-            {
-                slots.TryRemove(slot.Token, out _);
-                throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
-            }
+                throw new InvalidOperationException($"Starting the System.Web bridge failed: 0x{hr:X8}.", Marshal.GetExceptionForHR(hr));
 
-            return slot;
+            table = t;
+        }
+    }
+
+    /// <summary>
+    /// Creates an ASP.NET AppDomain for an application.
+    /// </summary>
+    public static HostSlot CreateHost(string physicalPath, string virtualPath)
+    {
+        var slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
+        slots[slot.Token] = slot;
+
+        int hr;
+        fixed (char* p = physicalPath)
+        fixed (char* v = virtualPath)
+            hr = ((delegate* unmanaged[Stdcall]<char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, slot.Table);
+
+        if (hr != 0)
+        {
+            slots.TryRemove(slot.Token, out _);
+            throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
         }
 
-        /// <summary>
-        /// Starts unloading an ASP.NET AppDomain; <see cref="HostSlot.Unloaded"/> completes when it has gone.
-        /// </summary>
-        public static void StopHost(HostSlot slot) => ((delegate* unmanaged[Stdcall]<long, void>)table->StopHost)(slot.Token);
+        return slot;
+    }
 
-        #region Callbacks
+    /// <summary>
+    /// Starts unloading an ASP.NET AppDomain; <see cref="HostSlot.Unloaded"/> completes when it has gone.
+    /// </summary>
+    public static void StopHost(HostSlot slot) => ((delegate* unmanaged[Stdcall]<long, void>)table->StopHost)(slot.Token);
 
-        // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code.
+    #region Callbacks
 
-        static void OnFlush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest)
+    // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code.
+
+    static void OnFlush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest)
+    {
+        try
         {
-            try
-            {
-                RequestState.FromId(request).OnFlush(statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest != 0);
-            }
-            catch (Exception e)
-            {
-                logger?.LogError(e, "Receiving a response from ASP.NET failed.");
-            }
+            RequestState.FromId(request).OnFlush(statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest != 0);
         }
-
-        static int OnIsClientConnected(long request)
+        catch (Exception e)
         {
-            try
-            {
-                return RequestState.FromId(request).IsClientConnected ? 1 : 0;
-            }
-            catch
-            {
-                return 0;
-            }
+            logger?.LogError(e, "Receiving a response from ASP.NET failed.");
         }
+    }
 
-        static int OnCloseConnection(long request)
+    static int OnIsClientConnected(long request)
+    {
+        try
         {
-            try
-            {
-                RequestState.FromId(request).Abort();
-            }
-            catch
-            {
-
-            }
-
+            return RequestState.FromId(request).IsClientConnected ? 1 : 0;
+        }
+        catch
+        {
             return 0;
         }
+    }
 
-        static int OnHostStopping(long token)
+    static int OnCloseConnection(long request)
+    {
+        try
         {
-            try
-            {
-                if (!slots.TryGetValue(token, out var slot))
-                    return 0;
+            RequestState.FromId(request).Abort();
+        }
+        catch
+        {
 
-                var active = slot.Retire();
-                logger?.LogDebug("ASP.NET AppDomain for host {Token} retired with {Active} call(s) into it still running.", token, active);
-                return active;
-            }
-            catch
-            {
+        }
+
+        return 0;
+    }
+
+    static int OnHostStopping(long token)
+    {
+        try
+        {
+            if (!slots.TryGetValue(token, out var slot))
                 return 0;
-            }
-        }
 
-        static void OnHostUnloaded(long token)
+            var active = slot.Retire();
+            logger?.LogDebug("ASP.NET AppDomain for host {Token} retired with {Active} call(s) into it still running.", token, active);
+            return active;
+        }
+        catch
         {
-            try
-            {
-                if (slots.TryRemove(token, out var slot))
-                {
-                    slot.OnUnloaded();
-                    logger?.LogDebug("ASP.NET AppDomain for host {Token} unloaded.", token);
-                }
-            }
-            catch
-            {
-
-            }
+            return 0;
         }
+    }
 
-        static void OnLog(int level, char* message, int length)
+    static void OnHostUnloaded(long token)
+    {
+        try
         {
-            try
+            if (slots.TryRemove(token, out var slot))
             {
-                frameworkLogger?.Log((LogLevel)level, "{Message}", new string(message, 0, length));
-            }
-            catch
-            {
-
+                slot.OnUnloaded();
+                logger?.LogDebug("ASP.NET AppDomain for host {Token} unloaded.", token);
             }
         }
+        catch
+        {
+
+        }
+    }
+
+    static void OnLog(int level, char* message, int length)
+    {
+        try
+        {
+            frameworkLogger?.Log((LogLevel)level, "{Message}", new string(message, 0, length));
+        }
+        catch
+        {
+
+        }
+    }
 
 #if NET
 
-        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-        static void Flush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest) => OnFlush(request, statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static void Flush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest) => OnFlush(request, statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest);
 
-        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-        static int IsClientConnected(long request) => OnIsClientConnected(request);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int IsClientConnected(long request) => OnIsClientConnected(request);
 
-        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-        static int CloseConnection(long request) => OnCloseConnection(request);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int CloseConnection(long request) => OnCloseConnection(request);
 
-        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-        static int HostStopping(long token) => OnHostStopping(token);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int HostStopping(long token) => OnHostStopping(token);
 
-        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-        static void HostUnloaded(long token) => OnHostUnloaded(token);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static void HostUnloaded(long token) => OnHostUnloaded(token);
 
-        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-        static void Log(int level, char* message, int length) => OnLog(level, message, length);
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static void Log(int level, char* message, int length) => OnLog(level, message, length);
 
-        static void SetCallbacks(NativeBridgeTable* t)
-        {
-            t->Flush = (IntPtr)(delegate* unmanaged[Stdcall]<long, int, char*, int, char*, int, byte*, int, int, void>)&Flush;
-            t->IsClientConnected = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&IsClientConnected;
-            t->CloseConnection = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&CloseConnection;
-            t->HostStopping = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&HostStopping;
-            t->HostUnloaded = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostUnloaded;
-            t->Log = (IntPtr)(delegate* unmanaged[Stdcall]<int, char*, int, void>)&Log;
-        }
+    static void SetCallbacks(NativeBridgeTable* t)
+    {
+        t->Flush = (IntPtr)(delegate* unmanaged[Stdcall]<long, int, char*, int, char*, int, byte*, int, int, void>)&Flush;
+        t->IsClientConnected = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&IsClientConnected;
+        t->CloseConnection = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&CloseConnection;
+        t->HostStopping = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&HostStopping;
+        t->HostUnloaded = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostUnloaded;
+        t->Log = (IntPtr)(delegate* unmanaged[Stdcall]<int, char*, int, void>)&Log;
+    }
 
 #else
 
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        delegate void FlushCallback(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate void FlushCallback(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest);
 
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        delegate int LongCallback(long value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int LongCallback(long value);
 
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        delegate void TokenCallback(long token);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate void TokenCallback(long token);
 
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        delegate void LogCallback(int level, char* message, int length);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate void LogCallback(int level, char* message, int length);
 
-        // the delegates behind the published pointers live as long as the process
-        static readonly FlushCallback flush = OnFlush;
-        static readonly LongCallback isClientConnected = OnIsClientConnected;
-        static readonly LongCallback closeConnection = OnCloseConnection;
-        static readonly LongCallback hostStopping = OnHostStopping;
-        static readonly TokenCallback hostUnloaded = OnHostUnloaded;
-        static readonly LogCallback log = OnLog;
+    // the delegates behind the published pointers live as long as the process
+    static readonly FlushCallback flush = OnFlush;
+    static readonly LongCallback isClientConnected = OnIsClientConnected;
+    static readonly LongCallback closeConnection = OnCloseConnection;
+    static readonly LongCallback hostStopping = OnHostStopping;
+    static readonly TokenCallback hostUnloaded = OnHostUnloaded;
+    static readonly LogCallback log = OnLog;
 
-        static void SetCallbacks(NativeBridgeTable* t)
-        {
-            t->Flush = Marshal.GetFunctionPointerForDelegate(flush);
-            t->IsClientConnected = Marshal.GetFunctionPointerForDelegate(isClientConnected);
-            t->CloseConnection = Marshal.GetFunctionPointerForDelegate(closeConnection);
-            t->HostStopping = Marshal.GetFunctionPointerForDelegate(hostStopping);
-            t->HostUnloaded = Marshal.GetFunctionPointerForDelegate(hostUnloaded);
-            t->Log = Marshal.GetFunctionPointerForDelegate(log);
-        }
+    static void SetCallbacks(NativeBridgeTable* t)
+    {
+        t->Flush = Marshal.GetFunctionPointerForDelegate(flush);
+        t->IsClientConnected = Marshal.GetFunctionPointerForDelegate(isClientConnected);
+        t->CloseConnection = Marshal.GetFunctionPointerForDelegate(closeConnection);
+        t->HostStopping = Marshal.GetFunctionPointerForDelegate(hostStopping);
+        t->HostUnloaded = Marshal.GetFunctionPointerForDelegate(hostUnloaded);
+        t->Log = Marshal.GetFunctionPointerForDelegate(log);
+    }
 
 #endif
 
-        #endregion
-
-    }
+    #endregion
 
 }

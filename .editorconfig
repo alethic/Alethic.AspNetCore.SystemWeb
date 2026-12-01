@@ -70,6 +70,7 @@ csharp_style_pattern_matching_over_as_with_null_check = true:suggestion
 
 # 'using' directive placement
 csharp_using_directive_placement = outside_namespace:suggestion
+csharp_style_namespace_declarations = file_scoped:warning
 
 [*.{xml,csproj,props,targets,config}]
 indent_style = space

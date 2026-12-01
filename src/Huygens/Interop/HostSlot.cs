@@ -3,111 +3,118 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Huygens.Interop
+namespace Huygens.Interop;
+
+/// <summary>
+/// One ASP.NET AppDomain's entry points, and a count of the calls into it under way.
+/// </summary>
+/// <remarks>
+/// Calling an entry point after its AppDomain unloads would bring the process down. So once ASP.NET says the
+/// AppDomain is going (<see cref="Retire"/>) no new call starts, and the AppDomain is let go only when the last
+/// running call returns.
+/// </remarks>
+sealed unsafe class HostSlot
 {
 
-    /// <summary>
-    /// One ASP.NET AppDomain's entry points, and a count of the calls into it under way.
-    /// </summary>
-    /// <remarks>
-    /// Calling an entry point after its AppDomain unloads would bring the process down. So once ASP.NET says the
-    /// AppDomain is going (<see cref="Retire"/>) no new call starts, and the AppDomain is let go only when the last
-    /// running call returns.
-    /// </remarks>
-    sealed unsafe class HostSlot
+    const int RetiredFlag = 1 << 30;
+
+    readonly TaskCompletionSource<bool> unloaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    int state;
+    int released;
+
+    public HostSlot(long token)
     {
+        Token = token;
 
-        const int RetiredFlag = 1 << 30;
+        // freed never: a call may still be on its way through it while the AppDomain goes, and it is small
+        Table = (NativeHostTable*)Marshal.AllocHGlobal(sizeof(NativeHostTable));
+        *Table = default;
+        Table->Token = token;
+    }
 
-        readonly TaskCompletionSource<bool> unloaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int state;
-        int released;
+    public long Token { get; }
 
-        public HostSlot(long token)
+    public NativeHostTable* Table { get; }
+
+    public bool IsRetired => (Volatile.Read(ref state) & RetiredFlag) != 0;
+
+    /// <summary>
+    /// Completes when the AppDomain has unloaded.
+    /// </summary>
+    public Task Unloaded => unloaded.Task;
+
+    /// <summary>
+    /// Starts a call, unless the AppDomain is going.
+    /// </summary>
+    public bool TryEnter()
+    {
+        while (true)
         {
-            Token = token;
+            var s = Volatile.Read(ref state);
+            if ((s & RetiredFlag) != 0)
+                return false;
 
-            // freed never: a call may still be on its way through it while the AppDomain goes, and it is small
-            Table = (NativeHostTable*)Marshal.AllocHGlobal(sizeof(NativeHostTable));
-            *Table = default;
-            Table->Token = token;
+            if (Interlocked.CompareExchange(ref state, s + 1, s) == s)
+                return true;
         }
+    }
 
-        public long Token { get; }
+    /// <summary>
+    /// Ends a call. The last one out of a retired AppDomain lets it go.
+    /// </summary>
+    public void Exit()
+    {
+        if (Interlocked.Decrement(ref state) == RetiredFlag && Interlocked.Exchange(ref released, 1) == 0)
+            ((delegate* unmanaged[Stdcall]<void>)Table->Release)();
+    }
 
-        public NativeHostTable* Table { get; }
+    /// <summary>
+    /// ASP.NET says the AppDomain is going. Returns the calls still running; if none, ASP.NET lets it go itself.
+    /// </summary>
+    public int Retire()
+    {
+        var active = InterlockedOr(ref state, RetiredFlag) & ~RetiredFlag;
+        if (active == 0)
+            Interlocked.Exchange(ref released, 1);
 
-        public bool IsRetired => (Volatile.Read(ref state) & RetiredFlag) != 0;
+        return active;
+    }
 
-        /// <summary>Completes when the AppDomain has unloaded.</summary>
-        public Task Unloaded => unloaded.Task;
+    /// <summary>
+    /// The AppDomain refused a request because it is going. Called while still inside a call, so that call's
+    /// <see cref="Exit"/> lets it go.
+    /// </summary>
+    public void MarkRetired() => InterlockedOr(ref state, RetiredFlag);
 
-        /// <summary>Starts a call, unless the AppDomain is going.</summary>
-        public bool TryEnter()
-        {
-            while (true)
-            {
-                var s = Volatile.Read(ref state);
-                if ((s & RetiredFlag) != 0)
-                    return false;
+    /// <summary>
+    /// The AppDomain has unloaded.
+    /// </summary>
+    public void OnUnloaded()
+    {
+        InterlockedOr(ref state, RetiredFlag);
+        unloaded.TrySetResult(true);
+    }
 
-                if (Interlocked.CompareExchange(ref state, s + 1, s) == s)
-                    return true;
-            }
-        }
+    /// <summary>
+    /// Hands a request to ASP.NET: 1 accepted, 0 refused because the AppDomain is going, -1 failed.
+    /// </summary>
+    public int ProcessRequest(byte* request, int length, long id) => ((delegate* unmanaged[Stdcall]<byte*, int, long, int>)Table->ProcessRequest)(request, length, id);
 
-        /// <summary>Ends a call. The last one out of a retired AppDomain lets it go.</summary>
-        public void Exit()
-        {
-            if (Interlocked.Decrement(ref state) == RetiredFlag && Interlocked.Exchange(ref released, 1) == 0)
-                ((delegate* unmanaged[Stdcall]<void>)Table->Release)();
-        }
-
-        /// <summary>
-        /// ASP.NET says the AppDomain is going. Returns the calls still running; if none, ASP.NET lets it go itself.
-        /// </summary>
-        public int Retire()
-        {
-            var active = InterlockedOr(ref state, RetiredFlag) & ~RetiredFlag;
-            if (active == 0)
-                Interlocked.Exchange(ref released, 1);
-
-            return active;
-        }
-
-        /// <summary>
-        /// The AppDomain refused a request because it is going. Called while still inside a call, so that call's
-        /// <see cref="Exit"/> lets it go.
-        /// </summary>
-        public void MarkRetired() => InterlockedOr(ref state, RetiredFlag);
-
-        /// <summary>The AppDomain has unloaded.</summary>
-        public void OnUnloaded()
-        {
-            InterlockedOr(ref state, RetiredFlag);
-            unloaded.TrySetResult(true);
-        }
-
-        /// <summary>Hands a request to ASP.NET: 1 accepted, 0 refused because the AppDomain is going, -1 failed.</summary>
-        public int ProcessRequest(byte* request, int length, long id) => ((delegate* unmanaged[Stdcall]<byte*, int, long, int>)Table->ProcessRequest)(request, length, id);
-
-        static int InterlockedOr(ref int location, int value)
-        {
+    static int InterlockedOr(ref int location, int value)
+    {
 #if NET
-            return Interlocked.Or(ref location, value);
+        return Interlocked.Or(ref location, value);
 #else
-            var current = Volatile.Read(ref location);
-            while (true)
-            {
-                var previous = Interlocked.CompareExchange(ref location, current | value, current);
-                if (previous == current)
-                    return previous;
+        var current = Volatile.Read(ref location);
+        while (true)
+        {
+            var previous = Interlocked.CompareExchange(ref location, current | value, current);
+            if (previous == current)
+                return previous;
 
-                current = previous;
-            }
-#endif
+            current = previous;
         }
-
+#endif
     }
 
 }

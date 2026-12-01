@@ -1,0 +1,12 @@
+<Project>
+
+    <!--
+        Huygens runs part of itself, Huygens.SystemWeb.dll, inside the .NET Framework runtime: it is never referenced,
+        only loaded at runtime from the huygens folder beside the application. Copy it there, on build and on publish.
+        A .NET single-file publish leaves it beside the executable, since the .NET Framework runtime loads it by path.
+    -->
+    <ItemGroup>
+        <None Include="$(MSBuildThisFileDirectory)..\huygens\**\*" Link="huygens\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Visible="false" Pack="false" />
+    </ItemGroup>
+
+</Project>

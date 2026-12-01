@@ -29,16 +29,31 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - **One bridge for both targets.** Requests cross into the ASP.NET AppDomain through native function pointers, on
   .NET Framework as on .NET 10; only starting the .NET Framework runtime is .NET 10's own (`Interop/FrameworkRuntime.cs`).
   No remoting on the request path.
-- **The two sides share `src/Huygens/Interop/NativeTables.cs`**, compiled into both assemblies. Change a table there
-  and both sides change together; never declare one side's layout separately.
+- **The two sides share `src/Huygens/Interop/NativeBridgeTable.cs` and `NativeHostTable.cs`**, compiled into both
+  assemblies. Change a table there and both sides change together; never declare one side's layout separately.
 - **Nothing may throw across the native boundary**, in either direction: it ends the process. Every entry point and
   callback catches everything.
-- **`Huygens.SystemWeb` depends on nothing but the framework.** It is embedded in `Huygens`, written into each
-  application's `bin` folder and loaded by the ASP.NET AppDomain from there.
+- **`Huygens.SystemWeb` depends on nothing but the framework**, not even `System.Memory`: Huygens copies it into each
+  application's `bin` folder, where its dependencies would meet the application's own versions. `Huygens` publishes it
+  with IKVM.Core.MSBuild's `PublishProjectReference` into a `huygens` folder, in its own output and in the package,
+  whose `buildTransitive/Huygens.targets` copies it beside the consuming application. It keeps plural
+  `TargetFrameworks` (just net48) so the solution's build of it and the reference's are the same instance.
 - **Never `Marshal.GetDelegateForFunctionPointer` on the bridge's pointers.** In a .NET Framework host both sides share
   one runtime, and .NET Framework hands back the original delegate, of the other side's type. Call through C#
   function pointers (`delegate* unmanaged[Stdcall]`), which compile for net48 too.
+- **Create ASP.NET AppDomains one at a time.** `ApplicationManager.CreateObject` writes the default AppDomain's data
+  store, a plain `Dictionary`; two at once corrupt it for the rest of the process. `NativeEntry` holds a lock.
 - Adding a package: `dotnet add package`, with `--framework net48` for the .NET Framework side of `Huygens`. When the
   newest version no longer supports net48, name the newest that does with `--version`.
+
+## Style
+
+- File-scoped namespaces (`.editorconfig` enforces it).
+- `<summary>` on its own lines: `/// <summary>`, the text, `/// </summary>`.
+- One type per file, named for it; nested types may stay in their parent.
+- `Span<T>` over pointer arithmetic where native memory is read or written, on the host side. The .NET Framework side
+  has no `Span<T>` without `System.Memory` (see above).
+
+Set `HUYGENS_TEST_LOG=1` to see the tests' logs, the .NET Framework side's included, on the console.
 
 [docs/architecture.md](docs/architecture.md) explains the design and records what was learned getting here.

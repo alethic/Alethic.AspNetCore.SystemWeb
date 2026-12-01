@@ -1,105 +1,111 @@
 using System;
+using System.Diagnostics;
 using System.IO;
-using System.Linq;
-using System.Security.Cryptography;
+using System.Reflection;
 
 using Microsoft.Extensions.Logging;
 
-namespace Huygens.Interop
+namespace Huygens.Interop;
+
+/// <summary>
+/// The .NET Framework half of Huygens, <c>Huygens.SystemWeb.dll</c>. The package's build targets copy it into a
+/// <c>huygens</c> folder beside the application. The .NET Framework default AppDomain loads it from there, and
+/// Huygens copies it into each site's <c>bin</c> folder, the only place an ASP.NET AppDomain loads application
+/// assemblies from.
+/// </summary>
+static class SystemWebAssembly
 {
 
+    const string FolderName = "huygens";
+    const string AssemblyName = "Huygens.SystemWeb.dll";
+    const string SymbolsName = "Huygens.SystemWeb.pdb";
+
+    static readonly Lazy<string> path = new Lazy<string>(Find);
+
     /// <summary>
-    /// The .NET Framework half of Huygens, embedded in this assembly. It is written out twice: to a cache directory, from
-    /// which the .NET Framework default AppDomain loads it, and to each site's <c>bin</c> folder, the only place an
-    /// ASP.NET AppDomain loads application assemblies from. Loading from the cache keeps the copy in <c>bin</c>
-    /// unlocked, so deploying the site still works while the host runs.
+    /// The path of <c>Huygens.SystemWeb.dll</c> beside the application, checked to be the version this assembly
+    /// was built with.
     /// </summary>
-    static class SystemWebAssembly
+    public static string Path => path.Value;
+
+    static string Find()
     {
-
-        const string AssemblyName = "Huygens.SystemWeb.dll";
-        const string SymbolsName = "Huygens.SystemWeb.pdb";
-
-        static readonly Lazy<byte[]> assembly = new Lazy<byte[]>(() => Read(AssemblyName) ?? throw new InvalidOperationException($"{AssemblyName} is not embedded in Huygens."));
-        static readonly Lazy<byte[]?> symbols = new Lazy<byte[]?>(() => Read(SymbolsName));
-
-        static byte[]? Read(string name)
+        // beside this assembly, else beside the application (a single-file .NET application has no assembly path)
+        var candidates = new[] { System.IO.Path.GetDirectoryName(typeof(SystemWebAssembly).Assembly.Location), AppContext.BaseDirectory };
+        foreach (var directory in candidates)
         {
-            using var stream = typeof(SystemWebAssembly).Assembly.GetManifestResourceStream(name);
-            if (stream == null)
-                return null;
+            if (string.IsNullOrEmpty(directory))
+                continue;
 
-            using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            return buffer.ToArray();
-        }
-
-        /// <summary>
-        /// Writes the assembly to a directory named for its contents, under the temporary directory, and returns its
-        /// path. Processes running the same version share it.
-        /// </summary>
-        public static string ExtractToCache()
-        {
-            byte[] hash;
-            using (var sha = SHA256.Create())
-                hash = sha.ComputeHash(assembly.Value);
-
-            var directory = Path.Combine(Path.GetTempPath(), "Huygens", string.Concat(hash.Take(8).Select(b => b.ToString("x2"))));
-            Directory.CreateDirectory(directory);
-            Write(Path.Combine(directory, AssemblyName), assembly.Value);
-            if (symbols.Value is { } pdb)
-                Write(Path.Combine(directory, SymbolsName), pdb);
-
-            return Path.Combine(directory, AssemblyName);
-        }
-
-        /// <summary>
-        /// Writes the assembly into a site's <c>bin</c> folder, if what is there differs. Any change to <c>bin</c>
-        /// recycles a running application, so an identical copy is left alone.
-        /// </summary>
-        public static void DeployTo(string physicalPath, ILogger logger)
-        {
-            var bin = Path.Combine(physicalPath, "bin");
-            Directory.CreateDirectory(bin);
-
-            if (Write(Path.Combine(bin, AssemblyName), assembly.Value))
-                logger.LogInformation("Wrote {Assembly} to {Bin}.", AssemblyName, bin);
-
-            if (symbols.Value is { } pdb)
-                Write(Path.Combine(bin, SymbolsName), pdb);
-        }
-
-        /// <summary>
-        /// Writes a file unless it already holds these bytes; through a temporary file, so a reader never sees half of
-        /// it. Returns whether it wrote.
-        /// </summary>
-        static bool Write(string path, byte[] contents)
-        {
-            if (File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(contents))
-                return false;
-
-            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllBytes(temporary, contents);
-            try
+            var file = System.IO.Path.Combine(directory, FolderName, AssemblyName);
+            if (File.Exists(file))
             {
-                if (File.Exists(path))
-                    File.Replace(temporary, path, null);
-                else
-                    File.Move(temporary, path);
+                CheckVersion(file);
+                return file;
             }
-            catch (IOException) when (File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(contents))
-            {
-                // another process wrote the same bytes first
-            }
-            finally
-            {
-                if (File.Exists(temporary))
-                    File.Delete(temporary);
-            }
-
-            return true;
         }
 
+        throw new FileNotFoundException($"{AssemblyName} is not in a {FolderName} folder beside the application. The Huygens package's build targets copy it there; an application deployed by hand needs its {FolderName} folder too.", AssemblyName);
+    }
+
+    /// <summary>
+    /// The two halves pass raw memory between them, so they must come from the same build.
+    /// </summary>
+    static void CheckVersion(string file)
+    {
+        var expected = typeof(SystemWebAssembly).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var actual = FileVersionInfo.GetVersionInfo(file).ProductVersion;
+        if (!string.Equals(expected, actual, StringComparison.Ordinal))
+            throw new InvalidOperationException($"{file} is version {actual}, but this Huygens is version {expected}. Both come from the same package; redeploy the application's {FolderName} folder.");
+    }
+
+    /// <summary>
+    /// Copies the assembly into a site's <c>bin</c> folder, if what is there differs. Any change to <c>bin</c>
+    /// recycles a running application, so an identical copy is left alone.
+    /// </summary>
+    public static void DeployTo(string physicalPath, ILogger logger)
+    {
+        var bin = System.IO.Path.Combine(physicalPath, "bin");
+        Directory.CreateDirectory(bin);
+
+        if (Copy(Path, System.IO.Path.Combine(bin, AssemblyName)))
+            logger.LogInformation("Wrote {Assembly} to {Bin}.", AssemblyName, bin);
+
+        var symbols = System.IO.Path.ChangeExtension(Path, ".pdb");
+        if (File.Exists(symbols))
+            Copy(symbols, System.IO.Path.Combine(bin, SymbolsName));
+    }
+
+    /// <summary>
+    /// Copies a file unless the target already holds the same bytes; through a temporary file, so a reader never
+    /// sees half of it. Returns whether it copied.
+    /// </summary>
+    static bool Copy(string source, string target)
+    {
+        var contents = File.ReadAllBytes(source);
+        if (File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(contents))
+            return false;
+
+        var temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        File.WriteAllBytes(temporary, contents);
+        try
+        {
+            if (File.Exists(target))
+                File.Replace(temporary, target, null);
+            else
+                File.Move(temporary, target);
+        }
+        catch (IOException) when (File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(contents))
+        {
+            // another process wrote the same bytes first
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+
+        return true;
     }
 
 }

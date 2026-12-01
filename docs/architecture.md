@@ -21,15 +21,17 @@ Huygens serves a classic ASP.NET (System.Web) application from Kestrel, in the s
 - **`Huygens`** (net48 and net10.0) is the host side: `AddSystemWeb`, `MapSystemWeb`, the middleware, and the bridge.
   It depends on Kestrel 2.3 on .NET Framework and on the ASP.NET Core shared framework on .NET 10.
 - **`Huygens.SystemWeb`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the default AppDomain,
-  and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. `Huygens` embeds it. At startup it is written
-  to a cache directory under the temporary directory, from which the default AppDomain loads it, and into the
-  application's `bin` folder, the only place an ASP.NET AppDomain loads application assemblies from. Loading from the
-  cache leaves the copy in `bin` unlocked, so the site can still be deployed while the host runs.
+  and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced. The package carries
+  it in a `huygens` folder, and `buildTransitive/Huygens.targets` copies that folder beside the application on build
+  and publish; a .NET single-file publish leaves it beside the executable. The default AppDomain loads it from there.
+  At startup Huygens checks it is the same version as itself, and copies it into the application's `bin` folder, the
+  only place an ASP.NET AppDomain loads application assemblies from. It depends on nothing but the framework, so that
+  copy brings no other assemblies into the application's `bin`.
 
 ## Starting
 
-`HostBridge.EnsureStarted` runs once per process. It allocates the bridge table (`Interop/NativeTables.cs`) in native
-memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bootstrap` with the table's address:
+`HostBridge.EnsureStarted` runs once per process. It allocates the bridge table (`Interop/NativeBridgeTable.cs`) in
+native memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bootstrap` with the table's address:
 
 - **On .NET 10**, through the .NET Framework's hosting API: `CLRCreateInstance`, then `ICLRMetaHost::GetRuntime`,
   `ICLRRuntimeInfo::GetInterface(ICLRRuntimeHost)`, `ICLRRuntimeHost::Start` and `ExecuteInDefaultAppDomain`, all
@@ -110,6 +112,10 @@ These come from the spikes that led here.
   other side's delegate type then fails. Call through C# function pointers instead.
 - **`ApplicationManager.CreateObject` with an app ID** hands back the old, dying AppDomain's object between ASP.NET
   deciding to unload and telling the manager. Hence a new app ID per AppDomain.
+- **`ApplicationManager.CreateObject` is not safe to call concurrently.** It writes the default AppDomain's data store,
+  a plain `Dictionary`, and two calls at once corrupt it: every later `CreateObject` in the process then fails with a
+  `NullReferenceException`. Tests starting several sites in parallel found it. `NativeEntry` creates AppDomains one at
+  a time.
 - **On Windows, a connection to a closed loopback port takes about 2 s to be refused**, so a client of `localhost`
   pays 2 s per new connection when the server listens on IPv4 only. That distorted early benchmarks.
 

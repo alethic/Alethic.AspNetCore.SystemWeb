@@ -13,54 +13,51 @@ using ApplicationLifetime = Microsoft.Extensions.Hosting.IHostApplicationLifetim
 using ApplicationLifetime = Microsoft.AspNetCore.Hosting.IApplicationLifetime;
 #endif
 
-namespace Huygens
+namespace Huygens;
+
+/// <summary>
+/// The classic ASP.NET applications of one host. Registered by <c>AddSystemWeb</c>; stops its applications once the
+/// host has stopped taking requests.
+/// </summary>
+sealed class SystemWebRuntime
 {
 
-    /// <summary>
-    /// The classic ASP.NET applications of one host. Registered by <c>AddSystemWeb</c>; stops its applications once the
-    /// host has stopped taking requests.
-    /// </summary>
-    sealed class SystemWebRuntime
+    readonly ILoggerFactory loggerFactory;
+    readonly ILogger logger;
+    readonly List<SystemWebApplication> applications = new List<SystemWebApplication>();
+
+    public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime)
     {
+        this.loggerFactory = loggerFactory;
+        logger = loggerFactory.CreateLogger("Huygens");
 
-        readonly ILoggerFactory loggerFactory;
-        readonly ILogger logger;
-        readonly List<SystemWebApplication> applications = new List<SystemWebApplication>();
+        // after the server has stopped, so no new request arrives while ASP.NET unloads
+        lifetime.ApplicationStopped.Register(Stop);
+    }
 
-        public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime)
-        {
-            this.loggerFactory = loggerFactory;
-            logger = loggerFactory.CreateLogger("Huygens");
+    /// <summary>
+    /// Adds an application, starting the .NET Framework side if this is the first in the process.
+    /// </summary>
+    public SystemWebApplication AddApplication(string virtualPath, SystemWebApplicationOptions options)
+    {
+        HostBridge.EnsureStarted(loggerFactory);
 
-            // after the server has stopped, so no new request arrives while ASP.NET unloads
-            lifetime.ApplicationStopped.Register(Stop);
-        }
+        var application = new SystemWebApplication(virtualPath, options, logger);
+        application.Start();
 
-        /// <summary>
-        /// Adds an application, starting the .NET Framework side if this is the first in the process.
-        /// </summary>
-        public SystemWebApplication AddApplication(string virtualPath, SystemWebApplicationOptions options)
-        {
-            HostBridge.EnsureStarted(loggerFactory);
+        lock (applications)
+            applications.Add(application);
 
-            var application = new SystemWebApplication(virtualPath, options, logger);
-            application.Start();
+        return application;
+    }
 
-            lock (applications)
-                applications.Add(application);
+    void Stop()
+    {
+        SystemWebApplication[] stopping;
+        lock (applications)
+            stopping = applications.ToArray();
 
-            return application;
-        }
-
-        void Stop()
-        {
-            SystemWebApplication[] stopping;
-            lock (applications)
-                stopping = applications.ToArray();
-
-            Task.WaitAll(stopping.Select(a => Task.Run(a.Stop)).ToArray());
-        }
-
+        Task.WaitAll(stopping.Select(a => Task.Run(a.Stop)).ToArray());
     }
 
 }
