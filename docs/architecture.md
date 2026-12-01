@@ -22,8 +22,10 @@ Huygens serves a classic ASP.NET (System.Web) application from Kestrel, in the s
   It depends on Kestrel 2.3 on .NET Framework and on the ASP.NET Core shared framework on .NET 10.
 - **`Huygens.SystemWeb`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the default AppDomain,
   and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced. The package carries
-  it in a `huygens` folder, and `buildTransitive/Huygens.targets` copies that folder beside the application on build
-  and publish; a .NET single-file publish leaves it beside the executable. The default AppDomain loads it from there.
+  it in a `huygens` folder, and `buildTransitive/Huygens.targets` makes its files `None` items of the application,
+  with `CopyToOutputDirectory` and `CopyToPublishDirectory`, so the ordinary build and publish put them in a
+  `huygens` folder beside the application. `ExcludeFromSingleFile` keeps them beside the executable in a .NET
+  single-file publish. The default AppDomain loads it from there.
   At startup Huygens checks it is the same version as itself, and copies it into the application's `bin` folder, the
   only place an ASP.NET AppDomain loads application assemblies from. It depends on nothing but the framework, so that
   copy brings no other assemblies into the application's `bin`.

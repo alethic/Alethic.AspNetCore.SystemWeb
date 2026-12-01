@@ -35,8 +35,9 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
   callback catches everything.
 - **`Huygens.SystemWeb` depends on nothing but the framework**, not even `System.Memory`: Huygens copies it into each
   application's `bin` folder, where its dependencies would meet the application's own versions. `Huygens` publishes it
-  with IKVM.Core.MSBuild's `PublishProjectReference` into a `huygens` folder, in its own output and in the package,
-  whose `buildTransitive/Huygens.targets` copies it beside the consuming application. It keeps plural
+  with IKVM.Core.MSBuild's `PublishProjectReference` as `None` items under `huygens\`, copied to its own output and
+  packed. The package's `buildTransitive/Huygens.targets` only makes them `None` items of the consuming application,
+  with `CopyToOutputDirectory`; it runs no copy of its own. It keeps plural
   `TargetFrameworks` (just net48) so the solution's build of it and the reference's are the same instance.
 - **Never `Marshal.GetDelegateForFunctionPointer` on the bridge's pointers.** In a .NET Framework host both sides share
   one runtime, and .NET Framework hands back the original delegate, of the other side's type. Call through C#

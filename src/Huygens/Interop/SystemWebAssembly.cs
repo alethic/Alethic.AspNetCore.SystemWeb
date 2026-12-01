@@ -8,8 +8,9 @@ using Microsoft.Extensions.Logging;
 namespace Huygens.Interop;
 
 /// <summary>
-/// The .NET Framework half of Huygens, <c>Huygens.SystemWeb.dll</c>. The package's build targets copy it into a
-/// <c>huygens</c> folder beside the application. The .NET Framework default AppDomain loads it from there, and
+/// The .NET Framework half of Huygens, <c>Huygens.SystemWeb.dll</c>. The package's build targets make it a
+/// <c>None</c> item of the application, so build and publish put it in a <c>huygens</c> folder beside the
+/// application. The .NET Framework default AppDomain loads it from there, and
 /// Huygens copies it into each site's <c>bin</c> folder, the only place an ASP.NET AppDomain loads application
 /// assemblies from.
 /// </summary>
@@ -45,7 +46,7 @@ static class SystemWebAssembly
             }
         }
 
-        throw new FileNotFoundException($"{AssemblyName} is not in a {FolderName} folder beside the application. The Huygens package's build targets copy it there; an application deployed by hand needs its {FolderName} folder too.", AssemblyName);
+        throw new FileNotFoundException($"{AssemblyName} is not in a {FolderName} folder beside the application. Building or publishing an application that references the Huygens package puts it there; an application deployed by hand needs its {FolderName} folder too.", AssemblyName);
     }
 
     /// <summary>
