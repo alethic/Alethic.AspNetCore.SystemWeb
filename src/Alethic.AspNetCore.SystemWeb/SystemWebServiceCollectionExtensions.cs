@@ -1,0 +1,22 @@
+using Alethic.AspNetCore.SystemWeb;
+
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Microsoft.Extensions.DependencyInjection;
+
+/// <summary>
+/// Registers classic ASP.NET hosting with a host's services.
+/// </summary>
+public static class SystemWebServiceCollectionExtensions
+{
+
+    /// <summary>
+    /// Adds what <c>MapSystemWeb</c> needs to serve classic ASP.NET applications.
+    /// </summary>
+    public static IServiceCollection AddSystemWeb(this IServiceCollection services)
+    {
+        services.TryAddSingleton<SystemWebRuntime>();
+        return services;
+    }
+
+}

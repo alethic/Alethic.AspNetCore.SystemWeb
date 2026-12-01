@@ -1,0 +1,13 @@
+<Project>
+
+    <!--
+        This package runs part of itself, Alethic.AspNetCore.SystemWeb.Shim.dll, inside the .NET Framework runtime: it is never referenced,
+        only loaded at runtime from the systemweb folder beside the application. So it is a None item, which the build
+        and publish copy there like any other. ExcludeFromSingleFile keeps it out of a .NET single-file bundle: the
+        .NET Framework runtime loads it by path.
+    -->
+    <ItemGroup>
+        <None Include="$(MSBuildThisFileDirectory)..\systemweb\**\*" Link="systemweb\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Visible="false" Pack="false" />
+    </ItemGroup>
+
+</Project>

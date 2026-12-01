@@ -1,0 +1,29 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path=".gitattributes" />
+    <File Path=".github/workflows/Alethic.AspNetCore.SystemWeb.yml" />
+    <File Path=".gitignore" />
+    <File Path="CLAUDE.md" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Build.targets" />
+    <File Path="Alethic.AspNetCore.SystemWeb.dist.msbuildproj" />
+    <File Path="GitVersion.yml" />
+    <File Path="global.json" />
+    <File Path="LICENSE" />
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/docs/">
+    <File Path="docs/architecture.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Alethic.AspNetCore.SystemWeb/Alethic.AspNetCore.SystemWeb.csproj" />
+    <Project Path="src/Alethic.AspNetCore.SystemWeb.Shim/Alethic.AspNetCore.SystemWeb.Shim.csproj" />
+    <Project Path="src/Alethic.AspNetCore.SystemWeb.Tests/Alethic.AspNetCore.SystemWeb.Tests.csproj" />
+    <Project Path="src/Alethic.AspNetCore.SystemWeb.Sample/Alethic.AspNetCore.SystemWeb.Sample.csproj" />
+  </Folder>
+  <Folder Name="/src/dist/">
+    <Project Path="src/dist-nuget/dist-nuget.csproj" />
+    <Project Path="src/dist-tests/dist-tests.csproj" />
+  </Folder>
+</Solution>

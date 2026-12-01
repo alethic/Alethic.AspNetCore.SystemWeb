@@ -11,7 +11,7 @@
     </ItemGroup>
 
     <PropertyGroup Label="Copyright Info">
-        <ProductName>Huygens</ProductName>
+        <ProductName>Alethic.AspNetCore.SystemWeb</ProductName>
         <Authors>@(Authors, ',')</Authors>
         <CurrentYear Condition=" '$(CurrentYear)' == '' ">$([System.DateTime]::UtcNow.Year.ToString())</CurrentYear>
         <Copyright>Copyright © $(CurrentYear) @(Authors, ', ')</Copyright>
@@ -28,19 +28,19 @@
     </PropertyGroup>
 
     <!--
-        Every assembly is strong-named with Huygens.snk. A strong name is an identity, not a security boundary, so the
+        Every assembly is strong-named with Alethic.AspNetCore.SystemWeb.snk. A strong name is an identity, not a security boundary, so the
         key lives in the repository. PublicKey is its public half, which InternalsVisibleTo items use.
     -->
     <PropertyGroup Label="Signing">
         <SignAssembly>true</SignAssembly>
-        <AssemblyOriginatorKeyFile>$(MSBuildThisFileDirectory)Huygens.snk</AssemblyOriginatorKeyFile>
+        <AssemblyOriginatorKeyFile>$(MSBuildThisFileDirectory)Alethic.AspNetCore.SystemWeb.snk</AssemblyOriginatorKeyFile>
         <PublicKey>0024000004800000140100000602000000240000525341310008000001000100cd1c0741f3fd02ec92867bc0b8bbc8203f458c77f95df60f1baf404fabafe0ed3121dfa44c5f7edb0c811b9b9977145258f8d3f2c9877ac911cd3ac15fd77d020a79d0ec3ac846ac0723f81cf7ca65118c0a04f14dc4844b8d2546f235f6be703a2583cb2a7d2ad330d6be90078d408081c9a271a02f9b47baba743051d2caf44e6574ae505992c9cb94363518926011e203f7fe120e00aefb3ee73b2d84b29532e9940819a5464260d8a8ec5bec0de99c0b2b07fc1236d0eb0c11fdde6e4fa25671b0efaee9ab9481e71cecfb96c0a4416e03bce8d8494d2599ebce2098e742f42cb7551b2dc162430c7645c966573f04cdc414b407e84cddbf8871152f0de0</PublicKey>
     </PropertyGroup>
 
     <PropertyGroup Label="Package Info">
-        <RepositoryUrl Condition=" '$(RepositoryUrl)' == '' ">https://github.com/alethic/huygens.git</RepositoryUrl>
+        <RepositoryUrl Condition=" '$(RepositoryUrl)' == '' ">https://github.com/alethic/Alethic.AspNetCore.SystemWeb.git</RepositoryUrl>
         <RepositoryType Condition=" '$(RepositoryType)' == '' ">git</RepositoryType>
-        <PackageProjectUrl  Condition=" '$(PackageProjectUrl)' == '' ">https://github.com/alethic/huygens</PackageProjectUrl>
+        <PackageProjectUrl  Condition=" '$(PackageProjectUrl)' == '' ">https://github.com/alethic/Alethic.AspNetCore.SystemWeb</PackageProjectUrl>
         <PackageVersion Condition=" '$(PackageVersion)' == '' ">$(Version)</PackageVersion>
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <SymbolPackageFormat>snupkg</SymbolPackageFormat>

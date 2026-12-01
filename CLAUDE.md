@@ -14,12 +14,12 @@ Instructions for working in this repository that the code does not state for its
 ## Build and test
 
 ```shell
-dotnet restore Huygens.slnx
-dotnet msbuild -p:Configuration=Release Huygens.dist.msbuildproj
+dotnet restore Alethic.AspNetCore.SystemWeb.slnx
+dotnet msbuild -p:Configuration=Release Alethic.AspNetCore.SystemWeb.dist.msbuildproj
 ```
 
 Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by running its executable:
-`src/Huygens.Tests/bin/Release/<tfm>/Huygens.Tests.exe`, for `net48` and `net10.0`. Everything needs Windows with
+`src/Alethic.AspNetCore.SystemWeb.Tests/bin/Release/<tfm>/Alethic.AspNetCore.SystemWeb.Tests.exe`, for `net48` and `net10.0`. Everything needs Windows with
 .NET Framework 4.8.
 
 ## Design rules
@@ -29,25 +29,25 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - **One bridge for both targets.** Requests cross into the ASP.NET AppDomain through native function pointers, on
   .NET Framework as on .NET 10; only starting the .NET Framework runtime is .NET 10's own (`Interop/FrameworkRuntime.cs`).
   No remoting on the request path.
-- **The two sides share `src/Huygens/Interop/NativeBridgeTable.cs` and `NativeHostTable.cs`**, compiled into both
+- **The two sides share `src/Alethic.AspNetCore.SystemWeb/Interop/NativeBridgeTable.cs` and `NativeHostTable.cs`**, compiled into both
   assemblies. Change a table there and both sides change together; never declare one side's layout separately.
 - **Nothing may throw across the native boundary**, in either direction: it ends the process. Every entry point and
   callback catches everything.
-- **`Huygens.SystemWeb` depends on nothing but the framework**, not even `System.Memory`: Huygens copies it into each
-  application's `bin` folder, where its dependencies would meet the application's own versions. `Huygens` publishes it
-  with IKVM.Core.MSBuild's `PublishProjectReference` as `None` items under `huygens\`, copied to its own output and
-  packed. The package's `buildTransitive/Huygens.targets` only makes them `None` items of the consuming application,
+- **`Alethic.AspNetCore.SystemWeb.Shim` depends on nothing but the framework**, not even `System.Memory`: the host side copies it into each
+  application's `bin` folder, where its dependencies would meet the application's own versions. `Alethic.AspNetCore.SystemWeb` publishes it
+  with IKVM.Core.MSBuild's `PublishProjectReference` as `None` items under `systemweb\`, copied to its own output and
+  packed. The package's `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` only makes them `None` items of the consuming application,
   with `CopyToOutputDirectory`; it runs no copy of its own. It keeps plural
   `TargetFrameworks` (just net48) so the solution's build of it and the reference's are the same instance.
 - **Never `Marshal.GetDelegateForFunctionPointer` on the bridge's pointers.** In a .NET Framework host both sides share
   one runtime, and .NET Framework hands back the original delegate, of the other side's type. Call through C#
   function pointers (`delegate* unmanaged[Stdcall]`), which compile for net48 too.
-- **Every assembly is strong-named** with `Huygens.snk`, which is checked in: a strong name is an identity, not a
+- **Every assembly is strong-named** with `Alethic.AspNetCore.SystemWeb.snk`, which is checked in: a strong name is an identity, not a
   secret. `Directory.Build.props` signs every project and sets `PublicKey`, which `InternalsVisibleTo` items pick up,
   so they need no key of their own. `NativeEntry`'s `AssemblyResolve` handler answers only for its own identity.
 - **Create ASP.NET AppDomains one at a time.** `ApplicationManager.CreateObject` writes the default AppDomain's data
   store, a plain `Dictionary`; two at once corrupt it for the rest of the process. `NativeEntry` holds a lock.
-- Adding a package: `dotnet add package`, with `--framework net48` for the .NET Framework side of `Huygens`. When the
+- Adding a package: `dotnet add package`, with `--framework net48` for the .NET Framework side of `Alethic.AspNetCore.SystemWeb`. When the
   newest version no longer supports net48, name the newest that does with `--version`.
 
 ## Style
@@ -58,6 +58,6 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - `Span<T>` over pointer arithmetic where native memory is read or written, on the host side. The .NET Framework side
   has no `Span<T>` without `System.Memory` (see above).
 
-Set `HUYGENS_TEST_LOG=1` to see the tests' logs, the .NET Framework side's included, on the console.
+Set `SYSTEMWEB_TEST_LOG=1` to see the tests' logs, the .NET Framework side's included, on the console.
 
 [docs/architecture.md](docs/architecture.md) explains the design and records what was learned getting here.

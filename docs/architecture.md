@@ -1,6 +1,6 @@
 # Architecture
 
-Huygens serves a classic ASP.NET (System.Web) application from Kestrel, in the same process. System.Web runs only on
+This library serves a classic ASP.NET (System.Web) application from Kestrel, in the same process. System.Web runs only on
 .NET Framework, so that is where ASP.NET always runs; what differs between the targets is who else is in the process.
 
 ```
@@ -18,20 +18,20 @@ Huygens serves a classic ASP.NET (System.Web) application from Kestrel, in the s
 
 ## The two assemblies
 
-- **`Huygens`** (net48 and net10.0) is the host side: `AddSystemWeb`, `MapSystemWeb`, the middleware, and the bridge.
+- **`Alethic.AspNetCore.SystemWeb`** (net48 and net10.0) is the host side: `AddSystemWeb`, `MapSystemWeb`, the middleware, and the bridge.
   It depends on Kestrel 2.3 on .NET Framework and on the ASP.NET Core shared framework on .NET 10.
-- **`Huygens.SystemWeb`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the default AppDomain,
+- **`Alethic.AspNetCore.SystemWeb.Shim`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the default AppDomain,
   and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced. The package carries
-  it in a `huygens` folder, and `buildTransitive/Huygens.targets` makes its files `None` items of the application,
+  it in a `systemweb` folder, and `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` makes its files `None` items of the application,
   with `CopyToOutputDirectory` and `CopyToPublishDirectory`, so the ordinary build and publish put them in a
-  `huygens` folder beside the application. `ExcludeFromSingleFile` keeps them beside the executable in a .NET
+  `systemweb` folder beside the application. `ExcludeFromSingleFile` keeps them beside the executable in a .NET
   single-file publish. The default AppDomain loads it from there.
-  At startup Huygens checks it is the same version as itself, and copies it into the application's `bin` folder, the
+  At startup the host side checks it is the same version as itself, and copies it into the application's `bin` folder, the
   only place an ASP.NET AppDomain loads application assemblies from. It depends on nothing but the framework, so that
   copy brings no other assemblies into the application's `bin`.
-- **Both are strong-named**, like every assembly in the repository, with the checked-in `Huygens.snk`. An ASP.NET
-  AppDomain loads `Huygens.SystemWeb` by its full identity, and the default AppDomain's `AssemblyResolve` handler
-  answers only for the same name, version and public key token, so two versions of Huygens in one process each keep
+- **Both are strong-named**, like every assembly in the repository, with the checked-in `Alethic.AspNetCore.SystemWeb.snk`. An ASP.NET
+  AppDomain loads `Alethic.AspNetCore.SystemWeb.Shim` by its full identity, and the default AppDomain's `AssemblyResolve` handler
+  answers only for the same name, version and public key token, so two versions of the library in one process each keep
   their own.
 
 ## Starting
@@ -62,7 +62,7 @@ delegate's AppDomain, so calling it lands straight inside ASP.NET's AppDomain.
   middleware drains the channel into the response asynchronously, on another thread, so ASP.NET running the request
   synchronously on the middleware's own thread can't deadlock against it.
 
-Huygens supplies what IIS would otherwise:
+The library supplies what IIS would otherwise:
 
 - `Content-Length`, which ASP.NET reports through `SendCalculatedContentLength`, a method the base class ignores.
 - Default documents.
@@ -100,7 +100,7 @@ catches ends the process with `0xC0000409`, a fast-fail in `ntdll`. In practice 
 AppDomain.
 
 The flag is in the executable's header and takes effect when the process is created, so no runtime setting can change
-it. `buildTransitive/Huygens.props` sets `CetCompat` to `false` in any application that references the package, unless
+it. `buildTransitive/Alethic.AspNetCore.SystemWeb.props` sets `CetCompat` to `false` in any application that references the package, unless
 the application sets it. `FrameworkRuntime` checks the process's shadow stack policy (`ProcessUserShadowStackPolicy`,
 15) before starting the .NET Framework runtime, and refuses with that advice if shadow stacks are on.
 
