@@ -17,8 +17,9 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// <remarks>
 /// A call through one of these after the AppDomain unloads would bring the process down. So when ASP.NET stops this
 /// object, as it unloads the AppDomain, <see cref="IRegisteredObject.Stop"/> tells the host, which makes no new calls;
-/// and the AppDomain is released (unregistered) only once the calls already under way have returned. Until then the
-/// AppDomain serves, as under IIS. ASP.NET stops only registered objects, and this one registers only once
+/// and the AppDomain is released (unregistered) only once the calls already under way have returned. ASP.NET goes on
+/// without that if it takes too long, and then <see cref="LastCall"/> has it wait before it unloads the AppDomain. Until it
+/// is stopped the AppDomain serves, as under IIS. ASP.NET stops only registered objects, and this one registers only once
 /// <see cref="Attach"/> has wired it to the host. <see cref="IntegratedHosting"/> puts one in the default AppDomain, which
 /// never unloads; the rest is the same there, as ASP.NET ends the application the same way.
 /// </remarks>
@@ -35,6 +36,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     ProcessRequestEntry? processRequest;
     ReleaseEntry? release;
 
+    LastCall? lastCall;
     bool ignoresFileChanges;
     long token;
     volatile bool stopping;
@@ -140,6 +142,19 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         var error = HostingEnvironment.InitializationException;
         if (error != null)
             HostCallbacks.Log(HostCallbacks.Error, $"ASP.NET could not initialize the application in AppDomain {HttpRuntime.AppDomainId} (host {token}): {error}");
+
+        // from here on ASP.NET's last step waits for this object to be stopped, which it is only once it is registered
+        if (unloads)
+        {
+            try
+            {
+                lastCall = new LastCall();
+            }
+            catch (Exception e)
+            {
+                HostCallbacks.Log(HostCallbacks.Warning, $"ASP.NET may unload AppDomain {HttpRuntime.AppDomainId} (host {token}) before a request has left it that takes longer than its shutdownTimeout: {e}");
+            }
+        }
 
         // last, so that ASP.NET stops this object only with its callbacks wired
         HostingEnvironment.RegisterObject(this);
@@ -251,8 +266,10 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
 
         // with calls still running, the host calls Release when the last one returns; unless ASP.NET has run out of
-        // patience, which is what immediate means
-        if (active == 0 || immediate)
+        // patience, which is what immediate means: then it goes on, up to its last step
+        if (active == 0)
+            OnLastCallReturned();
+        else if (immediate)
             Unregister();
     }
 
@@ -260,13 +277,19 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     {
         try
         {
-            Unregister();
+            OnLastCallReturned();
         }
         catch (Exception e)
         {
             // nothing may escape into native code, the logging included
             HostCallbacks.TryLog(HostCallbacks.Error, "Releasing the AppDomain failed: ", e);
         }
+    }
+
+    void OnLastCallReturned()
+    {
+        lastCall?.Returned();
+        Unregister();
     }
 
     void Unregister()

@@ -228,6 +228,12 @@ AppDomain that has unloaded would end the process, so `HostSlot` counts the call
   A `Release` already on its way, from the last call out of a slot that a refused request retired first, counts as one.
 - **Releasing the AppDomain.** If no calls are running, the AppDomain unregisters at once; otherwise the last call to
   return calls `Release`.
+- **A request that takes longer than ASP.NET waits.** ASP.NET waits for the `NativeHost` no longer than
+  `hostingEnvironment`'s `shutdownTimeout`, 30 seconds by default. For its own requests it then waits as long as they
+  take, so none is ever cut short, but a quarter of a second after the last has ended it unloads the AppDomain, and the
+  call that brought that request has to get out, and the host's `Release` in and out, within it. So `LastCall` takes the
+  place of ASP.NET's last step (`HttpRuntime`'s `_appDomainUnloadallback`), which waits for the requests, ends the
+  application and unloads the AppDomain, and runs that only once the last call has returned.
 - **Refused requests.** A request that reaches an AppDomain whose `NativeHost` ASP.NET has stopped is refused. That
   retires the slot from the host's side, and the request is retried on a new AppDomain.
 - **Unloaded.** `HostUnloaded` arrives from the AppDomain's `DomainUnload` event.
@@ -457,8 +463,6 @@ These come from the spikes that led here.
 
 - **Streaming.** Request bodies are read whole before ASP.NET sees them, and a file response is held in memory until
   the next flush.
-- **Forced unloads.** If ASP.NET gives up waiting (`shutdownTimeout`) and unloads an AppDomain with a call still
-  inside it, .NET Framework aborts that thread, and the abort would reach the native boundary.
 - **Threads.** ASP.NET runs the synchronous part of a request on the server's thread-pool thread, as under ISAPI.
 - **HTTPS** is untested. Kestrel on .NET 10 negotiates HTTP/2 over TLS; the tests speak HTTP/2 to it without TLS, and
   HTTP/3 not at all. Kestrel 2.3, on .NET Framework, speaks only HTTP/1.x.
