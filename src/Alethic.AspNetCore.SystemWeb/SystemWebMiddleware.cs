@@ -53,6 +53,7 @@ sealed class SystemWebMiddleware
     readonly SystemWebApplication application;
     readonly ILogger logger;
     readonly HostSlot? warming;
+    readonly string mapping;
 
     /// <param name="application">The application.</param>
     /// <param name="logger">Where to log.</param>
@@ -60,11 +61,15 @@ sealed class SystemWebMiddleware
     /// The AppDomain to hand the requests to, for the host's own, with which it warms up, rather than the one serving the
     /// application.
     /// </param>
-    public SystemWebMiddleware(SystemWebApplication application, ILogger logger, HostSlot? warming = null)
+    /// <param name="mapping">
+    /// The path that is mapped here, or <c>null</c> for the application's own root, where the host's own requests come.
+    /// </param>
+    public SystemWebMiddleware(SystemWebApplication application, ILogger logger, HostSlot? warming = null, string? mapping = null)
     {
         this.application = application;
         this.logger = logger;
         this.warming = warming;
+        this.mapping = mapping ?? application.VirtualPath;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -107,8 +112,18 @@ sealed class SystemWebMiddleware
             rawUrl = rawUrl.Insert(rawUrl.Split('?')[0].Length, "/");
         }
 
+        // ASP.NET has the application at its own root, whatever path the browser has it at. Where that is another, and always
+        // for an application that may be mapped anywhere, the request goes there as from a proxy
+        string? prefix = null;
+        var pathBase = (context.Request.PathBase.Value ?? "").TrimEnd('/');
+        if (application.Name != null || !string.Equals(pathBase, application.VirtualPath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+        {
+            prefix = pathBase == "" ? "/" : Escape(pathBase);
+            rawUrl = MoveToOwnRoot(rawUrl, pathBase, relative);
+        }
+
         var path = Combine(application.VirtualPath, ApplyDefaultDocument(relative));
-        var (buffer, length) = await RequestWriter.WriteAsync(context, path, rawUrl);
+        var (buffer, length) = await RequestWriter.WriteAsync(context, path, rawUrl, prefix);
         try
         {
             var state = new RequestState(context);
@@ -434,7 +449,7 @@ sealed class SystemWebMiddleware
 
         // a client may also send a whole URL, as it does to a proxy: Kestrel takes the path that Uri finds in it, decoded
         if (target.StartsWith("http", StringComparison.Ordinal) && Uri.TryCreate(target, UriKind.Absolute, out var url))
-            return Canonicalize(url.LocalPath) is { } local ? new PathString(local.Replace("%", "%25")).ToUriComponent() + query : null;
+            return Canonicalize(url.LocalPath) is { } local ? Escape(local) + query : null;
 
         path = Decode(Decode(path, "%2E", "."), "%5C", "\\");
         if (Canonicalize(DecodeSlashes(path, target)) == null)
@@ -464,6 +479,48 @@ sealed class SystemWebMiddleware
         }
 
         return "/" + string.Join("/", kept);
+    }
+
+    /// <summary>
+    /// Puts the application's own root in a canonical raw URL, in place of the path the browser has the application at,
+    /// <paramref name="pathBase"/>, as a proxy in front of the application would. The URL may begin with only the end of
+    /// that path, <see cref="mapping"/> at least, as what a proxy in front of the host has taken off is in
+    /// <paramref name="pathBase"/> alone. What follows is the request's path below the application,
+    /// <paramref name="relative"/>, unless middleware has rewritten that.
+    /// </summary>
+    string MoveToOwnRoot(string rawUrl, string pathBase, string relative)
+    {
+        var path = rawUrl.Split('?')[0];
+        var rest = -1;
+        for (var i = 0; i <= path.Length; i++)
+        {
+            // it divides before one of its slashes, or at its end
+            if (i < path.Length && path[i] != '/')
+                continue;
+
+            var start = Uri.UnescapeDataString(path.Substring(0, i));
+            if (start.Length > pathBase.Length)
+                break;
+
+            if (!pathBase.EndsWith(start, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (Uri.UnescapeDataString(path.Substring(i)) == relative)
+            {
+                rest = i;
+                break;
+            }
+
+            if (start.Length >= mapping.TrimEnd('/').Length)
+                rest = i;
+        }
+
+        // rewritten from a path that isn't the application's: it has no other name there
+        if (rest < 0)
+            return rawUrl;
+
+        var below = rawUrl.Substring(rest);
+        return Combine(Escape(application.VirtualPath), below.StartsWith("/", StringComparison.Ordinal) ? below : "/" + below);
     }
 
     /// <summary>
@@ -538,9 +595,7 @@ sealed class SystemWebMiddleware
     /// </summary>
     static void RedirectToFolder(HttpContext context, PathString path)
     {
-        // escaped: a header is ASCII, and a '#', '?' or '%' from the decoded path would change the URL's meaning (the
-        // one escape Kestrel leaves, %2F, decodes back to the same path either way)
-        var location = new PathString(path.Value!.Replace("%", "%25") + "/").ToUriComponent() + context.Request.QueryString.ToUriComponent();
+        var location = Escape(path.Value + "/") + context.Request.QueryString.ToUriComponent();
 
         // never a URL that names another host
         if (location.StartsWith("//", StringComparison.Ordinal) || location.StartsWith("/\\", StringComparison.Ordinal))
@@ -552,6 +607,12 @@ sealed class SystemWebMiddleware
         context.Response.StatusCode = StatusCodes.Status301MovedPermanently;
         context.Response.Headers["Location"] = location;
     }
+
+    /// <summary>
+    /// Escapes a decoded path for a URL or a header, which is ASCII: a <c>#</c>, <c>?</c> or <c>%</c> in it would change the
+    /// URL's meaning. The one escape Kestrel leaves, <c>%2F</c>, decodes back to the same path either way.
+    /// </summary>
+    static string Escape(string path) => new PathString(path.Replace("%", "%25")).ToUriComponent();
 
     static string Combine(string virtualPath, string relative) => virtualPath == "/" ? relative : virtualPath + relative;
 

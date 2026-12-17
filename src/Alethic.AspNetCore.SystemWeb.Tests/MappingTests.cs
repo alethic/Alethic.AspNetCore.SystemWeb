@@ -125,8 +125,12 @@ public sealed class MappingTests
         foreach (var target in new[] { "/apps//which.txt", "/apps/x/..%5Cwhich.txt", "/apps/%2Fwhich.txt" })
             Assert.Equal("apps", await GetStringAsync(host, target));
 
-        // the raw URL and a folder's redirect keep the outer path, and no '..' climbs into it
-        Assert.Equal("/apps/Echo.aspx?x=1", Lines.Get(await GetStringAsync(host, "/apps//Echo.aspx?x=1"), "rawUrl"));
+        // the application gets them at its own root, as from a proxy, with the outer path in a header; a folder's redirect,
+        // which the library sends, goes to that path, and no '..' climbs into it
+        var text = await GetStringAsync(host, "/apps//Echo.aspx?x=1");
+        Assert.Equal("/Echo.aspx", Lines.Get(text, "path"));
+        Assert.Equal("/Echo.aspx?x=1", Lines.Get(text, "rawUrl"));
+        Assert.Equal("/apps", Lines.Get(text, "header[X-Forwarded-Prefix]"));
         var redirect = await RawHttp.SendAsync(host.Address, "HEAD", "/apps//folder?x=1");
         Assert.Equal(301, redirect.Status);
         Assert.Equal("/apps/folder/?x=1", redirect.Headers["Location"]);
@@ -134,6 +138,22 @@ public sealed class MappingTests
 
         // the path as Kestrel decoded it
         Assert.Equal(new[] { "/apps //which.txt", "/apps /x/..\\which.txt", "/apps /%2Fwhich.txt", "/apps //Echo.aspx", "/apps //folder", "/apps /..\\which.txt" }, after);
+    }
+
+    [Fact]
+    public async Task PathBaseBesideTheApplicationsOwnRootGoesToItInAHeader()
+    {
+        await using var host = await SiteHost.StartAsync((app, site) => app.UsePathBase("/portal").MapSystemWeb("/legacy", site, OnFirstRequest));
+
+        // which the second request has none of
+        foreach (var (target, prefix) in new[] { ("/portal/legacy/Echo.aspx?x=1", "/portal/legacy"), ("/legacy/Echo.aspx?x=1", null) })
+        {
+            var text = await GetStringAsync(host, target);
+
+            Assert.Equal("/legacy/Echo.aspx", Lines.Get(text, "path"));
+            Assert.Equal("/legacy/Echo.aspx?x=1", Lines.Get(text, "rawUrl"));
+            Assert.Equal(prefix, Lines.Get(text, "header[X-Forwarded-Prefix]"));
+        }
     }
 
     [Fact]

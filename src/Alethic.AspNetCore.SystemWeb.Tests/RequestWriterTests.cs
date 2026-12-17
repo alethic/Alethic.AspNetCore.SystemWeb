@@ -104,6 +104,40 @@ public sealed class RequestWriterTests
     }
 #endif
 
+    [Theory]
+    [InlineData("www.example.com:8443")]
+    [InlineData(null)] // which HTTP/1.0 allows
+    public async Task ForwardedRequestHasOnlyTheHostsOwnForwardedHeaders(string? host)
+    {
+        var context = Create();
+        context.Request.Scheme = "https";
+        context.Connection.RemoteIpAddress = IPAddress.Parse("::ffff:192.168.200.250");
+        if (host != null)
+            context.Request.Host = new HostString(host);
+        foreach (var name in new[] { "X-Forwarded-For", "x-forwarded-host", "X_Forwarded_Proto", "X-Forwarded-Prefix" })
+            context.Request.Headers[name] = "sent";
+
+        var (strings, _) = await WriteAsync(context, "/apps/shop");
+
+        Assert.Equal(new[] { "192.168.200.250" }, Headers(strings, "X-Forwarded-For"));
+        Assert.Equal(host == null ? [] : new[] { host }, Headers(strings, "X-Forwarded-Host"));
+        Assert.Equal(new[] { "https" }, Headers(strings, "X-Forwarded-Proto"));
+        Assert.Equal(new[] { "/apps/shop" }, Headers(strings, "X-Forwarded-Prefix"));
+        Assert.DoesNotContain("sent", strings);
+    }
+
+    [Fact]
+    public async Task OtherRequestsKeepTheForwardedHeadersTheyCameWith()
+    {
+        var context = Create();
+        context.Request.Headers["X-Forwarded-For"] = "203.0.113.7";
+
+        var (strings, _) = await WriteAsync(context);
+
+        Assert.Equal(new[] { "203.0.113.7" }, Headers(strings, "X-Forwarded-For"));
+        Assert.Empty(Headers(strings, "X-Forwarded-Prefix"));
+    }
+
     static DefaultHttpContext Create(string method = "GET", string protocol = "HTTP/1.1")
     {
         var context = new DefaultHttpContext();
@@ -113,11 +147,12 @@ public sealed class RequestWriterTests
     }
 
     /// <summary>
-    /// Writes the request, and reads back its strings and its body (<c>null</c> for none).
+    /// Writes the request, forwarded from <paramref name="prefix"/> if there is one, and reads back its strings and its body
+    /// (<c>null</c> for none).
     /// </summary>
-    static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context)
+    static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context, string? prefix = null)
     {
-        var (buffer, length) = await RequestWriter.WriteAsync(context, "/Echo.aspx");
+        var (buffer, length) = await RequestWriter.WriteAsync(context, "/Echo.aspx", prefix: prefix);
         try
         {
             var offset = 0;

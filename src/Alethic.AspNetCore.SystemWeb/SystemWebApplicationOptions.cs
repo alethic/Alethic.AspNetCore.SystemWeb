@@ -30,7 +30,7 @@ public sealed class SystemWebApplicationOptions
 
     /// <summary>
     /// Whether to create the application's first AppDomain when the pipeline is built, rather than on the first
-    /// request; an application ASP.NET cannot initialize then fails <c>MapSystemWeb</c>. What creates the next, after
+    /// request; an application ASP.NET cannot initialize then fails the method that maps it. What creates the next, after
     /// ASP.NET unloads one (a <c>web.config</c> or <c>bin</c> change, say), is <see cref="Recycling"/>'s to say, whatever
     /// this is set to. Creating an AppDomain runs the application's <c>PreApplicationStartMethod</c> and
     /// <c>AppInitialize</c> code; ASP.NET raises <c>Application_Start</c> on an AppDomain's first request either way.
@@ -52,9 +52,9 @@ public sealed class SystemWebApplicationOptions
     /// 500 or above, and what would be one but for the application's <c>customErrors</c> or <c>Application_Error</c>; a 404
     /// is one if it is for something the page needs, a control say, rather than for the page itself or of the application's
     /// own making. Each is a path within the application, its root being <c>/</c>, which is requested from <c>localhost</c>;
-    /// or a whole URL of the application's, such as <c>https://www.example.com/start.aspx</c>. An application that goes by
-    /// its host name, or wants HTTPS, needs that instead of the default, which <c>Clear</c> takes out. These requests come
-    /// straight from the host, not through the server or any middleware, with the User-Agent
+    /// or a whole URL of the application's, at its own root, such as <c>https://www.example.com/start.aspx</c>. An
+    /// application that goes by its host name, or wants HTTPS, needs that instead of the default, which <c>Clear</c> takes
+    /// out. These requests come straight from the host, not through the server or any middleware, with the User-Agent
     /// <c>Mozilla/5.0 (compatible; Alethic.AspNetCore.SystemWeb-WarmUp)</c>, and ASP.NET's output cache keeps no answer to
     /// them. Without any, a new AppDomain takes over before its <c>Application_Start</c> has run, which its first request
     /// then waits for. Defaults to <c>/</c>.

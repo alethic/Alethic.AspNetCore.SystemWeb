@@ -44,9 +44,10 @@ public sealed class SiteHost : IAsyncDisposable
     /// <summary>
     /// Copies the test site and serves what <paramref name="map"/> maps onto the pipeline, given the copy's path: on
     /// .NET 10 before the host starts, on .NET Framework as it starts. <paramref name="listen"/> says how the server listens,
-    /// over TLS say. The host is otherwise the same.
+    /// over TLS say. <paramref name="register"/>, given the copy's path too, registers applications to map, with no
+    /// <c>AddSystemWeb</c> before it. The host is otherwise the same.
     /// </summary>
-    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null, Action<ListenOptions>? listen = null)
+    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null, Action<ListenOptions>? listen = null, Action<IServiceCollection, string>? register = null)
     {
 #if !NET
         if (http2)
@@ -55,6 +56,7 @@ public sealed class SiteHost : IAsyncDisposable
 
         var site = CopySite();
         log ??= new LogCapture();
+        register ??= (services, _) => services.AddSystemWeb();
 
 #if NET
         var builder = WebApplication.CreateSlimBuilder();
@@ -68,7 +70,7 @@ public sealed class SiteHost : IAsyncDisposable
         builder.WebHost.UseQuic(); // which a slim builder leaves out
         if (shutdownTimeout is { } timeout)
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = timeout);
-        builder.Services.AddSystemWeb();
+        register(builder.Services, site);
         var app = builder.Build();
         try
         {
@@ -101,7 +103,7 @@ public sealed class SiteHost : IAsyncDisposable
                 options.Limits.MinResponseDataRate = null;
             })
             .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true") // the log has a failed start; the console needn't
-            .ConfigureServices(services => services.AddSystemWeb())
+            .ConfigureServices(services => register(services, site))
             .Configure(app => map(app, site));
         if (shutdownTimeout is { } timeout)
             builder.UseShutdownTimeout(timeout);

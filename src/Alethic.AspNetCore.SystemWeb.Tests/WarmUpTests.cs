@@ -6,6 +6,8 @@ using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
 
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using Xunit;
@@ -80,6 +82,27 @@ public sealed class WarmUpTests : OverlappedTests
             $"{id} http://localhost/legacy/Default.aspx /legacy/ 127.0.0.1",
             $"{id} http://localhost/legacy/state/State.ashx /legacy/state/State.ashx 127.0.0.1",
         }, Read("warmed"));
+    }
+
+    [Fact]
+    public async Task RegisteredApplicationWarmsUpWithTheHeadersItGetsWithEveryRequest()
+    {
+        // a page that fails without them, as it may
+        Write("start/Default.aspx", "<%@ Page Language=\"C#\" %><% System.IO.File.AppendAllText(Server.MapPath(\"~/App_Data/forwarded\"), Request.Headers[\"X-Forwarded-Prefix\"].Trim() + \" \" + Request.Headers[\"X-Forwarded-Proto\"] + \" \" + Request.Headers[\"X-Forwarded-Host\"] + \" \" + Request.Headers[\"X-Forwarded-For\"] + \"\\n\"); %>");
+        await using var host = await SiteHost.StartAsync((app, _) => app.MapSystemWebApplication("/tenants/blue", "shop"), log: Log, register: (services, _) => services.AddSystemWebApplication("shop", "/shop", Site, options =>
+        {
+            options.Recycling = SystemWebRecycling.Overlapped;
+            options.WarmUpUrls.Clear();
+            options.WarmUpUrls.Add("/start/");
+        }));
+        await host.Client.GetStringAsync("/tenants/blue/start/");
+
+        Greet("hello from web.config", "edited");
+        await WaitForAsync(() => CountLogged(TookOver) + CountLogged(Failed) > 0, "what comes of the new AppDomain");
+        Assert.Equal(1, CountLogged(TookOver));
+
+        // at its own root, as it is the host that asks
+        Assert.Equal(new[] { $"/tenants/blue http {host.Address.Authority} 127.0.0.1", "/shop http localhost 127.0.0.1" }, Read("forwarded"));
     }
 
     [Fact]

@@ -23,6 +23,7 @@ static class IntegratedSite
     public const string Lazy = "--lazy";
     public const string External = "--external";
     public const string Twice = "--twice";
+    public const string Registered = "--registered";
     public const string UseConfiguration = "--use-configuration";
     public const string Listening = "LISTENING ";
     public const string Failed = "FAILED ";
@@ -36,6 +37,12 @@ static class IntegratedSite
 
         void Map(IApplicationBuilder app)
         {
+            if (args.Contains(Registered))
+            {
+                app.MapSystemWebApplication("/shop", "site").MapSystemWebApplication("/tenants/blue", "site");
+                return;
+            }
+
             if (args.Contains(Twice))
                 app.MapIntegratedSystemWeb("/first", args[0]);
 
@@ -51,7 +58,13 @@ static class IntegratedSite
                 .ConfigureLogging(logging => logging.AddProvider(new Provider()))
                 .UseKestrel(options => options.Listen(IPAddress.Loopback, 0))
                 .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true")
-                .ConfigureServices(services => services.AddSystemWeb())
+                .ConfigureServices(services =>
+                {
+                    if (args.Contains(Registered))
+                        services.AddIntegratedSystemWebApplication("site", "/shop", args[0]);
+                    else
+                        services.AddSystemWeb();
+                })
                 .Configure(Map)
                 .Build();
             await host.StartAsync();

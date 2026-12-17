@@ -55,6 +55,11 @@ name, say, can each map `/`. Under `MapWhen` and `UseWhen` a branch's paths are 
 which it is under: one that maps a path its parent mapped before it goes unnoticed, as does a `Map` branch under such a
 path, though the parent's mapping takes all their requests.
 
+What `AddSystemWebApplication` registers is a description of an application, a `SystemWebRegistration` among the host's
+services. The first `MapSystemWebApplication` with its name makes the application and starts it, and the next ones get
+the same one from `SystemWebRuntime`: one `SystemWebApplication`, with one app ID and one AppDomain at a time, however
+many mappings there are. `MapSystemWeb` makes such a description too, with no name, and an application for each.
+
 `HostBridge.EnsureStarted` runs once per process. It allocates the bridge table (`Interop/NativeBridgeTable.cs`) in
 native memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bootstrap` with the table's address:
 
@@ -242,6 +247,36 @@ connection if something has: never what looks like a whole response.
 A flush the host cannot take, out of memory say, aborts the connection, rather than the response going on without it.
 If the .NET Framework side cannot hand over the end of a response, it reports the response as failed instead, and the
 host aborts the connection too. Either way the request ends, rather than waiting for an end that never comes.
+
+### An application at another path than its root
+
+System.Web has one root for an application, `HttpRuntime.AppDomainAppVirtualPath`, for as long as the AppDomain lives.
+It has no counterpart to ASP.NET Core's `PathBase`, which is each request's own, and reads none of the headers in which
+a proxy would tell it. `Request.ApplicationPath`, `~/`, `VirtualPathUtility`, the redirect to a login page and MVC's
+`Url.Action` all start from that root. They do under IIS too, where an application is at one path, its root.
+
+So where the browser has the application at another path, the host does what a proxy would. When a request gets to the
+middleware, its `PathBase` is that path: what a proxy in front of the host has taken off, if the host has put it there,
+and then whatever the pipeline has mapped. If that isn't the application's own root, the request goes to ASP.NET as
+follows. So does every request to a registered application, which can then rely on the headers.
+
+- **It is at the own root**, in `RawUrl` as in `Path`. ASP.NET writes the URLs of most server controls, a form's action
+  among them, relative to `RawUrl`. With both at one root they lead to the right page from any path; with the browser's
+  path in `RawUrl`, they would climb out of that to a root the browser has somewhere else. The raw URL may begin with
+  all of `PathBase`, with its end only, where a proxy has taken the rest off, or with none of it, where middleware has
+  set it. What gives way to the own root is the part before the path that is served. Where middleware has rewritten that
+  path, it is as much of `PathBase` as the URL begins with. A URL without even the path the application is mapped at
+  there wasn't the application's before, and stays as it was sent.
+- **The browser's path is in `X-Forwarded-Prefix`**, and the request's address, host and scheme, as the host has them by
+  then, are in `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`. They replace what the client sent under
+  these names, or with an underscore for a dash, as the two are one in ASP.NET's server variables.
+
+The response goes out as ASP.NET made it, so a redirect within the application stays at its own root, even a relative
+one, as ASP.NET fills in the path from `RawUrl`. The host could put the prefix there, and could have MVC write its links
+for the browser's path, with the header that IIS's URL Rewrite module sends. But an application that heeds
+`X-Forwarded-Prefix`, as behind any other proxy, has put it there itself. It would then be there twice, and the host
+can't tell: an application at `/` may have a folder of the same name. What the library sends of itself, the redirect
+from a folder's URL to the one with a slash, is for the browser's path.
 
 ## Recycling
 
