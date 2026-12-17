@@ -52,8 +52,19 @@ sealed class SystemWebRequest
     public string[] HeaderValues = [];
 
     /// <summary>
-    /// The entire request body, or <c>null</c> when there is none.
+    /// The first part of the request's body, all of a small one, which the host has read; or <c>null</c> for a request
+    /// without one.
     /// </summary>
     public byte[]? Body;
+
+    /// <summary>
+    /// Whether <see cref="Body"/> is all of it: the rest the host reads when asked to.
+    /// </summary>
+    public bool IsBodyWhole = true;
+
+    /// <summary>
+    /// The length of the body, with what is yet to be read; -1 if the client didn't say.
+    /// </summary>
+    public long BodyLength;
 
 }

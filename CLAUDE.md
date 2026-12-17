@@ -29,9 +29,13 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - **One bridge for both targets.** Requests cross into the ASP.NET AppDomain through native function pointers, on
   .NET Framework as on .NET 10; only starting the .NET Framework runtime is .NET 10's own (`Interop/FrameworkRuntime.cs`).
   No remoting on the request path.
-- **The two sides share `src/Alethic.AspNetCore.SystemWeb/Interop/NativeBridgeTable.cs`, `NativeHostTable.cs` and
-  `HostingMode.cs`**, compiled into both assemblies. Change a table there and both sides change together; never declare
-  one side's layout separately.
+- **The two sides share `src/Alethic.AspNetCore.SystemWeb/Interop/NativeBridgeTable.cs`, `NativeHostTable.cs`,
+  `NativeFlush.cs` and `HostingMode.cs`**, compiled into both assemblies. Change a table there and both sides change
+  together; never declare one side's layout separately.
+- **No call into the host waits for the client.** It answers `NativeBridgeTable.Wait`, and the .NET Framework side
+  waits, where ASP.NET may abort the thread. Calls into the host are made in a `finally` (`HostCallbacks`), which no
+  abort interrupts. Nor does one touch the request's `HttpContext`, which belongs to the thread that writes the
+  response.
 - **A way to host an application is a pipeline of steps**: a class deriving from the .NET Framework side's
   `Hosting/ApplicationHosting.cs`, named by a `HostingMode`. Share a step rather than branch inside one.
 - **An application's code runs on threads of the library's own**, its start-up code included (`ApplicationThreads.cs`):

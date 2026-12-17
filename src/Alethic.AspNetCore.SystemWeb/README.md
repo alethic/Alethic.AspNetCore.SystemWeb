@@ -115,4 +115,7 @@ Kestrel takes only ASCII in response header values: a header with anything else,
 file name or cookie value say, is dropped with a warning. On .NET 10, setting Kestrel's `ResponseHeaderEncodingSelector`
 to UTF-8 sends such values as IIS does.
 
+Beside ASP.NET's `maxRequestLength`, Kestrel's `MaxRequestBodySize` applies to a request's body, 30 MB by default. And
+ASP.NET sends nothing beyond a file's first 2 GB.
+
 More at <https://github.com/alethic/Alethic.AspNetCore.SystemWeb>.

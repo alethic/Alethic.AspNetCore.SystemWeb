@@ -3,8 +3,8 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Security;
-using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -12,10 +12,6 @@ using Alethic.AspNetCore.SystemWeb.Interop;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
-
-#if NET
-using Microsoft.AspNetCore.Connections.Features;
-#endif
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -45,15 +41,11 @@ sealed class SystemWebMiddleware
     /// </summary>
     static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
 
-    /// <summary>
-    /// The last chunk of a chunked body.
-    /// </summary>
-    static readonly byte[] LastChunk = Encoding.ASCII.GetBytes("0\r\n\r\n");
-
     readonly SystemWebApplication application;
     readonly ILogger logger;
     readonly HostSlot? warming;
     readonly string mapping;
+    readonly CancellationToken stopping;
 
     /// <param name="application">The application.</param>
     /// <param name="logger">Where to log.</param>
@@ -64,12 +56,14 @@ sealed class SystemWebMiddleware
     /// <param name="mapping">
     /// The path that is mapped here, or <c>null</c> for the application's own root, where the host's own requests come.
     /// </param>
-    public SystemWebMiddleware(SystemWebApplication application, ILogger logger, HostSlot? warming = null, string? mapping = null)
+    /// <param name="stopping">Cancelled once the host stops.</param>
+    public SystemWebMiddleware(SystemWebApplication application, ILogger logger, HostSlot? warming = null, string? mapping = null, CancellationToken stopping = default)
     {
         this.application = application;
         this.logger = logger;
         this.warming = warming;
         this.mapping = mapping ?? application.VirtualPath;
+        this.stopping = stopping;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -123,30 +117,38 @@ sealed class SystemWebMiddleware
         }
 
         var path = Combine(application.VirtualPath, ApplyDefaultDocument(relative));
-        var (buffer, length) = await RequestWriter.WriteAsync(context, path, rawUrl, prefix);
+        var body = await RequestBody.StartAsync(context, application.Options.UploadReadAheadSize, logger);
+        var readOn = false;
         try
         {
-            var state = new RequestState(context);
-            var pump = PumpAsync(state);
+            var (buffer, length) = RequestWriter.Write(context, path, body, rawUrl, prefix);
+            var state = new RequestState(context, body);
+            var response = new ResponseWriter(state, logger);
+            var writing = response.WriteAsync();
 
+            // ASP.NET's side copies the request out before it returns
             var outcome = await DispatchAsync(state, buffer, length);
+            ArrayPool<byte>.Shared.Return(buffer);
             if (outcome != 1)
             {
                 // never accepted, so nothing will call back with this request's ID
                 state.Chunks.Writer.TryComplete();
-                await pump;
+                await writing;
                 state.Free();
                 context.Response.StatusCode = outcome == 0 ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status500InternalServerError;
                 return;
             }
 
-            // ASP.NET may finish after ProcessRequest returns; the end of the request completes the pump
-            await pump;
+            // ASP.NET may finish after ProcessRequest returns; the end of the request completes the response
+            await writing;
             state.Free();
+            response.ThrowIfCut();
+            readOn = body is { IsLeft: true } && await response.TryCompleteAsync();
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            if (body != null)
+                await body.EndAsync(readOn, stopping);
         }
     }
 
@@ -254,182 +256,6 @@ sealed class SystemWebMiddleware
     {
         fixed (byte* p = buffer)
             return warming == null ? slot.ProcessRequest(p, length, id) : slot.WarmUp(p, length, id);
-    }
-
-    /// <summary>
-    /// Writes ASP.NET's flushes to the response as they arrive, until the end of the request, and acts on its
-    /// <c>Response.Close()</c> after the flushes before it. Keeps draining after a write fails, so ASP.NET never waits
-    /// on a full queue.
-    /// </summary>
-    async Task PumpAsync(RequestState state)
-    {
-        var context = state.Context;
-        var response = context.Response;
-        var broken = false;
-        var bodiless = false;
-        var chunked = false;
-        var closing = false;
-
-        while (await state.Chunks.Reader.WaitToReadAsync())
-        {
-            while (state.Chunks.Reader.TryRead(out var chunk))
-            {
-                try
-                {
-                    if (broken)
-                        continue;
-
-                    if (chunk.Close)
-                    {
-                        if (response.HasStarted)
-                        {
-                            // the response ends in order, rather than in Kestrel's abort, which would drop what is still on
-                            // its way. The connection stays in step: the host has read the whole request body, which is
-                            // what the close protects under IIS
-                            closing = true;
-#if NET
-                            // Kestrel 10 then closes the connection, though not one over HTTP/2 or HTTP/3, which other
-                            // requests share; Kestrel 2.3 can't once the head has gone out
-                            if (HttpProtocol.IsHttp11(context.Request.Protocol) || HttpProtocol.IsHttp10(context.Request.Protocol))
-                                context.Features.Get<IConnectionLifetimeNotificationFeature>()?.RequestClose();
-#endif
-                        }
-                        else
-                        {
-                            // nothing flushed before it to keep: the connection drops, as IIS resets it
-                            broken = true;
-                            context.Abort();
-                        }
-
-                        continue;
-                    }
-
-                    if (chunk.StatusCode != 0)
-                    {
-                        bodiless = ApplyHead(context, chunk);
-                        chunked = !bodiless && IsChunked(response.Headers["Transfer-Encoding"]);
-                    }
-
-                    // none where there can be none: Kestrel refuses it, and for HEAD it is only ASP.NET's chunk framing;
-                    // and none after a close, for which ASP.NET sends none
-                    if (chunk.Body is { } body && !bodiless && !closing)
-                        await response.Body.WriteAsync(body, 0, chunk.BodyLength);
-
-                    // ASP.NET frames its chunks itself, and after a close leaves out the last
-                    if (chunk.End && closing && chunked)
-                        await response.Body.WriteAsync(LastChunk, 0, LastChunk.Length);
-
-                    if (!chunk.End)
-                        await response.Body.FlushAsync();
-                }
-                catch (Exception e)
-                {
-                    broken = true;
-                    Fail(context, e);
-                }
-                finally
-                {
-                    if (chunk.Body is { } body)
-                        ArrayPool<byte>.Shared.Return(body);
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Applies ASP.NET's status and headers to the response, dropping any header Kestrel refuses. Returns whether the
-    /// response cannot have a body: one to HEAD, or a 1xx, 204, 205 or 304. Kestrel refuses ASP.NET's framing on such a
-    /// response, so it goes without <c>Transfer-Encoding</c>. HEAD and 304 keep <c>Content-Length</c>, the length a GET
-    /// would have; a 205 says 0, which Kestrel 2.3 would not add; 1xx and 204 have none.
-    /// </summary>
-    bool ApplyHead(HttpContext context, ResponseChunk chunk)
-    {
-        var response = context.Response;
-        var status = chunk.StatusCode;
-        response.StatusCode = status;
-        if (chunk.Reason != null)
-            context.Features.Get<IHttpResponseFeature>()!.ReasonPhrase = chunk.Reason;
-
-        var lengthless = status < 200 || status == 204 || status == 205;
-        var bodiless = lengthless || status == 304 || HttpMethods.IsHead(context.Request.Method);
-        if (status == 205)
-            response.ContentLength = 0;
-
-        // alternating names and values; Append, as ASP.NET sends one Set-Cookie per cookie
-        var headers = chunk.Headers!;
-        for (var i = 0; i + 1 < headers.Length; i += 2)
-        {
-            var name = headers[i];
-            if (bodiless && string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (lengthless && string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-#if NET
-            var value = headers[i + 1];
-#else
-            // Kestrel 2.3 refuses a tab, where a field value reads a space the same
-            var value = headers[i + 1].Replace('\t', ' ');
-#endif
-
-            try
-            {
-                response.Headers.Append(name, value);
-            }
-            catch (InvalidOperationException e)
-            {
-                // Kestrel checks a value before it stores it, so the rest of the response stands. The value, which may be
-                // a secret, stays out of the log: Kestrel's message names only the character, or a bad Content-Length
-                logger.LogWarning("Dropped the {Header} header, which Kestrel refused, from the response to {Path}: {Reason}", name, context.Request.Path, e.Message);
-            }
-        }
-
-        return bodiless;
-    }
-
-    /// <summary>
-    /// Whether the last transfer coding is chunked, as Kestrel reads <c>Transfer-Encoding</c>; Kestrel then leaves the
-    /// chunks, the last included, to the application.
-    /// </summary>
-    static bool IsChunked(string? transferEncoding)
-    {
-        var last = transferEncoding?.Substring(transferEncoding.LastIndexOf(',') + 1);
-        return string.Equals(last?.Trim(), "chunked", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Ends a response the pump cannot finish, so that the client never takes it for a whole one: as a 500 if nothing
-    /// has gone out yet, otherwise by aborting the connection, which also tells ASP.NET the client has gone. Throws
-    /// nothing, as the pump must keep draining.
-    /// </summary>
-    void Fail(HttpContext context, Exception e)
-    {
-        try
-        {
-            // the client has gone, which has ended the response already
-            if (context.RequestAborted.IsCancellationRequested || e is IOException or OperationCanceledException)
-            {
-                logger.LogDebug(e, "Writing the response to {Path} failed.", context.Request.Path);
-                return;
-            }
-
-            if (!context.Response.HasStarted)
-            {
-                context.Response.Headers.Clear();
-                context.Features.Get<IHttpResponseFeature>()!.ReasonPhrase = null;
-                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-                logger.LogError(e, "Writing ASP.NET's response to {Path} failed; it is answered with 500.", context.Request.Path);
-                return;
-            }
-
-            logger.LogWarning(e, "Writing ASP.NET's response to {Path} failed after it had started; the connection is aborted.", context.Request.Path);
-        }
-        catch
-        {
-            // a response that can no longer be reset, or a logger that throws: abort it all the same
-        }
-
-        context.Abort();
     }
 
     /// <summary>

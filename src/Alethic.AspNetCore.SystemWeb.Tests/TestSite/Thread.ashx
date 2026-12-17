@@ -40,9 +40,11 @@ public class ThreadHandler : IHttpHandler
         context.Response.Write("thread: " + GetCurrentThreadId() + "\nisThreadPoolThread: " + thread.IsThreadPoolThread + "\n");
         context.Response.Write("state: " + (thread.Name ?? "no name") + ", " + thread.Priority + ", " + (thread.IsBackground ? "background" : "foreground") + ", " + thread.CurrentCulture.Name + (WindowsIdentity.GetCurrent(true) != null ? ", impersonating" : "") + "\n");
 
-        int threads, ports;
+        int threads, ports, most, available, otherPorts;
         ThreadPool.GetMinThreads(out threads, out ports);
-        context.Response.Write("minThreads: " + threads + "\n");
+        ThreadPool.GetMaxThreads(out most, out otherPorts);
+        ThreadPool.GetAvailableThreads(out available, out otherPorts);
+        context.Response.Write("minThreads: " + threads + "\nmaxThreads: " + most + "\nbusyThreads: " + (most - available) + "\n");
         context.Response.Write("fromHost: " + CallContext.LogicalGetData("host") + "\n");
         context.Response.Write("context: " + (Local.Value ?? CallContext.LogicalGetData("page") ?? CallContext.GetData("page") ?? "nothing") + "\n");
         if (context.Request.QueryString["min"] != null)

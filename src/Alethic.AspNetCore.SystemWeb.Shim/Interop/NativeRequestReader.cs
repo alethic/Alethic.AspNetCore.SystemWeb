@@ -7,7 +7,8 @@ namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 /// Reads a request the host wrote into native memory. Layout, little-endian: an <c>int</c>, which <see cref="Take"/> sets;
 /// <c>int</c> string count; each string as <c>int</c> length in chars then UTF-16 chars (method, path, query string, raw URL,
 /// protocol, local address, remote address, then header name and value pairs); <c>int</c> local port, remote port and
-/// is-HTTPS; <c>int</c> body length (-1 for none) then the body. The host's <c>RequestWriter</c> writes it.
+/// is-HTTPS; <c>int</c> length of the first part of the body, -1 for a request without one; <c>int</c> whether that is all of
+/// it; <c>long</c> length of it all, -1 if not known; then that first part. The host's <c>RequestWriter</c> writes it.
 /// </summary>
 static unsafe class NativeRequestReader
 {
@@ -32,6 +33,12 @@ static unsafe class NativeRequestReader
             var value = *(int*)(p + offset);
             offset += 4;
             return value;
+        }
+
+        long ReadLong()
+        {
+            var low = (uint)ReadInt();
+            return ((long)ReadInt() << 32) | low;
         }
 
         var count = ReadInt();
@@ -75,6 +82,8 @@ static unsafe class NativeRequestReader
         };
 
         var bodyLength = ReadInt();
+        request.IsBodyWhole = ReadInt() != 0;
+        request.BodyLength = ReadLong();
         if (bodyLength >= 0)
         {
             if (offset + bodyLength > length)

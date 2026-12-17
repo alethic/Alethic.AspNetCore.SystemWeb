@@ -23,11 +23,15 @@ public static unsafe class NativeEntry
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void StopHostEntry(long token);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate void ThreadWaitsEntry(int change);
+
     const int E_FAIL = unchecked((int)0x80004005);
 
     static NativeBridgeTable* bridge;
     static CreateHostEntry? createHost;
     static StopHostEntry? stopHost;
+    static ThreadWaitsEntry? threadWaits;
 
     // each AppDomain's NativeHost, by its host's token, for StopHost; it takes no lease, so a proxy works as long as the
     // AppDomain lives
@@ -47,6 +51,10 @@ public static unsafe class NativeEntry
             OwnAssembly.ResolveByName();
 
             bridge = (NativeBridgeTable*)new IntPtr(long.Parse(argument, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+
+            // first, as HostCallbacks reads it too
+            threadWaits = ThreadWaits;
+            bridge->ThreadWaits = Marshal.GetFunctionPointerForDelegate(threadWaits);
             HostCallbacks.Initialize(bridge);
 
             createHost = CreateHost;
@@ -128,6 +136,21 @@ public static unsafe class NativeEntry
         catch (Exception e)
         {
             HostCallbacks.TryLog(HostCallbacks.Error, "Stopping an ASP.NET AppDomain failed: ", e);
+        }
+    }
+
+    /// <summary>
+    /// One more of the thread pool's threads waits for a client, or one less: see <see cref="ThreadPoolLimits"/>.
+    /// </summary>
+    static void ThreadWaits(int change)
+    {
+        try
+        {
+            ThreadPoolLimits.OnWaiting(change);
+        }
+        catch (Exception e)
+        {
+            HostCallbacks.TryLog(HostCallbacks.Error, "Changing the thread pool's limits failed: ", e);
         }
     }
 

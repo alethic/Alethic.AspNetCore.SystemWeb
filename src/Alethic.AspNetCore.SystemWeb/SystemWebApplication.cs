@@ -52,6 +52,8 @@ abstract class SystemWebApplication
     {
         if (string.IsNullOrEmpty(options.PhysicalPath))
             throw new ArgumentException("The application's physical path is required.", nameof(options));
+        if (options.UploadReadAheadSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), options.UploadReadAheadSize, "The application's UploadReadAheadSize can't be negative.");
 
         VirtualPath = virtualPath;
         Options = options;

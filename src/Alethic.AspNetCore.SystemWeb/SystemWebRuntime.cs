@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -38,6 +39,11 @@ sealed class SystemWebRuntime
         // after the server has stopped, so no new request arrives while ASP.NET unloads
         lifetime.ApplicationStopped.Register(Stop);
     }
+
+    /// <summary>
+    /// Cancelled once the host begins to stop.
+    /// </summary>
+    public CancellationToken Stopping => lifetime.ApplicationStopping;
 
     /// <summary>
     /// The application registered as <paramref name="name"/>: added for its first mapping, and the same one for every other.

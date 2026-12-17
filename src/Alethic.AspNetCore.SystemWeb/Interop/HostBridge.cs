@@ -152,15 +152,29 @@ static unsafe class HostBridge
         }
     }
 
-    static void OnFlush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest)
+    static int OnReadBody(long request, byte* buffer, int size, IntPtr ready)
     {
         try
         {
-            RequestState.FromId(request).OnFlush(statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest != 0);
+            return RequestState.FromId(request).Body!.Read(buffer, size, ready);
+        }
+        catch (Exception e)
+        {
+            TryLog(LogLevel.Error, e, "Reading a request's body for ASP.NET failed.");
+            return -500;
+        }
+    }
+
+    static int OnFlush(long request, NativeFlush* flush)
+    {
+        try
+        {
+            return RequestState.FromId(request).OnFlush(flush);
         }
         catch (Exception e)
         {
             TryLog(LogLevel.Error, e, "Receiving a response from ASP.NET failed.");
+            return NativeBridgeTable.ClientGone;
         }
     }
 
@@ -267,7 +281,10 @@ static unsafe class HostBridge
 #if NET
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-    static void Flush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest) => OnFlush(request, statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest);
+    static int ReadBody(long request, byte* buffer, int size, IntPtr ready) => OnReadBody(request, buffer, size, ready);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int Flush(long request, NativeFlush* flush) => OnFlush(request, flush);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     static int IsClientConnected(long request) => OnIsClientConnected(request);
@@ -292,7 +309,8 @@ static unsafe class HostBridge
 
     static void SetCallbacks(NativeBridgeTable* t)
     {
-        t->Flush = (IntPtr)(delegate* unmanaged[Stdcall]<long, int, char*, int, char*, int, byte*, int, int, void>)&Flush;
+        t->ReadBody = (IntPtr)(delegate* unmanaged[Stdcall]<long, byte*, int, IntPtr, int>)&ReadBody;
+        t->Flush = (IntPtr)(delegate* unmanaged[Stdcall]<long, NativeFlush*, int>)&Flush;
         t->IsClientConnected = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&IsClientConnected;
         t->CloseConnection = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&CloseConnection;
         t->HostCreating = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostCreating;
@@ -305,7 +323,10 @@ static unsafe class HostBridge
 #else
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate void FlushCallback(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest);
+    delegate int ReadBodyCallback(long request, byte* buffer, int size, IntPtr ready);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int FlushCallback(long request, NativeFlush* flush);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int LongCallback(long value);
@@ -320,6 +341,7 @@ static unsafe class HostBridge
     delegate void LogCallback(int level, char* message, int length);
 
     // the delegates behind the published pointers live as long as the process
+    static readonly ReadBodyCallback readBody = OnReadBody;
     static readonly FlushCallback flush = OnFlush;
     static readonly LongCallback isClientConnected = OnIsClientConnected;
     static readonly LongCallback closeConnection = OnCloseConnection;
@@ -331,6 +353,7 @@ static unsafe class HostBridge
 
     static void SetCallbacks(NativeBridgeTable* t)
     {
+        t->ReadBody = Marshal.GetFunctionPointerForDelegate(readBody);
         t->Flush = Marshal.GetFunctionPointerForDelegate(flush);
         t->IsClientConnected = Marshal.GetFunctionPointerForDelegate(isClientConnected);
         t->CloseConnection = Marshal.GetFunctionPointerForDelegate(closeConnection);

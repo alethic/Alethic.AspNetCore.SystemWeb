@@ -131,7 +131,7 @@ public static class SystemWebApplicationBuilderExtensions
                 throw new InvalidOperationException($"No request could reach the classic ASP.NET application at {path}: the one at {earlier}, mapped before it, takes every request under {earlier}. Map each path once, a nested path before its parent, and / last.");
         }
 
-        var middleware = new SystemWebMiddleware(getApplication(runtime), app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger("Alethic.AspNetCore.SystemWeb"), mapping: path);
+        var middleware = new SystemWebMiddleware(getApplication(runtime), app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger("Alethic.AspNetCore.SystemWeb"), mapping: path, stopping: runtime.Stopping);
 
         // a PathString made here, as one made of the string on the way to Map would have its escapes decoded
         if (path == "/")

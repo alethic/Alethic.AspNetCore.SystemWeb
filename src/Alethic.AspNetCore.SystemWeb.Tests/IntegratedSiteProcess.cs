@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Net.Http;
 using System.Threading.Tasks;
 
+using Xunit;
+
 namespace Alethic.AspNetCore.SystemWeb.Tests;
 
 /// <summary>
@@ -96,22 +98,23 @@ sealed class IntegratedSiteProcess : IAsyncDisposable
     }
 
     /// <summary>
-    /// Has the host stop, as a service manager would, and waits for the process to end.
+    /// Has the host stop, as a service manager would, and waits for the process to end as one that was asked to.
     /// </summary>
-    public Task<int> StopAsync()
+    public Task StopAsync()
     {
         process.StandardInput.Close();
-        return WaitForExitAsync();
+        return ExitsAsync(0);
     }
 
     /// <summary>
-    /// Waits for the process to end, and returns its exit code.
+    /// Waits for the process to end, and fails with what it wrote if its exit code isn't <paramref name="code"/>.
     /// </summary>
-    public async Task<int> WaitForExitAsync()
+    public async Task ExitsAsync(int code)
     {
         await Within(ended.Task, this);
         process.WaitForExit();
-        return process.ExitCode;
+        if (process.ExitCode != code)
+            Assert.Fail($"The site's process ended with exit code {process.ExitCode} instead of {code}. It wrote:\n{Output}");
     }
 
     static async Task Within(Task task, IntegratedSiteProcess process)

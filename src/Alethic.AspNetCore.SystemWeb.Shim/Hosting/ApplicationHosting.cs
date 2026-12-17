@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
 
@@ -52,23 +51,10 @@ abstract class ApplicationHosting
     }
 
     /// <summary>
-    /// Keeps how many threads .NET Framework's thread pool starts without delay, which ASP.NET sets to one per processor each
-    /// time it comes up in an AppDomain: an application may have raised it, or a host on .NET Framework, which has that pool too.
+    /// Keeps how many threads .NET Framework's thread pool starts without delay, as an application or the host has set it, while
+    /// ASP.NET comes up in an AppDomain: see <see cref="ThreadPoolLimits.KeepMinimum"/>.
     /// </summary>
-    protected static int KeepMinimumOfThreads(HostingContext context, Func<int> next)
-    {
-        ThreadPool.GetMinThreads(out var threads, out var ports);
-        try
-        {
-            return next();
-        }
-        finally
-        {
-            ThreadPool.GetMinThreads(out var threadsNow, out var portsNow);
-            if (threadsNow < threads || portsNow < ports)
-                ThreadPool.SetMinThreads(Math.Max(threads, threadsNow), Math.Max(ports, portsNow));
-        }
-    }
+    protected static int KeepMinimumOfThreads(HostingContext context, Func<int> next) => ThreadPoolLimits.KeepMinimum(next);
 
     /// <summary>
     /// Leaves it to ASP.NET what a change to the application's files does: mostly, it unloads the AppDomain. See

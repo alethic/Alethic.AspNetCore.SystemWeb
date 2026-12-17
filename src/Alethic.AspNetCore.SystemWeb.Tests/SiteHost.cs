@@ -45,9 +45,10 @@ public sealed class SiteHost : IAsyncDisposable
     /// Copies the test site and serves what <paramref name="map"/> maps onto the pipeline, given the copy's path: on
     /// .NET 10 before the host starts, on .NET Framework as it starts. <paramref name="listen"/> says how the server listens,
     /// over TLS say. <paramref name="register"/>, given the copy's path too, registers applications to map, with no
-    /// <c>AddSystemWeb</c> before it. The host is otherwise the same.
+    /// <c>AddSystemWeb</c> before it, and <paramref name="addServices"/> adds what else the pipeline needs. The host is
+    /// otherwise the same.
     /// </summary>
-    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null, Action<ListenOptions>? listen = null, Action<IServiceCollection, string>? register = null)
+    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null, Action<ListenOptions>? listen = null, Action<IServiceCollection, string>? register = null, Action<IServiceCollection>? addServices = null)
     {
 #if !NET
         if (http2)
@@ -71,6 +72,7 @@ public sealed class SiteHost : IAsyncDisposable
         if (shutdownTimeout is { } timeout)
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = timeout);
         register(builder.Services, site);
+        addServices?.Invoke(builder.Services);
         var app = builder.Build();
         try
         {
@@ -107,6 +109,8 @@ public sealed class SiteHost : IAsyncDisposable
             .Configure(app => map(app, site));
         if (shutdownTimeout is { } timeout)
             builder.UseShutdownTimeout(timeout);
+        if (addServices != null)
+            builder.ConfigureServices(addServices);
 
         IWebHost? host = null;
         try

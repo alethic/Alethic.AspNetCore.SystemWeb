@@ -71,6 +71,31 @@ public sealed class HttpsTests : IDisposable
         Assert.Equal(body, Lines.Get(text, "body"));
     }
 
+    [Theory]
+    [InlineData("1.1")]
+#if NET
+    [InlineData("2.0")]
+    [InlineData("3.0")]
+#endif
+    public async Task UploadsOfOneSessionDoNotHoldUpEachOther(string version)
+    {
+        // ASP.NET runs the requests of a session one at a time, and reads no body of those that wait. Over HTTP/2 and HTTP/3
+        // what those have sent shares the connection with what the one that runs is still to send
+        const int Count = 5;
+        await using var host = await StartAsync(version);
+        using var client = CreateClient(host, version);
+        (await SendAsync(client, version, HttpMethod.Get, "/Session.aspx")).Dispose();
+
+        var answers = await Task.WhenAll(Enumerable.Range(0, Count).Select(async _ =>
+        {
+            using var response = await SendAsync(client, version, HttpMethod.Post, "/Session.aspx", new ByteArrayContent(new byte[2_000_000]));
+            return await response.Content.ReadAsStringAsync();
+        }));
+
+        Assert.All(answers, answer => Assert.Equal("2000000", Lines.Get(answer, "length")));
+        Assert.Equal(Enumerable.Range(2, Count), answers.Select(answer => int.Parse(Lines.Get(answer, "count")!)).OrderBy(count => count));
+    }
+
     [Theory(Timeout = 60_000)]
     [InlineData("1.1")]
 #if NET

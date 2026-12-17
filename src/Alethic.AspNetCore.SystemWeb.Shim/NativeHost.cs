@@ -290,7 +290,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     int ProcessRequest(IntPtr request, int length, long id)
     {
         var thread = ApplicationThread.Enter();
-        SystemWebWorkerRequest? workerRequest = null;
+        HostRequest? host = null;
         try
         {
             // Refused only once ASP.NET has stopped this object, which it does once the AppDomain has left
@@ -300,7 +300,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             if (stopping)
                 return 0;
 
-            workerRequest = new SystemWebWorkerRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id));
+            host = new HostRequest(id);
+            var workerRequest = new SystemWebWorkerRequest(NativeRequestReader.Read((byte*)request, length), host);
             NativeRequestReader.Take((byte*)request);
             workerRequest.Process();
             return 1;
@@ -310,7 +311,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             // nothing may escape into native code, the logging included
             ApplicationThread.CancelAbort();
             HostCallbacks.TryLog(HostCallbacks.Error, "Processing a request failed: ", e);
-            return End((byte*)request, workerRequest);
+            return End((byte*)request, host);
         }
         finally
         {
@@ -319,17 +320,17 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     }
 
     /// <summary>
-    /// What to return for a request whose processing threw: that it failed, if ASP.NET never had it; or that it was accepted,
-    /// its end being the host's to hear, from ASP.NET if that had ended it by then.
+    /// What to return for a request whose processing threw: that it failed, if it never began; or that it was accepted, its end
+    /// being the host's to hear, from ASP.NET if that had ended it by then.
     /// </summary>
-    static int End(byte* request, SystemWebWorkerRequest? workerRequest)
+    static int End(byte* request, HostRequest? host)
     {
-        if (workerRequest == null)
+        if (host == null)
             return -1;
 
         // which may not have been done yet
         NativeRequestReader.Take(request);
-        workerRequest.Fail();
+        host.Fail();
         return 1;
     }
 
@@ -340,13 +341,14 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     int WarmUp(IntPtr request, int length, long id)
     {
         var thread = ApplicationThread.Enter();
-        WarmUpRequest? workerRequest = null;
+        HostRequest? host = null;
         try
         {
             if (stopping)
                 return 0;
 
-            workerRequest = new WarmUpRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id));
+            host = new HostRequest(id);
+            var workerRequest = new WarmUpRequest(NativeRequestReader.Read((byte*)request, length), host);
             NativeRequestReader.Take((byte*)request);
             workerRequest.Process();
             return 1;
@@ -356,7 +358,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             // nothing may escape into native code, the logging included
             ApplicationThread.CancelAbort();
             HostCallbacks.TryLog(HostCallbacks.Error, "Processing a warm-up request failed: ", e);
-            return End((byte*)request, workerRequest);
+            return End((byte*)request, host);
         }
         finally
         {

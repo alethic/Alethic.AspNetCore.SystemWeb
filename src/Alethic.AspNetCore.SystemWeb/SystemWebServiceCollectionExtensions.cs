@@ -6,6 +6,11 @@ using Alethic.AspNetCore.SystemWeb;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+#if NET
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Options;
+#endif
+
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
@@ -20,6 +25,9 @@ public static class SystemWebServiceCollectionExtensions
     public static IServiceCollection AddSystemWeb(this IServiceCollection services)
     {
         services.TryAddSingleton<SystemWebRuntime>();
+#if NET
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<KestrelServerOptions>, Http2ConnectionWindow>());
+#endif
         return services;
     }
 
