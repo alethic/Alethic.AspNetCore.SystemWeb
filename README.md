@@ -61,10 +61,11 @@ controllers, Razor Pages) after its middleware, so those under a mapped path, an
 only if `app.UseRouting()` and `app.UseEndpoints(_ => { })` come before `MapSystemWeb`.
 
 Kestrel decodes a request's path but does not make it canonical, as HTTP.sys would: `%5C` becomes a backslash, and an
-empty segment, as in `//legacy/`, stays. `Map`, `UseWhen` and any middleware before `MapSystemWeb` route the request
-on that path, so `MapSystemWeb` serves no request whose path is not canonical: it redirects it to the canonical path,
-with 301, or 308 for a method other than `GET` and `HEAD`, and the request that follows is routed on the path ASP.NET
-gets.
+empty segment, as in `/legacy//Default.aspx`, stays. `MapSystemWeb` takes a request under its path as Kestrel decoded
+it, then makes the rest of the path canonical and serves the request at that path, as IIS serves the URL HTTP.sys made
+canonical; ASP.NET gets the raw URL as sent. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded
+it, not in canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply
+to the canonical path.
 
 ## Requirements
 

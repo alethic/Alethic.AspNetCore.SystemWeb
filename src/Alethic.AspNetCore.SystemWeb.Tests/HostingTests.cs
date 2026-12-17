@@ -152,6 +152,14 @@ public static class Leave
         Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/Echo.aspx")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/legacy/bin/secret.txt")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/legacy/bin%5Csecret.txt")).StatusCode);
+        Assert.Equal(404, (await RawHttp.GetAsync(host.Address, "/legacy//bin/secret.txt")).Status);
+
+        // the path below the application's is made canonical: a folder's URL without its slash goes to the canonical
+        // one, and a '..' may not climb above the application
+        var folder = await RawHttp.GetAsync(host.Address, "/legacy//folder?x=1");
+        Assert.Equal(301, folder.Status);
+        Assert.Equal("/legacy/folder/?x=1", folder.Headers["Location"]);
+        Assert.Equal(400, (await RawHttp.GetAsync(host.Address, "/legacy/..%5CEcho.aspx")).Status);
     }
 
     [Fact]

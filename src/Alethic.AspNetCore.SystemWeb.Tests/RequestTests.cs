@@ -86,6 +86,9 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
         Assert.Equal("/extra", Lines.Get(text, "pathInfo"));
         Assert.Equal("/Echo.aspx/extra?a=1&b=two%20words", Lines.Get(text, "rawUrl"));
         Assert.Equal(new Uri(host.Address, "/Echo.aspx/extra?a=1&b=two words").ToString(), Lines.Get(text, "url"));
+        Assert.Equal("/Echo.aspx/extra", Lines.Get(text, "serverVariable[PATH_INFO]"));
+        Assert.Equal("/Echo.aspx", Lines.Get(text, "serverVariable[SCRIPT_NAME]"));
+        Assert.Equal("/Echo.aspx", Lines.Get(text, "serverVariable[URL]"));
         Assert.Equal("1", Lines.Get(text, "query[a]"));
         Assert.Equal("two words", Lines.Get(text, "query[b]"));
         Assert.Equal("yes", Lines.Get(text, "header[X-SystemWeb]"));
@@ -272,6 +275,12 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     [InlineData("/folder%5Cbin%5Csecret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/folder/bin%5Csecret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/folder%5C..%5Cbin%5Csecret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/%5Cbin%5Csecret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/x/..%5Cbin/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/.%5Cbin/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("//bin/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/App_Data//secret.txt", @"App_Data\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/folder//bin/secret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/bin./secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/bin::$INDEX_ALLOCATION/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/web.config", "web.config", HttpStatusCode.Forbidden)]
@@ -279,11 +288,11 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     {
         Assert.True(File.Exists(Path.Combine(host.SitePath, file)), $"{file} must exist for this case to mean anything.");
 
-        var response = await host.Client.GetAsync(path);
-        var body = await response.Content.ReadAsByteArrayAsync();
+        // sent as written: a client would take //bin for a host
+        var response = await RawHttp.GetAsync(host.Address, path);
 
-        Assert.Equal(expected, response.StatusCode);
-        Assert.DoesNotContain(HiddenMarker, Encoding.UTF8.GetString(body));
+        Assert.Equal((int)expected, response.Status);
+        Assert.DoesNotContain(HiddenMarker, Encoding.UTF8.GetString(response.Body));
     }
 
     [Fact]
@@ -298,58 +307,68 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     }
 
     [Theory]
-    [InlineData("/folder%5Cindex.html", "/folder/index.html")]
-    [InlineData("/folder%5C", "/folder/")]
-    public async Task BackslashSeparatesSegments(string path, string canonical)
+    [InlineData("/folder%5Cindex.html")]
+    [InlineData("/folder%5C")]
+    [InlineData("//folder/index.html")]
+    [InlineData("/folder//index.html")]
+    [InlineData("/folder//")]
+    [InlineData("/x/..%5Cfolder/index.html")]
+    [InlineData("//evil.example%5C..%5Cfolder/")]
+    public async Task PathThatIsNotCanonicalIsServedInPlace(string target)
     {
-        // ASP.NET Core routed the request on the path with its backslash: it is served once routed on the canonical one
-        var response = await host.Client.GetAsync(path);
-        Assert.Equal(HttpStatusCode.MovedPermanently, response.StatusCode);
-        Assert.Equal(canonical, response.Headers.Location?.OriginalString);
-
-        var followed = await host.Client.GetAsync(canonical);
-        Assert.Equal(HttpStatusCode.OK, followed.StatusCode);
-        Assert.Contains("folder-index-marker", await followed.Content.ReadAsStringAsync());
-    }
-
-    [Theory]
-    [InlineData("GET", HttpStatusCode.MovedPermanently)]
-    [InlineData("HEAD", HttpStatusCode.MovedPermanently)]
-    [InlineData("POST", (HttpStatusCode)308)]
-    [InlineData("DELETE", (HttpStatusCode)308)]
-    public async Task RedirectToTheCanonicalPathKeepsTheMethod(string method, HttpStatusCode expected)
-    {
-        // a client may follow a 301 with GET, where a 308 keeps the method and the body
-        var request = new HttpRequestMessage(new HttpMethod(method), "/folder%5Cindex.html?x=1");
-        if (method == "POST")
-            request.Content = new StringContent("a=1", Encoding.UTF8, "application/x-www-form-urlencoded");
-
-        var response = await host.Client.SendAsync(request);
-
-        Assert.Equal(expected, response.StatusCode);
-        Assert.Equal("/folder/index.html?x=1", response.Headers.Location?.OriginalString);
-    }
-
-    [Theory]
-    [InlineData("//evil.example%5C..")]
-    [InlineData("/%5Cevil.example%5C..")]
-    [InlineData("//evil.example/..%5C")]
-    public async Task RedirectStaysOnTheSite(string target)
-    {
+        // as IIS serves the URL HTTP.sys made canonical: a backslash separates segments, empty and '.' segments go, and
+        // a '..' takes the segment before it. A folder's URL with its slash gets the default document
         var response = await RawHttp.GetAsync(host.Address, target);
 
-        // a Location starting with // or /\ is a URL on another host; the site's own root is /
-        if (response.Headers.TryGetValue("Location", out var location))
-            Assert.Matches(@"^/([^/\\]|$)", location);
+        Assert.Equal(200, response.Status);
+        Assert.False(response.Headers.ContainsKey("Location"));
+        Assert.Contains("folder-index-marker", Encoding.UTF8.GetString(response.Body));
     }
 
-    [Fact]
-    public async Task FolderRedirectGoesToTheCanonicalPath()
+    [Theory]
+    [InlineData("GET", "//Echo.aspx/extra?a=1")]
+    [InlineData("POST", "//Echo.aspx/extra?a=1")]
+    [InlineData("GET", "/Echo.aspx%5Cextra?a=1")]
+    [InlineData("POST", "/folder%5C..%5CEcho.aspx//extra?a=1")]
+    [InlineData("PUT", "/x/..%5CEcho.aspx/extra?a=1")]
+    [InlineData("DELETE", "/.%5CEcho.aspx/extra?a=1")]
+    public async Task PathThatIsNotCanonicalReachesAspNetAsIisWouldHandIt(string method, string target)
     {
-        var response = await RawHttp.GetAsync(host.Address, "//folder");
+        // a body with every method but GET, which ASP.NET must read as it came
+        var form = method == "GET" ? null : "alpha=1";
+        var response = await RawHttp.SendAsync(host.Address, method, target, form);
+        var text = Encoding.UTF8.GetString(response.Body);
 
+        // the canonical path throughout, and the raw URL as sent
+        Assert.Equal(200, response.Status);
+        Assert.Equal(method, Lines.Get(text, "method"));
+        Assert.Equal("/Echo.aspx/extra", Lines.Get(text, "path"));
+        Assert.Equal("/Echo.aspx", Lines.Get(text, "filePath"));
+        Assert.Equal("/extra", Lines.Get(text, "pathInfo"));
+        Assert.Equal(target, Lines.Get(text, "rawUrl"));
+        Assert.Equal(new Uri(host.Address, "/Echo.aspx/extra?a=1").ToString(), Lines.Get(text, "url"));
+        Assert.Equal(Path.Combine(host.SitePath, "Echo.aspx"), Lines.Get(text, "physicalPath"), ignoreCase: true);
+        Assert.Equal("/Echo.aspx/extra", Lines.Get(text, "serverVariable[PATH_INFO]"));
+        Assert.Equal("/Echo.aspx", Lines.Get(text, "serverVariable[SCRIPT_NAME]"));
+        Assert.Equal("/Echo.aspx", Lines.Get(text, "serverVariable[URL]"));
+        Assert.Equal("1", Lines.Get(text, "query[a]"));
+        Assert.Equal(form ?? "", Lines.Get(text, "body"));
+    }
+
+    [Theory]
+    [InlineData("//folder")]
+    [InlineData("/%5Cfolder")]
+    [InlineData("/x/..%5Cfolder")]
+    [InlineData("//evil.example%5C..%5Cfolder")]
+    [InlineData("/%5Cevil.example%5C..%5Cfolder")]
+    [InlineData("//evil.example/..%5Cfolder")]
+    public async Task FolderRedirectGoesToTheCanonicalPath(string target)
+    {
+        var response = await RawHttp.GetAsync(host.Address, target + "?x=1");
+
+        // never to a URL on another host, as one starting with // or /\ would be
         Assert.Equal(301, response.Status);
-        Assert.Equal("/folder/", response.Headers["Location"]);
+        Assert.Equal("/folder/?x=1", response.Headers["Location"]);
     }
 
     [Fact]
@@ -361,13 +380,12 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
         var rest = windows.Substring(3);
 
         // ASP.NET answers a ':' in a path itself
-        var slashed = $"/{drive}/{rest.Replace('\\', '/')}";
-        Assert.NotEqual(301, (await RawHttp.GetAsync(host.Address, slashed)).Status);
+        var slashed = await RawHttp.GetAsync(host.Address, $"/{drive}/{rest.Replace('\\', '/')}");
+        Assert.NotEqual(301, slashed.Status);
 
-        // with backslashes, the path goes to its canonical form, the one above, and not to a folder's, with a slash
+        // with backslashes, the path is served as its canonical form, the one above, and not redirected as a folder
         var backslashed = await RawHttp.GetAsync(host.Address, $"/{drive}%5C{rest.Replace("\\", "%5C")}");
-        Assert.Equal(301, backslashed.Status);
-        Assert.Equal(slashed, backslashed.Headers["Location"]);
+        Assert.Equal(slashed.Status, backslashed.Status);
 
         // the site's copy is in the temporary folder: twelve levels up would be its drive's root
         Assert.Equal(400, (await RawHttp.GetAsync(host.Address, "/" + string.Concat(Enumerable.Repeat("..%5C", 12)) + rest.Replace("\\", "%5C"))).Status);

@@ -55,9 +55,10 @@ sealed class SystemWebMiddleware
             return;
         }
 
-        // the path within the application, in the form IIS would hand ASP.NET
-        var decoded = context.Request.Path.HasValue ? context.Request.Path.Value! : "/";
-        var relative = Canonicalize(decoded);
+        // the path within the application in the form IIS would hand ASP.NET, as HTTP.sys makes a URL canonical before
+        // IIS serves it. It is served here, in the branch of the pipeline that took the request: Map, and any middleware
+        // before this, saw the path as Kestrel decoded it
+        var relative = Canonicalize(context.Request.Path.HasValue ? context.Request.Path.Value! : "/");
         if (relative == null)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -73,16 +74,6 @@ sealed class SystemWebMiddleware
         if (IsFolderWithoutSlash(relative))
         {
             RedirectToFolder(context, context.Request.PathBase.Add(new PathString(relative)));
-            return;
-        }
-
-        // HTTP.sys makes a path canonical before IIS picks an application or applies a rule, but ASP.NET Core routed
-        // this request, Map and any middleware before this alike, on the path as Kestrel decoded it, which may miss an
-        // application, or a check, that the canonical path would meet. So it is not served here: it goes to its
-        // canonical path, and the request that follows is routed on the path ASP.NET gets
-        if (!string.Equals(relative, decoded, StringComparison.Ordinal))
-        {
-            RedirectToCanonical(context, context.Request.PathBase.Add(new PathString(relative)));
             return;
         }
 
@@ -431,34 +422,14 @@ sealed class SystemWebMiddleware
     }
 
     /// <summary>
-    /// Redirects to <paramref name="path"/> with a trailing slash, as IIS does for a folder's URL, so the folder's
-    /// pages' relative links resolve.
+    /// Redirects to <paramref name="path"/>, which is canonical, with a trailing slash and the request's query, as IIS
+    /// does for a folder's URL, so the folder's pages' relative links resolve.
     /// </summary>
-    static void RedirectToFolder(HttpContext context, PathString path) =>
-        Redirect(context, new PathString(path.Value + "/"), StatusCodes.Status301MovedPermanently);
-
-    /// <summary>
-    /// Redirects a request whose path is not canonical to <paramref name="path"/>, the canonical one: with 301 for
-    /// <c>GET</c> and <c>HEAD</c>, and with 308, which keeps the method and the body, for any other method.
-    /// </summary>
-    static void RedirectToCanonical(HttpContext context, PathString path)
-    {
-        // a client may follow a 301 with GET, whatever the method was
-        var method = context.Request.Method;
-        if (HttpMethods.IsGet(method) || HttpMethods.IsHead(method))
-            Redirect(context, path, StatusCodes.Status301MovedPermanently);
-        else
-            Redirect(context, path, StatusCodes.Status308PermanentRedirect);
-    }
-
-    /// <summary>
-    /// Redirects to <paramref name="path"/>, with the request's query.
-    /// </summary>
-    static void Redirect(HttpContext context, PathString path, int statusCode)
+    static void RedirectToFolder(HttpContext context, PathString path)
     {
         // escaped: a header is ASCII, and a '#', '?' or '%' from the decoded path would change the URL's meaning (the
         // one escape Kestrel leaves, %2F, decodes back to the same path either way)
-        var location = new PathString(path.Value!.Replace("%", "%25")).ToUriComponent() + context.Request.QueryString.ToUriComponent();
+        var location = new PathString(path.Value!.Replace("%", "%25") + "/").ToUriComponent() + context.Request.QueryString.ToUriComponent();
 
         // never a URL that names another host
         if (location.StartsWith("//", StringComparison.Ordinal) || location.StartsWith("/\\", StringComparison.Ordinal))
@@ -467,7 +438,7 @@ sealed class SystemWebMiddleware
             return;
         }
 
-        context.Response.StatusCode = statusCode;
+        context.Response.StatusCode = StatusCodes.Status301MovedPermanently;
         context.Response.Headers["Location"] = location;
     }
 

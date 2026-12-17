@@ -130,15 +130,19 @@ The library supplies what IIS would otherwise:
 - `Content-Length`, which ASP.NET reports through `SendCalculatedContentLength`, a method the base class ignores.
 - A canonical path, as HTTP.sys makes one. Kestrel decodes `%5C` to a backslash and resolves dot segments only
   between slashes, so the middleware turns backslashes into slashes, drops empty and `.` segments and resolves `..`,
-  refusing with 400 a path that would climb above the application. HTTP.sys does this before IIS picks an
-  application or applies a rule, but ASP.NET Core has routed the request by then, `Map` and any middleware before
-  `MapSystemWeb` alike, on the path as Kestrel decoded it: `Map("/legacy")` takes neither `/legacy%5CDefault.aspx` nor
-  `//legacy/Default.aspx`, and `/` would get them. So a request whose path is not canonical is not served: it is
-  redirected to the canonical path, with 301 for `GET` and `HEAD` and 308, which keeps the method and the body, for
-  any other, and the request that follows is routed on the path ASP.NET gets. Only a hidden segment's 404 and a
-  folder's redirect with a slash come first. ASP.NET only ever gets a canonical path; the raw URL stays as sent.
+  refusing with 400 a path that would climb above the application, and serves the request at the canonical path, as
+  IIS serves the URL HTTP.sys made canonical. It does this in its own branch of the pipeline, on the path below the
+  branch's `PathBase`, and rewrites no path for the rest of the application. HTTP.sys makes the path canonical before
+  IIS picks an application or applies a rule, but ASP.NET Core has routed the request by then, `Map` and any
+  middleware before `MapSystemWeb` alike, on the path as Kestrel decoded it: `Map("/legacy")` takes neither
+  `/legacy%5CDefault.aspx` nor `//legacy/Default.aspx`, and with `/` mapped too, the root application serves both as
+  its own `/legacy/Default.aspx`. IIS too serves the second from the root application, as HTTP.sys leaves an empty
+  segment, which ASP.NET drops. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded it, not in
+  canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply to the
+  canonical path. ASP.NET only ever gets a canonical path, in `Path`, `FilePath`, `PathInfo` and the server variables
+  made from them (`PATH_INFO`, `SCRIPT_NAME`, `URL`); the raw URL, `RawUrl`, stays as sent.
 - Default documents.
-- A redirect from a folder's URL to the same URL with a trailing slash, the application's own URL included.
+- A redirect from a folder's URL to its canonical URL with a trailing slash, the application's own URL included.
 - Hiding `bin` and the other special folders, which the classic pipeline would otherwise serve. The segments of the
   canonical path are compared as Windows reads them, so `bin.` and `bin::$INDEX_ALLOCATION` are hidden too.
 - The split of path info, which IIS makes at its handler mappings: at the first dotted segment that is an existing

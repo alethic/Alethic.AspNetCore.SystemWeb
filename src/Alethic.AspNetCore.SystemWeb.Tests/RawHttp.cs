@@ -22,17 +22,22 @@ static class RawHttp
     public static Task<Response> GetAsync(Uri address, string target) => SendAsync(address, "GET", target);
 
     /// <summary>
-    /// Sends <paramref name="method"/> for <paramref name="target"/> with <c>Connection: close</c>, and reads the
-    /// response to its end. The body of a response to <c>HEAD</c> is whatever followed its head, unframed or not.
+    /// Sends <paramref name="method"/> for <paramref name="target"/> with <c>Connection: close</c>, and
+    /// <paramref name="form"/> as a URL-encoded form if one is given, and reads the response to its end. The body of a
+    /// response to <c>HEAD</c> is whatever followed its head, unframed or not.
     /// </summary>
-    public static async Task<Response> SendAsync(Uri address, string method, string target)
+    public static async Task<Response> SendAsync(Uri address, string method, string target, string? form = null)
     {
         using var client = new TcpClient();
         await client.ConnectAsync(address.Host, address.Port);
         using var stream = client.GetStream();
 
-        var head = Encoding.ASCII.GetBytes($"{method} {target} HTTP/1.1\r\nHost: {address.Authority}\r\nConnection: close\r\n\r\n");
-        await stream.WriteAsync(head, 0, head.Length);
+        var head = $"{method} {target} HTTP/1.1\r\nHost: {address.Authority}\r\nConnection: close\r\n";
+        if (form != null)
+            head += $"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {Encoding.ASCII.GetByteCount(form)}\r\n";
+
+        var request = Encoding.ASCII.GetBytes(head + "\r\n" + form);
+        await stream.WriteAsync(request, 0, request.Length);
 
         // the server closes the connection once the response is sent
         using var received = new MemoryStream();

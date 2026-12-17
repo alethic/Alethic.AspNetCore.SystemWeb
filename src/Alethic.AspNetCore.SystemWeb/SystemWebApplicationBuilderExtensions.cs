@@ -26,11 +26,13 @@ public static class SystemWebApplicationBuilderExtensions
     /// after this sees one: map a nested path before its parent, and <c>/</c> last. A mapping under one made before it
     /// on the same pipeline is refused, and so is any on a branch made after <c>/</c> was mapped. A branch can't tell
     /// whether its paths lie below its parent's, as under <c>Map</c>, or not, as under <c>MapWhen</c>, so it is not
-    /// checked against its parent's other mappings: make it before its parent maps a path it also serves. A request
-    /// whose path is not canonical, with a backslash or an empty segment, is redirected to the canonical path, so the
-    /// pipeline routes the request that ASP.NET serves on the path ASP.NET gets. On .NET 10, a <c>WebApplication</c>
-    /// runs its endpoints after its middleware, so those under the path, and with <c>/</c> all of them, answer only if
-    /// <c>UseRouting</c> and <c>UseEndpoints</c> come before this.
+    /// checked against its parent's other mappings: make it before its parent maps a path it also serves. A request's
+    /// path below <paramref name="virtualPath"/> is made canonical, as HTTP.sys makes a URL before IIS serves it, and
+    /// the request is served at the canonical path: a backslash separates segments, empty and <c>.</c> segments go, and
+    /// <c>..</c> takes the segment before it, or gets 400 above the application. Middleware that runs before this sees
+    /// the path as Kestrel decoded it, not in canonical form, so a check on paths there must allow for that. On .NET 10,
+    /// a <c>WebApplication</c> runs its endpoints after its middleware, so those under the path, and with <c>/</c> all
+    /// of them, answer only if <c>UseRouting</c> and <c>UseEndpoints</c> come before this.
     /// </summary>
     /// <param name="app">The pipeline. <c>AddSystemWeb</c> must have been called on its services.</param>
     /// <param name="virtualPath">The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>.</param>

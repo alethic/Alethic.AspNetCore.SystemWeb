@@ -10,7 +10,7 @@ using Xunit;
 namespace Alethic.AspNetCore.SystemWeb.Tests;
 
 /// <summary>
-/// Several applications on one pipeline, the pipeline's routing of a path that is not canonical, and the mappings
+/// Several applications on one pipeline, the branch that serves a path that is not canonical, and the mappings
 /// <c>MapSystemWeb</c> refuses before it starts anything: one that no request could reach, and one without a folder.
 /// </summary>
 public sealed class MappingTests
@@ -42,7 +42,7 @@ public sealed class MappingTests
     }
 
     [Fact]
-    public async Task PathThatIsNotCanonicalGoesToTheApplicationOfItsCanonicalPath()
+    public async Task PathThatIsNotCanonicalIsServedInTheBranchThatTookIt()
     {
         var nested = SiteHost.CopySite();
         File.WriteAllText(Path.Combine(nested, "which.txt"), "nested");
@@ -57,15 +57,30 @@ public sealed class MappingTests
                 app.MapSystemWeb("/", site, OnFirstRequest);
             }))
             {
-                // Map("/legacy") takes none of the first three, so / gets them, and the last has an empty segment
-                foreach (var target in new[] { "/legacy%5Cwhich.txt", "//legacy/which.txt", "/x/..%5Clegacy/which.txt", "/legacy//which.txt" })
-                {
-                    var response = await RawHttp.GetAsync(host.Address, target);
-                    Assert.Equal(301, response.Status);
-                    Assert.Equal("/legacy/which.txt", response.Headers["Location"]);
-                }
+                // Map("/legacy") takes these, on the path as Kestrel decoded it, and the nested application serves the
+                // canonical path below it
+                foreach (var target in new[] { "/legacy//which.txt", "/legacy/x/..%5Cwhich.txt", "/legacy/.%5Cwhich.txt" })
+                    Assert.Equal("nested", await GetStringAsync(host, target));
 
-                Assert.Equal("nested", await host.Client.GetStringAsync("/legacy/which.txt"));
+                // it takes none of these: / does, and serves them as its own /legacy/which.txt. IIS too serves
+                // //legacy/which.txt from the root application, as HTTP.sys leaves the empty segment, which ASP.NET drops
+                foreach (var target in new[] { "/legacy%5Cwhich.txt", "//legacy/which.txt", "/x/..%5Clegacy/which.txt" })
+                    Assert.Equal("root", await GetStringAsync(host, target));
+
+                // the nested application gets the canonical path below its own, the method, and the raw URL as sent
+                foreach (var method in new[] { "GET", "POST" })
+                {
+                    var response = await RawHttp.SendAsync(host.Address, method, "/legacy//Echo.aspx/extra?a=1", method == "POST" ? "alpha=1" : null);
+                    var text = Encoding.UTF8.GetString(response.Body);
+                    Assert.Equal(200, response.Status);
+                    Assert.Equal(method, Lines.Get(text, "method"));
+                    Assert.Equal("/legacy/Echo.aspx/extra", Lines.Get(text, "path"));
+                    Assert.Equal("/legacy/Echo.aspx", Lines.Get(text, "filePath"));
+                    Assert.Equal("/extra", Lines.Get(text, "pathInfo"));
+                    Assert.Equal("/legacy//Echo.aspx/extra?a=1", Lines.Get(text, "rawUrl"));
+                    Assert.Equal(Path.Combine(nested, "Echo.aspx"), Lines.Get(text, "physicalPath"), ignoreCase: true);
+                    Assert.Equal(method == "POST" ? "alpha=1" : "", Lines.Get(text, "body"));
+                }
             }
         }
         finally
@@ -74,15 +89,30 @@ public sealed class MappingTests
         }
     }
 
+    /// <summary>
+    /// A folder's <c>web.config</c> that lets no one in.
+    /// </summary>
+    const string DenyEveryone = @"<?xml version=""1.0"" encoding=""utf-8""?>
+<configuration>
+    <system.web>
+        <authorization>
+            <deny users=""*"" />
+        </authorization>
+    </system.web>
+</configuration>
+";
+
     [Fact]
-    public async Task PathThatIsNotCanonicalDoesNotGetPastACheckBeforeTheApplication()
+    public async Task PathThatIsNotCanonicalMeetsTheApplicationsRulesForItsCanonicalPath()
     {
         await using var host = await SiteHost.StartAsync((app, site) =>
         {
             Directory.CreateDirectory(Path.Combine(site, "admin"));
             File.WriteAllText(Path.Combine(site, "admin", "users.txt"), "admin-marker");
+            File.WriteAllText(Path.Combine(site, "admin", "web.config"), DenyEveryone);
 
-            // a check on the path, such as a host makes in place of the <system.webServer> rules nothing here reads
+            // a check on the path before the application, such as a host makes in place of the <system.webServer> rules
+            // nothing here reads
             app.UseWhen(context => context.Request.Path.StartsWithSegments("/admin"), branch => branch.Run(context =>
             {
                 context.Response.StatusCode = 403;
@@ -93,12 +123,12 @@ public sealed class MappingTests
 
         Assert.Equal(403, (await RawHttp.GetAsync(host.Address, "/admin/users.txt")).Status);
 
-        // the check doesn't take these for /admin, where ASP.NET would serve them as /admin/users.txt
+        // the check sees these as Kestrel decoded them, and doesn't take them for /admin; ASP.NET gets /admin/users.txt,
+        // and the rule in the folder's web.config refuses it
         foreach (var target in new[] { "/admin%5Cusers.txt", "//admin/users.txt", "/x/..%5Cadmin/users.txt" })
         {
             var response = await RawHttp.GetAsync(host.Address, target);
-            Assert.Equal(301, response.Status);
-            Assert.Equal("/admin/users.txt", response.Headers["Location"]);
+            Assert.Equal(401, response.Status);
             Assert.DoesNotContain("admin-marker", Encoding.UTF8.GetString(response.Body));
         }
     }
@@ -223,6 +253,16 @@ public sealed class MappingTests
     /// Creates no AppDomain before the first request, so a host that fails to start leaves none behind.
     /// </summary>
     static void OnFirstRequest(SystemWebApplicationOptions options) => options.StartImmediately = false;
+
+    /// <summary>
+    /// Gets <paramref name="target"/>, sent as written, and returns the body of its 200.
+    /// </summary>
+    static async Task<string> GetStringAsync(SiteHost host, string target)
+    {
+        var response = await RawHttp.GetAsync(host.Address, target);
+        Assert.Equal(200, response.Status);
+        return Encoding.UTF8.GetString(response.Body);
+    }
 
     /// <summary>
     /// Whether a log entry names an application's folder.

@@ -46,9 +46,10 @@ mappings, so make it before its parent maps a path the branch also serves. On .N
 endpoints after its middleware, so those under a mapped path, and with `/` mapped all of them, answer only if
 `app.UseRouting()` and `app.UseEndpoints(_ => { })` come before `MapSystemWeb`.
 
-A request whose path is not canonical, with a backslash (`%5C`) or an empty segment (`//`) say, is redirected to the
-canonical path, so that `Map`, `UseWhen` and any middleware before `MapSystemWeb` route the request that is served on
-the path ASP.NET gets.
+`MapSystemWeb` makes a request's path canonical below its own, as HTTP.sys would, and serves the request at that path:
+a backslash (`%5C`) separates segments, and an empty segment (`//`) goes. Middleware that runs before `MapSystemWeb`
+sees the path as Kestrel decoded it, not in canonical form, so a check on paths there must allow for that; rules in the
+application's `web.config` apply to the canonical path.
 
 ## Requirements
 
