@@ -150,11 +150,13 @@ AppDomain take over before the last goes.
 - **Handing over.** The middleware reads the first part of the body, as IIS does: 48 KB, unless `UploadReadAheadSize`
   says otherwise, or all of a shorter one. It writes the request with that part into one pooled buffer (the format is in
   `RequestWriter`), and calls `ProcessRequest` with a pointer to the buffer and an ID, a GC handle to the request's
-  state. A body that came without a length, chunked over HTTP/1.1 or with no `Content-Length` over HTTP/2 or HTTP/3,
-  which have no chunked coding, goes to ASP.NET with a `Content-Length`, in place of any `Transfer-Encoding`, if that
-  part is all of it. So does one with the length of another: ASP.NET Core's request decompression leaves the compressed
-  body's. ASP.NET reads no further than a `Content-Length` says, so the host goes by the end of the body itself, and
-  passes on no length that has proved wrong.
+  state. With it go what only the host knows of who is at the other end, described [below](#who-is-asking): the client's
+  certificate, a handle to the access token of the Windows account that has signed in, and a few server variables. A
+  body that came without a length, chunked over HTTP/1.1 or with no `Content-Length` over HTTP/2 or HTTP/3, which have
+  no chunked coding, goes to ASP.NET with a `Content-Length`, in place of any `Transfer-Encoding`, if that part is all
+  of it. So does one with the length of another: ASP.NET Core's request decompression leaves the compressed body's.
+  ASP.NET reads no further than a `Content-Length` says, so the host goes by the end of the body itself, and passes on
+  no length that has proved wrong.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
   `SystemWebWorkerRequest`, on the thread the host calls on, one of the library's own (see Threads). The worker request
   buffers the response and calls the host's `Flush` once per flush, and once more for each large file in it, with
@@ -308,7 +310,12 @@ An application may answer before it has read the body, to refuse it say, while m
 once it has sent all of it, and takes nothing of a long one until then. So once ASP.NET has ended the request, the
 middleware reads the rest of the body and drops it, beside the writing of the response. Once that is complete it reads
 on for up to 2 minutes, as HTTP.sys does for IIS, or 5 seconds once the host stops; then the connection closes. Kestrel
-by itself would read on for 5 seconds, then close the connection, and such a client would never see the answer.
+by itself would read on for 5 seconds, then close the connection, and such a client would never see the answer. On
+HTTP.sys, which cuts the response short if the body is read once the last write of the response has begun, a body that
+has come as long as its `Content-Length` says has ended: HTTP.sys holds it to that, and ASP.NET reads no further, so
+nothing reads on for its end there (see Learned the hard way). Reading on can still cut a response short on HTTP.sys in
+two cases, which are still to fix: when the application leaves some of the body, and when middleware before the library
+has put a stream of its own in place of the body, as `EnableBuffering` does.
 
 The client has to see the end of the response for that, while the request goes on. Kestrel 10 can be told that a
 response is complete. Kestrel 2.3 writes the last of its own chunks only as the request ends. So there the library
@@ -449,6 +456,35 @@ client, and when it has done, ASP.NET's side says so (`ThreadWaits` in the bridg
 pool start, and have, one more meanwhile, up to 100 per processor. The limits are the process's, whatever the AppDomain,
 so that is in the default one. ASP.NET sets them too, and so may the host and the applications: what has changed since
 `ThreadPoolLimits` last looked is theirs, and its own comes on top.
+
+### Who is asking
+
+IIS tells ASP.NET which Windows account has signed in, by the account's access token, and what certificate the client
+has. Here the host signs users in and asks for certificates, in its middleware or its server, and the library passes on
+what came of it.
+
+- **The account** is the first `WindowsIdentity` that is authenticated among the identities of the request's user, as
+  Negotiate authentication and HTTP.sys set it. A server has no other kind of user to give ASP.NET, so one that signed
+  in with a cookie, say, is nobody. The host passes on a handle to the account's token, and ASP.NET's side makes one of
+  its own of that before the call returns, as whoever signed the user in may close it while the application still has
+  the request. No thread can impersonate a primary token, such as a process has, so of that it makes one that can be.
+- **Where nobody has signed in**, ASP.NET gets the token of the host's own account, as it gets from IIS that of the
+  account set for anonymous users. It makes `LogonUserIdentity` of it, which then isn't authenticated, impersonates it
+  if the application has it impersonate, and checks the permissions of files with it. `FileAuthorizationModule` takes
+  any method but `GET`, `HEAD`, `POST` and `OPTIONS` to write to the file it names: so a `PUT` to an `.ashx` which that
+  account may not write to gets a 401, as it does under IIS.
+- **The certificate** goes along whole, and ASP.NET's side works out from it what IIS says about one, once something
+  asks. `ClientCertificateTests` has IIS's answers for two: names with their parts in the certificate's order, the
+  serial number with the zero byte that tells it from a negative one, and, as `CERT_COOKIE`, the SHA-256 hash of the
+  issuer's name in the system's code page and the serial number, least significant byte first. `CERT_FLAGS` says the
+  certificate is there and valid, as the server would not have let it in otherwise.
+- **HTTP.sys's server on .NET Framework** asks the client for a certificate as soon as anything reads its feature, for
+  each request anew. So the host leaves that one unread, and gets the certificate from the feature that the
+  application's middleware sets in its place, if it does.
+- **Server variables** that ASP.NET can't work out come from the worker request's `GetServerVariable`. What TLS uses,
+  and the server's certificate (`HTTPS_KEYSIZE`, `HTTPS_SERVER_SUBJECT` and so on), only Kestrel 10 tells, over HTTP/1.1
+  and HTTP/2; HTTP.sys on .NET 10 has the first of them. `INSTANCE_ID` and `INSTANCE_META_PATH` are empty, as there is
+  no site of IIS's to name, and so are those that IIS has beyond ASP.NET's own list, such as `UNENCODED_URL`.
 
 ## Recycling
 
@@ -796,7 +832,13 @@ These come from the spikes that led here.
   some of the host's libraries in other versions then got both, and failed far from the cause: a `PhysicalFileProvider`
   that was no `IFileProvider`, an entry point not found. So the host's folder is the only `bin`, and its build settles the
   versions.
-
-## Not done yet
-
-- **Unsupported:** Windows authentication, client certificates, and most server variables.
+- **HTTP.sys's kernel cache** keeps any response that is `public` and has an `Expires`, if the server lets it, and the
+  ASP.NET Core one does by default. ASP.NET gives every static file both, a day ahead, and nothing here takes one out of
+  that cache again when it changes or goes: clients get it as it was. Hence the README's `EnableResponseCaching = false`.
+- **HTTP.sys ends a request as the last write of its response begins.** A read of the body begun after that fails with
+  `ERROR_CONNECTION_INVALID`, even one that would only have found the body's end, and one under way then fails once more
+  of the body comes. Either way the server aborts the request, which cancels that write, and the connection is reset in
+  the middle of the response. Reading on for the end of a body that ASP.NET had read whole, beside the writing of the
+  response, cut large responses short now and then under load: about one in a hundred, with many sent at once. Nor can the library leave what is left of a
+  body to HTTP.sys, which reads it by itself only once the last write has begun: a long response, in pieces, to a client
+  that sends all of its body before it reads would never get that far.

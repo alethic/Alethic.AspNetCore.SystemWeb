@@ -96,6 +96,12 @@ An application's code runs on threads of the library's own, so pages that wait h
 other endpoints. Up to 100 requests hold one at once per processor, and further ones wait until one is free, as many as
 the application's `appRequestQueueLimit` lets wait; the option `MaxConcurrentThreads` sets another limit.
 
+The Windows account that has signed in to the host, and the client's certificate, reach an application as they do from
+IIS: as `User`, `Request.LogonUserIdentity` and `Request.ClientCertificate`, and for `<authorization>`, impersonation
+and the permissions of files. On .NET 10, `Microsoft.AspNetCore.Authentication.Negotiate` signs users in on Kestrel. On
+.NET Framework it takes HTTP.sys, with `Microsoft.AspNetCore.Server.HttpSys` in place of Kestrel and its
+`EnableResponseCaching` off; the repository's README shows both.
+
 ## Requirements
 
 - Windows, with .NET Framework 4.8.

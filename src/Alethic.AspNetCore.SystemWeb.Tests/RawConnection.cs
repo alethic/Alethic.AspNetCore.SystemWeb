@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
@@ -42,6 +43,11 @@ sealed class RawConnection : IDisposable
         await client.ConnectAsync(address.Host, address.Port);
         return new RawConnection(client);
     }
+
+    /// <summary>
+    /// The port this end of the connection has.
+    /// </summary>
+    public int LocalPort => ((IPEndPoint)client.Client.LocalEndPoint!).Port;
 
     public async Task SendAsync(string text)
     {

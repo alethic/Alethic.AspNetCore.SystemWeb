@@ -3,11 +3,14 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Server.HttpSys;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -45,10 +48,11 @@ public sealed class SiteHost : IAsyncDisposable
     /// Copies the test site and serves what <paramref name="map"/> maps onto the pipeline, given the copy's path: on
     /// .NET 10 before the host starts, on .NET Framework as it starts. <paramref name="listen"/> says how the server listens,
     /// over TLS say. <paramref name="register"/>, given the copy's path too, registers applications to map, with no
-    /// <c>AddSystemWeb</c> before it, and <paramref name="addServices"/> adds what else the pipeline needs. The host is
-    /// otherwise the same.
+    /// <c>AddSystemWeb</c> before it, and <paramref name="addServices"/> adds what else the pipeline needs. With
+    /// <paramref name="httpSys"/>, HTTP.sys serves instead of Kestrel, on a port of <c>localhost</c>, the only name that takes no
+    /// administrator. The host is otherwise the same.
     /// </summary>
-    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null, Action<ListenOptions>? listen = null, Action<IServiceCollection, string>? register = null, Action<IServiceCollection>? addServices = null)
+    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null, Action<ListenOptions>? listen = null, Action<IServiceCollection, string>? register = null, Action<IServiceCollection>? addServices = null, Action<HttpSysOptions>? httpSys = null)
     {
 #if !NET
         if (http2)
@@ -58,6 +62,11 @@ public sealed class SiteHost : IAsyncDisposable
         var site = CopySite();
         log ??= new LogCapture();
         register ??= (services, _) => services.AddSystemWeb();
+        Action<HttpSysOptions> configureHttpSys = options =>
+        {
+            options.UrlPrefixes.Add($"http://localhost:{FindPort()}/");
+            httpSys!(options);
+        };
 
 #if NET
         var builder = WebApplication.CreateSlimBuilder();
@@ -67,8 +76,16 @@ public sealed class SiteHost : IAsyncDisposable
             builder.Logging.AddConsole();
         if (http2)
             listen = options => options.Protocols = HttpProtocols.Http2;
-        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen ?? (_ => { })));
-        builder.WebHost.UseQuic(); // which a slim builder leaves out
+        if (httpSys == null)
+        {
+            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen ?? (_ => { })));
+            builder.WebHost.UseQuic(); // which a slim builder leaves out
+        }
+        else
+        {
+            builder.WebHost.UseHttpSys(configureHttpSys);
+        }
+
         if (shutdownTimeout is { } timeout)
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = timeout);
         register(builder.Services, site);
@@ -96,17 +113,20 @@ public sealed class SiteHost : IAsyncDisposable
                 if (LogToConsole)
                     logging.AddConsole();
             })
-            .UseKestrel(options =>
+            .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true") // the log has a failed start; the console needn't
+            .ConfigureServices(services => register(services, site))
+            .Configure(app => map(app, site));
+        if (httpSys == null)
+            builder.UseKestrel(options =>
             {
                 options.Listen(IPAddress.Loopback, 0, listen ?? (_ => { }));
 
                 // Kestrel 2.3 resets a connection it is to close if it can't see within 5 seconds that the response has gone
                 // out, which it can't while the applications of other tests start and keep the thread pool waiting
                 options.Limits.MinResponseDataRate = null;
-            })
-            .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true") // the log has a failed start; the console needn't
-            .ConfigureServices(services => register(services, site))
-            .Configure(app => map(app, site));
+            });
+        else
+            builder.UseHttpSys(configureHttpSys);
         if (shutdownTimeout is { } timeout)
             builder.UseShutdownTimeout(timeout);
         if (addServices != null)
@@ -130,6 +150,34 @@ public sealed class SiteHost : IAsyncDisposable
         return new SiteHost(site, new Uri(address), log, () => host.StopAsync(), () => { host.Dispose(); return default; });
 #endif
     }
+
+    /// <summary>
+    /// Finds a port that is free, for HTTP.sys, which can't be asked to take any. It isn't one of those Windows gives whoever
+    /// does ask for any, so nothing else gets it before HTTP.sys does.
+    /// </summary>
+    static int FindPort()
+    {
+        while (true)
+        {
+            var port = Interlocked.Increment(ref lastPort);
+            var listener = new TcpListener(IPAddress.Loopback, port);
+            try
+            {
+                listener.Start();
+                return port;
+            }
+            catch (SocketException)
+            {
+                // somebody has it
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+    }
+
+    static int lastPort = new Random().Next(20_000, 40_000);
 
     /// <summary>
     /// Makes a fresh copy of the test site, for a test that maps more than the copy <c>StartAsync</c> makes; the test

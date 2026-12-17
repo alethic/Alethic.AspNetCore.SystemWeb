@@ -5,10 +5,12 @@ namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
 /// <summary>
 /// Reads a request the host wrote into native memory. Layout, little-endian: an <c>int</c>, which <see cref="Take"/> sets;
-/// <c>int</c> string count; each string as <c>int</c> length in chars then UTF-16 chars (method, path, query string, raw URL,
-/// protocol, local address, remote address, then header name and value pairs); <c>int</c> local port, remote port and
-/// is-HTTPS; <c>int</c> length of the first part of the body, -1 for a request without one; <c>int</c> whether that is all of
-/// it; <c>long</c> length of it all, -1 if not known; then that first part. The host's <c>RequestWriter</c> writes it.
+/// <c>int</c> string count, and <c>int</c> how many of them the headers have; each string as <c>int</c> length in chars then
+/// UTF-16 chars (method, path, query string, raw URL, protocol, local address, remote address, then header name and value
+/// pairs, then those of server variables); <c>int</c> local port, remote port and is-HTTPS; <c>long</c> handle to the access
+/// token of the Windows account that signed in, 0 if none did; <c>int</c> length of the client's certificate, -1 for none,
+/// then that; <c>int</c> length of the first part of the body, -1 for a request without one; <c>int</c> whether that is all
+/// of it; <c>long</c> length of it all, -1 if not known; then that first part. The host's <c>RequestWriter</c> writes it.
 /// </summary>
 static unsafe class NativeRequestReader
 {
@@ -41,9 +43,23 @@ static unsafe class NativeRequestReader
             return ((long)ReadInt() << 32) | low;
         }
 
+        byte[]? ReadBytes(int count)
+        {
+            if (count < 0)
+                return null;
+            if (offset + count > length)
+                throw new InvalidOperationException("Request ended early.");
+
+            var bytes = new byte[count];
+            Marshal.Copy((IntPtr)(p + offset), bytes, 0, count);
+            offset += count;
+            return bytes;
+        }
+
         var count = ReadInt();
-        if (count < FixedStrings || (count - FixedStrings) % 2 != 0)
-            throw new InvalidOperationException($"Request has {count} strings.");
+        var headerStrings = ReadInt();
+        if (headerStrings < 0 || headerStrings % 2 != 0 || count < FixedStrings + headerStrings || (count - FixedStrings) % 2 != 0)
+            throw new InvalidOperationException($"Request has {count} strings, {headerStrings} of them in headers.");
 
         var strings = new string[count];
         for (var i = 0; i < count; i++)
@@ -56,15 +72,8 @@ static unsafe class NativeRequestReader
             offset += chars * 2;
         }
 
-        var headerCount = (count - FixedStrings) / 2;
-        var names = new string[headerCount];
-        var values = new string[headerCount];
-        for (var i = 0; i < headerCount; i++)
-        {
-            names[i] = strings[FixedStrings + i * 2];
-            values[i] = strings[FixedStrings + i * 2 + 1];
-        }
-
+        var (headerNames, headerValues) = TakePairs(strings, FixedStrings, FixedStrings + headerStrings);
+        var (variableNames, variableValues) = TakePairs(strings, FixedStrings + headerStrings, count);
         var request = new SystemWebRequest()
         {
             Method = strings[0],
@@ -74,30 +83,41 @@ static unsafe class NativeRequestReader
             Protocol = strings[4],
             LocalAddress = strings[5],
             RemoteAddress = strings[6],
-            HeaderNames = names,
-            HeaderValues = values,
+            HeaderNames = headerNames,
+            HeaderValues = headerValues,
+            VariableNames = variableNames,
+            VariableValues = variableValues,
             LocalPort = ReadInt(),
             RemotePort = ReadInt(),
             IsHttps = ReadInt() != 0,
+            UserToken = (IntPtr)ReadLong(),
+            ClientCertificate = ReadBytes(ReadInt()),
         };
 
         var bodyLength = ReadInt();
         request.IsBodyWhole = ReadInt() != 0;
         request.BodyLength = ReadLong();
-        if (bodyLength >= 0)
-        {
-            if (offset + bodyLength > length)
-                throw new InvalidOperationException("Request ended early.");
-
-            request.Body = new byte[bodyLength];
-            Marshal.Copy((IntPtr)(p + offset), request.Body, 0, bodyLength);
-            offset += bodyLength;
-        }
-
+        request.Body = ReadBytes(bodyLength);
         if (offset != length)
             throw new InvalidOperationException($"Request was {length} bytes; read {offset}.");
 
         return request;
+    }
+
+    /// <summary>
+    /// Splits a range of strings, each a name and then its value, in two.
+    /// </summary>
+    static (string[] Names, string[] Values) TakePairs(string[] strings, int start, int end)
+    {
+        var names = new string[(end - start) / 2];
+        var values = new string[names.Length];
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = strings[start + i * 2];
+            values[i] = strings[start + i * 2 + 1];
+        }
+
+        return (names, values);
     }
 
 }

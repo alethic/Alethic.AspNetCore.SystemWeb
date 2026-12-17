@@ -6,21 +6,33 @@ using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.Features.Authentication;
 
 namespace Alethic.AspNetCore.SystemWeb.Interop;
 
 /// <summary>
 /// Lays a request out in the binary form the .NET Framework side's <c>NativeRequestReader</c> reads. Layout,
-/// little-endian: an <c>int</c> for that side to set, see <see cref="IsTaken"/>; <c>int</c> string count; each string as
-/// <c>int</c> length in chars then UTF-16 chars (method, path, query string, raw URL, protocol, local address, remote
-/// address, then header name and value pairs); <c>int</c> local port, remote port and is-HTTPS; <c>int</c> length of the first
-/// part of the body, -1 for a request without one; <c>int</c> whether that is all of it; <c>long</c> length of it all, -1 if
-/// not known; then that first part.
+/// little-endian: an <c>int</c> for that side to set, see <see cref="IsTaken"/>; <c>int</c> string count, and <c>int</c> how
+/// many of them the headers have; each string as <c>int</c> length in chars then UTF-16 chars (method, path, query string,
+/// raw URL, protocol, local address, remote address, then header name and value pairs, then those of server variables);
+/// <c>int</c> local port, remote port and is-HTTPS; <c>long</c> handle to the access token of the Windows account that
+/// signed in, 0 if none did; <c>int</c> length of the client's certificate, -1 for none, then that; <c>int</c> length of
+/// the first part of the body, -1 for a request without one; <c>int</c> whether that is all of it; <c>long</c> length of it
+/// all, -1 if not known; then that first part.
 /// </summary>
+/// <remarks>
+/// The handle is the host's own, which the .NET Framework side duplicates: it is good until the call returns that hands it
+/// the request, as whoever set the request's user keeps that until the request has ended.
+/// </remarks>
 static class RequestWriter
 {
+
+    const int FixedStrings = 7;
 
     /// <summary>
     /// The headers that tell an application what a proxy in front of it was asked for, and by whom.
@@ -48,7 +60,7 @@ static class RequestWriter
         var bodyLength = body?.Length ?? -1;
         var changeLength = body != null && (request.ContentLength ?? -1) != bodyLength;
 
-        var strings = new List<string>(7 + request.Headers.Count * 2 + 10)
+        var strings = new List<string>(FixedStrings + request.Headers.Count * 2 + 10)
         {
             request.Method,
             path,
@@ -89,7 +101,12 @@ static class RequestWriter
                 strings.AddRange(["X-Forwarded-Host", request.Headers["Host"].ToString()]);
         }
 
-        var length = 4 + 4 + strings.Sum(s => 4 + s.Length * 2) + 12 + 16 + (body?.AheadLength ?? 0);
+        var headerStrings = strings.Count - FixedStrings;
+        var user = GetUser(context);
+        ServerVariables.AddTo(strings, context, user);
+        var certificate = GetClientCertificate(context)?.RawData;
+
+        var length = 4 + 8 + strings.Sum(s => 4 + s.Length * 2) + 12 + 8 + 4 + (certificate?.Length ?? 0) + 16 + (body?.AheadLength ?? 0);
         var buffer = ArrayPool<byte>.Shared.Rent(length);
         var span = buffer.AsSpan(0, length);
         var offset = 0;
@@ -100,8 +117,15 @@ static class RequestWriter
             offset += 4;
         }
 
+        void WriteLong(Span<byte> s, long value)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(s.Slice(offset), value);
+            offset += 8;
+        }
+
         WriteInt(span, 0);
         WriteInt(span, strings.Count);
+        WriteInt(span, headerStrings);
         foreach (var s in strings)
         {
             WriteInt(span, s.Length);
@@ -112,12 +136,45 @@ static class RequestWriter
         WriteInt(span, context.Connection.LocalPort);
         WriteInt(span, context.Connection.RemotePort);
         WriteInt(span, request.IsHttps ? 1 : 0);
+
+        WriteLong(span, user == null ? 0 : user.AccessToken.DangerousGetHandle().ToInt64());
+        WriteInt(span, certificate?.Length ?? -1);
+        certificate?.CopyTo(span.Slice(offset));
+        offset += certificate?.Length ?? 0;
+
         WriteInt(span, body?.AheadLength ?? -1);
         WriteInt(span, body?.IsAllAhead == false ? 0 : 1);
-        BinaryPrimitives.WriteInt64LittleEndian(span.Slice(offset), body == null ? 0 : bodyLength);
-        body?.TakeAhead(span.Slice(offset + 8));
+        WriteLong(span, body == null ? 0 : bodyLength);
+        body?.TakeAhead(span.Slice(offset));
 
         return (buffer, length);
+    }
+
+    /// <summary>
+    /// The Windows account that signed in, if one did, with the host's Negotiate authentication say. One the host knows its
+    /// users by otherwise is nobody to ASP.NET's Windows authentication.
+    /// </summary>
+    static WindowsIdentity? GetUser(HttpContext context)
+    {
+        // the feature, as the context would make up a user where there is none
+        var user = context.Features.Get<IHttpAuthenticationFeature>()?.User;
+        return user?.Identities.OfType<WindowsIdentity>().FirstOrDefault(identity => identity.IsAuthenticated);
+    }
+
+    /// <summary>
+    /// The client's certificate, if the server has one of it.
+    /// </summary>
+    static X509Certificate2? GetClientCertificate(HttpContext context)
+    {
+        // the feature, as the context would make one up where there is no TLS
+        var tls = context.Features.Get<ITlsConnectionFeature>();
+#if !NET
+        // HTTP.sys's server on .NET Framework asks the client as soon as somebody looks, for every request anew, and a browser
+        // then asks its user. That is for the host to want, which sets a feature that has the certificate
+        if (tls?.GetType().Namespace == "Microsoft.AspNetCore.Server.HttpSys")
+            return null;
+#endif
+        return tls?.ClientCertificate;
     }
 
     /// <summary>
