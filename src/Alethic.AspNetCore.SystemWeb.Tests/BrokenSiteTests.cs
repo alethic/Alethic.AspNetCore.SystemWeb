@@ -65,10 +65,11 @@ public sealed class BrokenSiteTests
         Assert.Contains("web.config", await failed.Content.ReadAsStringAsync());
         Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning", StringComparison.Ordinal) && entry.Contains("answers its requests with the error"));
 
-        // ASP.NET unloads that AppDomain once it has answered, and the next would fail the same way: so for a while
-        // requests get 503 at once, rather than each creating another AppDomain
+        // ASP.NET unloads that AppDomain once it has answered, which takes it a moment, and the next would fail the same
+        // way: so for a while requests get 503 at once, rather than each creating another AppDomain
         var appId = host.Log.AppId;
-        var created = host.Log.EntriesFor(appId).Count(entry => entry.Contains(" up for "));
+        var created = LogCapture.EntriesFor(appId).Count(entry => entry.Contains(" up for "));
+        await WaitForStatusAsync(host, "/Ping.ashx", status => status == HttpStatusCode.ServiceUnavailable);
         var statuses = new List<HttpStatusCode>();
         for (var i = 0; i < 20; i++)
             statuses.Add((await host.Client.GetAsync("/Ping.ashx")).StatusCode);
@@ -76,7 +77,7 @@ public sealed class BrokenSiteTests
         var list = string.Join(", ", statuses.Select(s => (int)s));
         Assert.All(statuses, s => Assert.True(s is HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable, $"Statuses: {list}."));
         Assert.True(statuses.Count(s => s == HttpStatusCode.InternalServerError) <= 2, $"Statuses: {list}.");
-        Assert.True(host.Log.EntriesFor(appId).Count(entry => entry.Contains(" up for ")) - created <= 1, $"AppDomains were created for {list}.");
+        Assert.True(LogCapture.EntriesFor(appId).Count(entry => entry.Contains(" up for ")) - created <= 1, $"AppDomains were created for {list}.");
         Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning", StringComparison.Ordinal) && entry.Contains("then requests get 503"));
         Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("unhandled exception was thrown by the application"));
 

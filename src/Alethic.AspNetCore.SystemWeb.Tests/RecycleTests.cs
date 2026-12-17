@@ -6,6 +6,8 @@ using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 
+using Microsoft.AspNetCore.Builder;
+
 using Xunit;
 
 namespace Alethic.AspNetCore.SystemWeb.Tests;
@@ -79,6 +81,24 @@ public sealed class RecycleTests
         Assert.NotEqual(Lines.Get(before, "appDomain"), Lines.Get(after, "appDomain"));
         Assert.Equal(Lines.Get(before, "appId"), Lines.Get(after, "appId"));
         Assert.Equal(Lines.Get(before, "codegenDir"), Lines.Get(after, "codegenDir"));
+    }
+
+    [Fact]
+    public async Task StaticFilesAreServedAsTheyAreInASiteThatTurnsFileWatchingOff()
+    {
+        var site = SiteHost.CopySite();
+        try
+        {
+            var file = Path.Combine(site, "web.config");
+            File.WriteAllText(file, File.ReadAllText(file).Replace("<httpRuntime ", "<httpRuntime fcnMode=\"Disabled\" "));
+            await using var host = await SiteHost.StartAsync((app, _) => app.MapSystemWeb("/", site));
+
+            await StaticFileChanges.AreServedAsync(host.Client, "/", site);
+        }
+        finally
+        {
+            SiteHost.Delete(site);
+        }
     }
 
     [Fact]

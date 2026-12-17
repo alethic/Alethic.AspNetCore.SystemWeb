@@ -52,10 +52,11 @@ public static class SystemWebApplicationBuilderExtensions
     /// the host's own AppDomain, rather than in an external one that ASP.NET creates for it: the process has one
     /// AppDomain, and never recycles. The host's folder is the application's <c>bin</c>, so its code may be compiled into
     /// the host, and <paramref name="physicalPath"/> has only its pages, files and <c>web.config</c>, which
-    /// <c>ConfigurationManager</c> reads from then on. ASP.NET doesn't watch those: a change to them takes a new process.
-    /// The application must be the only classic ASP.NET application of its process, and starts in it once. Should it end
-    /// all the same, by calling <c>HttpRuntime.UnloadAppDomain()</c> say, or fail to start on its first request, the host
-    /// is stopped, as nothing could start it again.
+    /// <c>ConfigurationManager</c> reads from then on. ASP.NET doesn't watch those: replace its pages and
+    /// <c>web.config</c> while the process is stopped. Static files are served as they are. The application must be the
+    /// only classic ASP.NET application of its process, and starts in it once. Should it end all the same, by calling
+    /// <c>HttpRuntime.UnloadAppDomain()</c> say, or because ASP.NET finds at its first request that it can't initialize it,
+    /// the host is stopped, as nothing could start it again.
     /// </summary>
     /// <param name="app">The pipeline. <c>AddSystemWeb</c> must have been called on its services.</param>
     /// <param name="virtualPath">The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>.</param>

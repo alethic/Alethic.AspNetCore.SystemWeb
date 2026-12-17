@@ -29,8 +29,11 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - **One bridge for both targets.** Requests cross into the ASP.NET AppDomain through native function pointers, on
   .NET Framework as on .NET 10; only starting the .NET Framework runtime is .NET 10's own (`Interop/FrameworkRuntime.cs`).
   No remoting on the request path.
-- **The two sides share `src/Alethic.AspNetCore.SystemWeb/Interop/NativeBridgeTable.cs` and `NativeHostTable.cs`**, compiled into both
-  assemblies. Change a table there and both sides change together; never declare one side's layout separately.
+- **The two sides share `src/Alethic.AspNetCore.SystemWeb/Interop/NativeBridgeTable.cs`, `NativeHostTable.cs` and
+  `HostingMode.cs`**, compiled into both assemblies. Change a table there and both sides change together; never declare
+  one side's layout separately.
+- **A way to host an application is a pipeline of steps**: a class deriving from the .NET Framework side's
+  `Hosting/ApplicationHosting.cs`, named by a `HostingMode`. Share a step rather than branch inside one.
 - **Nothing may throw across the native boundary**, in either direction: it ends the process. Every entry point and
   callback catches everything.
 - **`Alethic.AspNetCore.SystemWeb.Shim` depends on nothing but the framework**, not even `System.Memory`: each ASP.NET AppDomain loads it by
@@ -48,7 +51,7 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
   so they need no key of their own. `OwnAssembly`'s `AssemblyResolve` handler, which `NativeEntry` installs in the
   default AppDomain and `NativeHost` in each ASP.NET AppDomain, answers only for its own identity.
 - **Create ASP.NET AppDomains one at a time.** `ApplicationManager.CreateObject` writes the default AppDomain's data
-  store, a plain `Dictionary`; two at once corrupt it for the rest of the process. `NativeEntry` holds a lock.
+  store, a plain `Dictionary`; two at once corrupt it for the rest of the process. `ExternalHosting` holds a lock.
 - Adding a package: `dotnet add package`, with `--framework net48` for the .NET Framework side of `Alethic.AspNetCore.SystemWeb`. When the
   newest version no longer supports net48, name the newest that does with `--version`.
 

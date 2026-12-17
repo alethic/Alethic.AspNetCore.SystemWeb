@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Web;
 using System.Web.Hosting;
 
-namespace Alethic.AspNetCore.SystemWeb.Shim;
+namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 
 /// <summary>
 /// What ASP.NET knows about the current AppDomain and does not make public, read by reflection: the System.Web of .NET

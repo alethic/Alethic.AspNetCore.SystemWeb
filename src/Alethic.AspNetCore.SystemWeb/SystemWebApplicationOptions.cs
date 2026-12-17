@@ -39,6 +39,13 @@ public sealed class SystemWebApplicationOptions
     public bool StartImmediately { get; set; } = true;
 
     /// <summary>
+    /// What a change to the application's files does to the AppDomain it runs in: has ASP.NET recycle it, as under IIS, or
+    /// nothing until the process restarts. An application mapped with <c>MapIntegratedSystemWeb</c>, which runs in the
+    /// host's own AppDomain, never recycles, whatever this is set to. Defaults to <see cref="SystemWebRecycling.OnChange"/>.
+    /// </summary>
+    public SystemWebRecycling Recycling { get; set; } = SystemWebRecycling.OnChange;
+
+    /// <summary>
     /// How long to wait, when the host stops, for the application's requests to finish and its AppDomains to unload,
     /// one still being created included. Defaults to 30 seconds.
     /// </summary>

@@ -5,10 +5,9 @@ using System.Linq;
 using System.Reflection;
 using System.Web.Compilation;
 
-using Alethic.AspNetCore.SystemWeb.Interop;
 using Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
-namespace Alethic.AspNetCore.SystemWeb.Shim;
+namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 
 /// <summary>
 /// The assemblies of a .NET Framework host whose own AppDomain the application runs in: what is in the host's folder, the
@@ -26,21 +25,18 @@ static class HostAssemblies
     /// </summary>
     public static void Reference()
     {
-        const BindingFlags Static = BindingFlags.NonPublic | BindingFlags.Static;
-        const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
-
         var files = Files().ToArray();
 
-        var references = (HashSet<Assembly>)(typeof(BuildManager).GetField("s_dynamicallyAddedReferencedAssembly", Static) ?? throw IntegratedApplication.Missing("BuildManager.s_dynamicallyAddedReferencedAssembly")).GetValue(null);
+        var references = (HashSet<Assembly>)Internals.Field(typeof(BuildManager), "s_dynamicallyAddedReferencedAssembly").GetValue(null);
         foreach (var assembly in files.Select(Load))
             if (assembly != null)
                 references.Add(assembly);
 
-        var manager = (typeof(BuildManager).GetField("_theBuildManager", Static) ?? throw IntegratedApplication.Missing("BuildManager._theBuildManager")).GetValue(null);
-        var hash = (typeof(BuildManager).GetField("_preAppStartHashCodeCombiner", Instance) ?? throw IntegratedApplication.Missing("BuildManager._preAppStartHashCodeCombiner")).GetValue(manager);
-        var add = hash.GetType().GetMethod("AddObject", Instance, null, new[] { typeof(string) }, null) ?? throw IntegratedApplication.Missing("HashCodeCombiner.AddObject");
+        var manager = Internals.Field(typeof(BuildManager), "_theBuildManager").GetValue(null);
+        var hash = Internals.Field(typeof(BuildManager), "_preAppStartHashCodeCombiner").GetValue(manager);
+        var add = Internals.Method(hash.GetType(), "AddObject", typeof(string));
         foreach (var file in files)
-            IntegratedApplication.Invoke(add, hash, $"{file.Name.ToLowerInvariant()}|{file.Length}|{file.LastWriteTimeUtc.Ticks}");
+            Internals.Invoke(add, hash, $"{file.Name.ToLowerInvariant()}|{file.Length}|{file.LastWriteTimeUtc.Ticks}");
     }
 
     static IEnumerable<FileInfo> Files()

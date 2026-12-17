@@ -12,25 +12,38 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 static class OwnAssembly
 {
 
+    static readonly Assembly self = typeof(OwnAssembly).Assembly;
+    static readonly AssemblyName identity = self.GetName();
+
+    /// <summary>
+    /// A name that only this build of this assembly goes by, for what System.Web keeps by name to look up later. By its own
+    /// name it would find another copy first, if the site's <c>bin</c> has one: earlier versions of the library wrote one
+    /// there.
+    /// </summary>
+    static readonly string alias = $"{identity.Name}.{self.ManifestModule.ModuleVersionId:N}";
+
     /// <summary>
     /// Answers the current AppDomain's lookups by name for this assembly, remoting's among them, with this assembly.
     /// </summary>
-    public static void ResolveByName()
-    {
-        var self = typeof(OwnAssembly).Assembly;
-        var identity = self.GetName();
-        AppDomain.CurrentDomain.AssemblyResolve += (s, e) => Matches(e.Name, identity) ? self : null;
-    }
+    public static void ResolveByName() => AppDomain.CurrentDomain.AssemblyResolve += (s, e) => Matches(e.Name) ? self : null;
 
     /// <summary>
-    /// Whether a requested assembly name is this assembly: the same simple name, and the same version and public key
-    /// token where the request gives them. Another version of this library in the same process resolves its own.
+    /// One of this assembly's types, under a name that finds this very type, in an AppDomain where
+    /// <see cref="ResolveByName"/> has been called.
     /// </summary>
-    static bool Matches(string requested, AssemblyName identity)
+    public static Type ByAlias(Type type) => new AliasedType(type);
+
+    /// <summary>
+    /// Whether a requested assembly name is this assembly: its alias, or the same simple name, and the same version and
+    /// public key token where the request gives them. Another version of this library in the same process resolves its own.
+    /// </summary>
+    static bool Matches(string requested)
     {
         try
         {
             var name = new AssemblyName(requested);
+            if (string.Equals(name.Name, alias, StringComparison.OrdinalIgnoreCase))
+                return true;
             if (!string.Equals(name.Name, identity.Name, StringComparison.OrdinalIgnoreCase))
                 return false;
             if (name.Version != null && name.Version != identity.Version)
@@ -43,6 +56,13 @@ static class OwnAssembly
         {
             return false;
         }
+    }
+
+    sealed class AliasedType(Type type) : TypeDelegator(type)
+    {
+
+        public override string AssemblyQualifiedName => $"{FullName}, {alias}";
+
     }
 
 }

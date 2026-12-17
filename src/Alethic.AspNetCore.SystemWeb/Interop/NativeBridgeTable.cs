@@ -83,29 +83,21 @@ struct NativeBridgeTable
     public IntPtr Log;
 
     /// <summary>
-    /// .NET Framework: <c>int (char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>. Creates an
-    /// ASP.NET AppDomain under the application's app ID, which every AppDomain of the application shares, and fills in
-    /// its table. Returns <see cref="Created"/>, <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an
-    /// AppDomain the host can call; <see cref="StillRegistered"/> or <see cref="Abandoned"/>, for none, in which case
-    /// nothing used the table but its token, and the same table may be passed again; or a failing HRESULT, with whatever
-    /// the attempt created already unloading.
+    /// .NET Framework: <c>int (int mode, char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>, the
+    /// mode being a <see cref="HostingMode"/>. Starts an application under its app ID, in an ASP.NET AppDomain it creates,
+    /// every one of which the application has shares the ID, or in the default AppDomain itself, and fills in its table.
+    /// Returns <see cref="Created"/>, <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an AppDomain the
+    /// host can call; <see cref="StillRegistered"/> or <see cref="Abandoned"/>, which an integrated application never gets,
+    /// for none, in which case nothing used the table but its token, and the same table may be passed again; or a failing
+    /// HRESULT, with whatever the attempt created already unloading.
     /// </summary>
     public IntPtr CreateHost;
 
     /// <summary>
     /// .NET Framework: <c>void (long hostToken)</c>. Starts unloading the ASP.NET AppDomain created with that token's
-    /// table, whatever else its app ID names by now; <see cref="HostUnloaded"/> follows once its requests have finished.
+    /// table, whatever else its app ID names by now; <see cref="HostUnloaded"/> follows once its requests have finished. An
+    /// integrated application it ends, and <see cref="HostUnloaded"/> follows once it has, though the AppDomain stays.
     /// </summary>
     public IntPtr StopHost;
-
-    /// <summary>
-    /// .NET Framework: <c>int (char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>. Starts an
-    /// application in the default AppDomain itself, which is a .NET Framework host's own, once per process, and fills in
-    /// its table. For .NET Framework hosts only. Returns
-    /// <see cref="Created"/>, <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, as
-    /// <see cref="CreateHost"/> does, or a failing HRESULT. <see cref="StopHost"/> ends the application, and
-    /// <see cref="HostUnloaded"/> follows once it has ended, though the AppDomain stays.
-    /// </summary>
-    public IntPtr StartIntegrated;
 
 }

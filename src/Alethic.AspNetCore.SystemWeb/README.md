@@ -51,7 +51,14 @@ a backslash (`%5C`) separates segments, and an empty segment (`//`) goes. Middle
 sees the path as Kestrel decoded it, not in canonical form, so a check on paths there must allow for that; rules in the
 application's `web.config` apply to the canonical path.
 
-`MapSystemWeb` hosts an external application: ASP.NET creates an AppDomain for it, apart from the host's, and recycles it.
+`MapSystemWeb` hosts an external application: ASP.NET creates an AppDomain for it, apart from the host's, and recycles
+it after a change to its `web.config`, `bin` or code, as under IIS. An application whose files only change while the
+process is stopped can do without, and ASP.NET then ignores changes to them once it has started:
+
+```csharp
+app.MapSystemWeb("/", @"C:\sites\legacy", options => options.Recycling = SystemWebRecycling.Never);
+```
+
 On .NET Framework, an application can also be integrated into the host:
 
 ```csharp
@@ -70,7 +77,7 @@ pages, static files and `web.config`. The repository's README has the details.
   package sets `<CetCompat>false</CetCompat>` in the application that references it, unless the application sets it
   itself.
 - The `systemweb` folder beside the host. Earlier versions copied `Alethic.AspNetCore.SystemWeb.Shim.dll` and its `.pdb` into
-  the application's `bin`; they are no longer used, and can be deleted.
+  the application's `bin`; delete them, as nothing uses them any more.
 - Full trust: an application set to partial trust fails to start.
 
 ## Limits

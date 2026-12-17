@@ -78,22 +78,15 @@ static unsafe class HostBridge
     }
 
     /// <summary>
-    /// Creates an ASP.NET AppDomain for an application, under its app ID. One in which ASP.NET could not initialize the
-    /// application is created all the same, and <see cref="HostSlot.InitializationFailed"/> says so, and
-    /// <see cref="HostSlot.HostingInitFailed"/> whether ASP.NET unloads it after its first request. Returns
-    /// <c>null</c>, keeping nothing, when there is no AppDomain to call: while the application's last AppDomain is still
-    /// registered under the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created,
-    /// before its host could be put in it, when it is let go and <paramref name="abandoned"/> says so.
+    /// Starts an application under its app ID, in an ASP.NET AppDomain created for it, or, once per process, in the host's
+    /// own, as <paramref name="mode"/> says. One that ASP.NET could not initialize is there all the same, and
+    /// <see cref="HostSlot.InitializationFailed"/> says so, and <see cref="HostSlot.HostingInitFailed"/> whether ASP.NET
+    /// unloads its AppDomain after its first request. Returns <c>null</c>, keeping nothing, when there is no AppDomain to
+    /// call, which an integrated application always has: while the application's last AppDomain is still registered under
+    /// the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created, before its host could
+    /// be put in it, when it is let go and <paramref name="abandoned"/> says so.
     /// </summary>
-    public static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, out bool abandoned) => CreateHost(physicalPath, virtualPath, appId, false, out abandoned);
-
-    /// <summary>
-    /// Starts an application in the host's own AppDomain, rather than in one created for it. Once per process. One that
-    /// ASP.NET could not initialize is there all the same, as with <see cref="CreateHost(string, string, string, out bool)"/>.
-    /// </summary>
-    public static HostSlot StartIntegrated(string physicalPath, string virtualPath, string appId) => CreateHost(physicalPath, virtualPath, appId, true, out _)!;
-
-    static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, bool integrated, out bool abandoned)
+    public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, out bool abandoned)
     {
         if (!spares.TryPop(out var slot))
             slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
@@ -104,9 +97,7 @@ static unsafe class HostBridge
         fixed (char* p = physicalPath)
         fixed (char* v = virtualPath)
         fixed (char* a = appId)
-            hr = integrated
-                ? ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->StartIntegrated)(p, v, a, slot.Table)
-                : ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, a, slot.Table);
+            hr = ((delegate* unmanaged[Stdcall]<HostingMode, char*, char*, char*, NativeHostTable*, int>)table->CreateHost)(mode, p, v, a, slot.Table);
 
         abandoned = hr == NativeBridgeTable.Abandoned;
         if (abandoned || hr == NativeBridgeTable.StillRegistered)
@@ -120,7 +111,7 @@ static unsafe class HostBridge
         if (hr != NativeBridgeTable.Created && hr != NativeBridgeTable.NotInitialized && hr != NativeBridgeTable.HostingInitFailed)
         {
             slots.TryRemove(slot.Token, out _);
-            var what = integrated ? "Starting the ASP.NET application" : "Creating the ASP.NET AppDomain";
+            var what = mode == HostingMode.Integrated ? "Starting the ASP.NET application" : "Creating the ASP.NET AppDomain";
             throw new InvalidOperationException($"{what} for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
         }
 
