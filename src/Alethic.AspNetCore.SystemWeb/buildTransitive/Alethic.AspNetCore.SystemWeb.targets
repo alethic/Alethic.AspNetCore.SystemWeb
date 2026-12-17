@@ -5,9 +5,23 @@
         only loaded at runtime from the systemweb folder beside the application. So it is a None item, which the build
         and publish copy there like any other. ExcludeFromSingleFile keeps it out of a .NET single-file bundle: the
         .NET Framework runtime loads it by path.
+
+        It must come from the same package as the Alethic.AspNetCore.SystemWeb.dll beside it, which the build copies
+        whenever the package's differs. PreserveNewest would copy only a newer file, and a package's files are dated when
+        it was packed, so going back to an earlier package would leave the later one's Shim behind. IfDifferent copies as
+        the library is copied; MSBuild 17.14 and later know it, and an earlier one may not and would copy nothing, so
+        there it is Always. Publishing copies the library only if it is newer, so the Shim is published the same way and
+        the two stay together; but a single-file publish bundles the library afresh each time, so there it is Always.
     -->
+    <PropertyGroup>
+        <_SystemWebCopyToOutputDirectory>Always</_SystemWebCopyToOutputDirectory>
+        <_SystemWebCopyToOutputDirectory Condition=" '$(MSBuildVersion)' != '' and $([System.Version]::Parse('$(MSBuildVersion)').CompareTo($([System.Version]::Parse('17.14')))) &gt;= 0 ">IfDifferent</_SystemWebCopyToOutputDirectory>
+        <_SystemWebCopyToPublishDirectory>PreserveNewest</_SystemWebCopyToPublishDirectory>
+        <_SystemWebCopyToPublishDirectory Condition=" '$(PublishSingleFile)' == 'true' ">Always</_SystemWebCopyToPublishDirectory>
+    </PropertyGroup>
+
     <ItemGroup>
-        <None Include="$(MSBuildThisFileDirectory)..\systemweb\**\*" Link="systemweb\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" Visible="false" Pack="false" />
+        <None Include="$(MSBuildThisFileDirectory)..\systemweb\**\*" Link="systemweb\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="$(_SystemWebCopyToOutputDirectory)" CopyToPublishDirectory="$(_SystemWebCopyToPublishDirectory)" ExcludeFromSingleFile="true" Visible="false" Pack="false" />
     </ItemGroup>
 
 </Project>

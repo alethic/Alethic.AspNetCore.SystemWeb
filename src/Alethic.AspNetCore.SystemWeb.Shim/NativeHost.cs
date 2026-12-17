@@ -14,9 +14,12 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// belongs to the AppDomain the delegate was made in, so the host calling these lands straight in this AppDomain.
 /// </summary>
 /// <remarks>
-/// A call through one of these after the AppDomain unloads would bring the process down. So when ASP.NET starts to
-/// unload the AppDomain, <see cref="IRegisteredObject.Stop"/> tells the host, which makes no new calls; and the
-/// AppDomain is released (unregistered) only once the calls already under way have returned.
+/// A call through one of these after the AppDomain unloads would bring the process down. So when ASP.NET stops this
+/// object, as it unloads the AppDomain, <see cref="IRegisteredObject.Stop"/> tells the host, which makes no new calls;
+/// and the AppDomain is released (unregistered) only once the calls already under way have returned. Until then the
+/// AppDomain serves, as under IIS. ASP.NET stops only registered objects, and this one registers only once
+/// <see cref="Attach"/> has wired it to the host. <see cref="IntegratedApplication"/> puts one in the default AppDomain, which
+/// never unloads; the rest is the same there, as ASP.NET ends the application the same way.
 /// </remarks>
 public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
 {
@@ -27,7 +30,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void ReleaseEntry();
 
-    // the delegates behind the published pointers live as long as the AppDomain
+    // the delegates behind the published pointers live as long as the AppDomain: see InitializeLifetimeService
     ProcessRequestEntry? processRequest;
     ReleaseEntry? release;
 
@@ -36,23 +39,59 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     int unregistered;
 
     /// <summary>
-    /// Created in the ASP.NET AppDomain by <see cref="ApplicationManager.CreateObject(string, Type, string, string, bool, bool)"/>.
+    /// The default AppDomain creates this object here by path, from the <c>systemweb</c> folder, where an ASP.NET
+    /// AppDomain never looks for an assembly by name: it looks in the GAC and in the site's bin. So before the first one
+    /// exists, this AppDomain is given its own answer to a lookup by name for this assembly.
     /// </summary>
-    public NativeHost()
+    static NativeHost()
     {
-        HostingEnvironment.RegisterObject(this);
+        OwnAssembly.ResolveByName();
     }
 
     /// <summary>
-    /// The default AppDomain holds a proxy to this object for the AppDomain's whole life.
+    /// Created in the ASP.NET AppDomain from the default AppDomain, once ASP.NET has created the AppDomain around an
+    /// <see cref="ISAPIRuntime"/>. Not registered with ASP.NET here: until <see cref="Attach"/> has run, this AppDomain
+    /// has no callbacks into the host, so a <see cref="IRegisteredObject.Stop"/> could not tell the host it is going.
+    /// </summary>
+    public NativeHost()
+    {
+
+    }
+
+    /// <summary>
+    /// No lease, so the remoting identity this object got when it was handed to the default AppDomain keeps it alive
+    /// until the AppDomain unloads, and with it the delegates behind the published pointers. That matters after
+    /// <see cref="Unregister"/>: the object is then in none of HostingEnvironment's tables, and the host may still call
+    /// <see cref="Release"/>. And the default AppDomain keeps its proxy, however long the AppDomain lives, to call
+    /// <see cref="Shutdown"/> when the host stops this AppDomain; it lets go then, or once it finds the AppDomain unloaded.
     /// </summary>
     public override object? InitializeLifetimeService() => null;
 
     /// <summary>
-    /// Publishes this AppDomain's entry points into the host table. Called once, from the default AppDomain, right
-    /// after the AppDomain is created.
+    /// Whether ASP.NET has begun to take this AppDomain out of ApplicationManager's table, by HostingEnvironment's own
+    /// record; <c>false</c> if that cannot be read. Called from the default AppDomain before <see cref="Attach"/>, as the
+    /// table cannot always tell: a shutdown that began on the thread creating the AppDomain, inside
+    /// <c>HostingEnvironment.Initialize</c>, a start-up method that called <c>HttpRuntime.UnloadAppDomain()</c> say,
+    /// leaves the AppDomain in the table until it unloads.
     /// </summary>
-    public void Attach(long bridgeAddress, long hostTableAddress)
+    public bool HasLeftTable() => HostingInternals.HasLeftAppManagerTable() == true;
+
+    /// <summary>
+    /// Publishes this AppDomain's entry points into the host table. Called once, from the default AppDomain, right
+    /// after the AppDomain is created. Returns <see cref="NativeBridgeTable.Created"/>; or, if ASP.NET could not
+    /// initialize the application, <see cref="NativeBridgeTable.NotInitialized"/> or
+    /// <see cref="NativeBridgeTable.HostingInitFailed"/>, and ASP.NET then answers the AppDomain's requests with the
+    /// error until it unloads the AppDomain itself. Registers with ASP.NET last, so that a
+    /// <see cref="IRegisteredObject.Stop"/> always finds the host's callbacks wired, and then stops at once if ASP.NET
+    /// has begun to take the AppDomain out of ApplicationManager's table by then.
+    /// </summary>
+    /// <param name="bridgeAddress">The address of the bridge table.</param>
+    /// <param name="hostTableAddress">The address of the host table.</param>
+    /// <param name="unloads">
+    /// Whether this AppDomain unloads when the application ends, which tells the host it has. The default AppDomain
+    /// doesn't: <see cref="IntegratedApplication"/> tells the host then.
+    /// </param>
+    public int Attach(long bridgeAddress, long hostTableAddress, bool unloads)
     {
         var table = (NativeHostTable*)hostTableAddress;
         token = table->Token;
@@ -64,28 +103,103 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         table->Release = Marshal.GetFunctionPointerForDelegate(release);
 
         // the last thing this AppDomain says: after this the host may free what it keeps for it
-        var unloadedToken = token;
-        AppDomain.CurrentDomain.DomainUnload += (s, e) =>
+        if (unloads)
+        {
+            var unloadedToken = token;
+            AppDomain.CurrentDomain.DomainUnload += (s, e) =>
+            {
+                try
+                {
+                    HostCallbacks.HostUnloaded(unloadedToken);
+                }
+                catch
+                {
+
+                }
+            };
+        }
+
+        HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token})");
+
+        // a configuration error, App_Code that doesn't compile, a start-up method that throws. What comes of it the host
+        // says: only it knows whether the start or a request asked for this AppDomain
+        var error = HostingEnvironment.InitializationException;
+        if (error != null)
+            HostCallbacks.Log(HostCallbacks.Error, $"ASP.NET could not initialize the application in AppDomain {HttpRuntime.AppDomainId} (host {token}): {error}");
+
+        // last, so that ASP.NET stops this object only with its callbacks wired
+        HostingEnvironment.RegisterObject(this);
+
+        // ASP.NET stops the registered objects once it has begun to take the AppDomain out of ApplicationManager's table.
+        // Begun before this object registered, its pass may have come before this object was among them, and would then
+        // wait out its shutdownTimeout for it, or have found none and ended: so it stops now. Not begun, the pass is yet
+        // to come and finds it, however long ASP.NET first waits out file changes, and the AppDomain serves meanwhile.
+        // Not merely because ShutdownReason is set: ASP.NET sets that before it waits
+        var left = HostingInternals.HasLeftAppManagerTable();
+        if (left == true)
+            StopNow();
+        else if (left == null)
+            HostCallbacks.Log(HostCallbacks.Warning, $"Whether ASP.NET has begun to unload AppDomain {HttpRuntime.AppDomainId} (host {token}) could not be read; only ApplicationManager's table tells.");
+
+        if (error == null)
+            return NativeBridgeTable.Created;
+
+        // failed in HostingInit, on the configuration mostly, ASP.NET unloads the AppDomain once it has answered a request
+        return HostingInternals.HostingInitFailed() == true ? NativeBridgeTable.HostingInitFailed : NativeBridgeTable.NotInitialized;
+    }
+
+    /// <summary>
+    /// Stops this object as ASP.NET would, which retires the slot before the host has it, should ASP.NET's pass over
+    /// the registered objects have come before this object was among them. <see cref="Attach"/> calls it when
+    /// HostingEnvironment's record says the AppDomain has begun to leave ApplicationManager's table; the default
+    /// AppDomain, right after, when the table itself no longer has it, for the case that record cannot be read. Stopped
+    /// twice, by both or by ASP.NET too, it unregisters once.
+    /// </summary>
+    public void StopNow() => ((IRegisteredObject)this).Stop(false);
+
+    /// <summary>
+    /// Starts unloading this AppDomain, as ASP.NET does on a recycle: <see cref="IRegisteredObject.Stop"/> follows, and
+    /// the host hears <see cref="NativeBridgeTable.HostUnloaded"/> when it goes. Called from the default AppDomain when
+    /// the host stops this AppDomain. Stopped from inside, it is this AppDomain that goes, though by now its app ID may
+    /// name its replacement too.
+    /// </summary>
+    public void Shutdown()
+    {
+        try
+        {
+            HostingEnvironment.InitiateShutdown();
+        }
+        catch (Exception e)
         {
             try
             {
-                HostCallbacks.HostUnloaded(unloadedToken);
+                HostCallbacks.Log(HostCallbacks.Error, $"Starting to unload ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {token}) failed: {e}");
             }
             catch
             {
 
             }
-        };
+        }
+    }
 
-        HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token})");
+    /// <summary>
+    /// Does nothing. A call to it fails once this AppDomain has unloaded, which tells the default AppDomain it can let
+    /// go of its proxy.
+    /// </summary>
+    public void Ping()
+    {
+
     }
 
     int ProcessRequest(IntPtr request, int length, long id)
     {
         try
         {
-            // ShutdownReason is set as soon as ASP.NET decides to unload, before it stops registered objects
-            if (stopping || HostingEnvironment.ShutdownReason != ApplicationShutdownReason.None)
+            // Refused only once ASP.NET has stopped this object, which it does once the AppDomain has left
+            // ApplicationManager's table, so the app ID is free for the next AppDomain. Until then the AppDomain serves,
+            // as under IIS, which sends an AppDomain requests until ASP.NET stops its ISAPIRuntime: ASP.NET may set
+            // ShutdownReason seconds before that, while it waits out file changes, or for a change it then ignores
+            if (stopping)
                 return 0;
 
             HttpRuntime.ProcessRequest(new SystemWebWorkerRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id)));
@@ -93,8 +207,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
         catch (Exception e)
         {
-            // nothing may escape into native code
-            HostCallbacks.Log(HostCallbacks.Error, "Processing a request failed: " + e);
+            // nothing may escape into native code, the logging included
+            HostCallbacks.TryLog(HostCallbacks.Error, "Processing a request failed: ", e);
             return -1;
         }
     }
@@ -102,7 +216,14 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     void IRegisteredObject.Stop(bool immediate)
     {
         stopping = true;
-        HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} unloading (host {token}): {HostingEnvironment.ShutdownReason}{(immediate ? ", immediately" : "")}");
+        try
+        {
+            HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} unloading (host {token}): {HostingEnvironment.ShutdownReason}{(immediate ? ", immediately" : "")}");
+        }
+        catch
+        {
+            // the host hears of it below whatever the logging does
+        }
 
         // the host makes no new calls from here on, and says how many are still running
         int active;
@@ -129,7 +250,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
         catch (Exception e)
         {
-            HostCallbacks.Log(HostCallbacks.Error, "Releasing the AppDomain failed: " + e);
+            // nothing may escape into native code, the logging included
+            HostCallbacks.TryLog(HostCallbacks.Error, "Releasing the AppDomain failed: ", e);
         }
     }
 

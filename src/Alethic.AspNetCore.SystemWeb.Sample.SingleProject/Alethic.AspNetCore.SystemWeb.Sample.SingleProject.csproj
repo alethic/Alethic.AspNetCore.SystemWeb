@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net48</TargetFramework>
+        <OutputType>Exe</OutputType>
+        <IsPackable>false</IsPackable>
+        <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Reference Include="System.Web" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Alethic.AspNetCore.SystemWeb\Alethic.AspNetCore.SystemWeb.csproj" />
+    </ItemGroup>
+
+    <!-- The pages, copied beside the executable. Their code is compiled into it. -->
+    <ItemGroup>
+        <Content Include="site\**\*" Exclude="site\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
+        <Compile Update="site\**\*.aspx.cs" DependentUpon="%(Filename)" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.0" />
+    </ItemGroup>
+
+</Project>

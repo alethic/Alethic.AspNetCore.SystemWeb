@@ -131,7 +131,8 @@ jobs:
         }
 
         New-Item -ItemType Directory -Force TestResults | Out-Null
-        & $runner -xml "TestResults/Alethic.AspNetCore.SystemWeb.Tests--$tfm--win-x64.xml"
+        # the report is written at the end of the run, so a test still running after a minute is named here
+        & $runner -longRunning 60 -xml "TestResults/Alethic.AspNetCore.SystemWeb.Tests--$tfm--win-x64.xml"
         exit $LASTEXITCODE
     - name: Upload Test Results
       if: always()

@@ -24,11 +24,13 @@ sealed class SystemWebRuntime
 
     readonly ILoggerFactory loggerFactory;
     readonly ILogger logger;
+    readonly ApplicationLifetime lifetime;
     readonly List<SystemWebApplication> applications = new List<SystemWebApplication>();
 
     public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime)
     {
         this.loggerFactory = loggerFactory;
+        this.lifetime = lifetime;
         logger = loggerFactory.CreateLogger("Alethic.AspNetCore.SystemWeb");
 
         // after the server has stopped, so no new request arrives while ASP.NET unloads
@@ -38,11 +40,12 @@ sealed class SystemWebRuntime
     /// <summary>
     /// Adds an application, starting the .NET Framework side if this is the first in the process.
     /// </summary>
-    public SystemWebApplication AddApplication(string virtualPath, SystemWebApplicationOptions options)
+    public SystemWebApplication AddApplication(string virtualPath, SystemWebApplicationOptions options, bool integrated)
     {
-        HostBridge.EnsureStarted(loggerFactory);
+        // first, as it checks the folder: the .NET Framework side, once started, stays for the life of the process
+        var application = new SystemWebApplication(virtualPath, options, integrated, logger, lifetime.StopApplication);
 
-        var application = new SystemWebApplication(virtualPath, options, logger);
+        HostBridge.EnsureStarted(loggerFactory);
         application.Start();
 
         lock (applications)

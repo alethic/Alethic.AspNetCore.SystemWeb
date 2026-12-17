@@ -25,6 +25,12 @@ static unsafe class HostBridge
 
     static readonly object startLock = new object();
     static readonly ConcurrentDictionary<long, HostSlot> slots = new ConcurrentDictionary<long, HostSlot>();
+
+    // the slots of attempts that created nothing, which later attempts, of any application, take first: each holds native
+    // memory that is never freed. Never more than the most attempts ever under way at once, as only the attempt that
+    // holds a slot puts it back
+    static readonly ConcurrentStack<HostSlot> spares = new ConcurrentStack<HostSlot>();
+
     static NativeBridgeTable* table;
     static long nextToken;
     static volatile ILogger? logger;
@@ -48,11 +54,14 @@ static unsafe class HostBridge
             if (table != null)
                 return;
 
+            // first, so a start that fails to find it allocates no table; the next host tries again
+            var assemblyPath = SystemWebAssembly.Path;
+
+            // never freed: from Bootstrap on, the .NET Framework side may hold it, even if Bootstrap then fails
             var t = (NativeBridgeTable*)Marshal.AllocHGlobal(sizeof(NativeBridgeTable));
             *t = default;
             SetCallbacks(t);
 
-            var assemblyPath = SystemWebAssembly.Path;
             var argument = ((long)t).ToString("x", CultureInfo.InvariantCulture);
 #if NET
             FrameworkRuntime.Start();
@@ -69,24 +78,54 @@ static unsafe class HostBridge
     }
 
     /// <summary>
-    /// Creates an ASP.NET AppDomain for an application.
+    /// Creates an ASP.NET AppDomain for an application, under its app ID. One in which ASP.NET could not initialize the
+    /// application is created all the same, and <see cref="HostSlot.InitializationFailed"/> says so, and
+    /// <see cref="HostSlot.HostingInitFailed"/> whether ASP.NET unloads it after its first request. Returns
+    /// <c>null</c>, keeping nothing, when there is no AppDomain to call: while the application's last AppDomain is still
+    /// registered under the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created,
+    /// before its host could be put in it, when it is let go and <paramref name="abandoned"/> says so.
     /// </summary>
-    public static HostSlot CreateHost(string physicalPath, string virtualPath)
+    public static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, out bool abandoned) => CreateHost(physicalPath, virtualPath, appId, false, out abandoned);
+
+    /// <summary>
+    /// Starts an application in the host's own AppDomain, rather than in one created for it. Once per process. One that
+    /// ASP.NET could not initialize is there all the same, as with <see cref="CreateHost(string, string, string, out bool)"/>.
+    /// </summary>
+    public static HostSlot StartIntegrated(string physicalPath, string virtualPath, string appId) => CreateHost(physicalPath, virtualPath, appId, true, out _)!;
+
+    static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, bool integrated, out bool abandoned)
     {
-        var slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
+        if (!spares.TryPop(out var slot))
+            slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
+
         slots[slot.Token] = slot;
 
         int hr;
         fixed (char* p = physicalPath)
         fixed (char* v = virtualPath)
-            hr = ((delegate* unmanaged[Stdcall]<char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, slot.Table);
+        fixed (char* a = appId)
+            hr = integrated
+                ? ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->StartIntegrated)(p, v, a, slot.Table)
+                : ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, a, slot.Table);
 
-        if (hr != 0)
+        abandoned = hr == NativeBridgeTable.Abandoned;
+        if (abandoned || hr == NativeBridgeTable.StillRegistered)
         {
+            // nothing knows the slot's token, and nothing used its table
             slots.TryRemove(slot.Token, out _);
-            throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
+            spares.Push(slot);
+            return null;
         }
 
+        if (hr != NativeBridgeTable.Created && hr != NativeBridgeTable.NotInitialized && hr != NativeBridgeTable.HostingInitFailed)
+        {
+            slots.TryRemove(slot.Token, out _);
+            var what = integrated ? "Starting the ASP.NET application" : "Creating the ASP.NET AppDomain";
+            throw new InvalidOperationException($"{what} for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
+        }
+
+        slot.InitializationFailed = hr != NativeBridgeTable.Created;
+        slot.HostingInitFailed = hr == NativeBridgeTable.HostingInitFailed;
         return slot;
     }
 
@@ -97,7 +136,24 @@ static unsafe class HostBridge
 
     #region Callbacks
 
-    // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code.
+    // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code, their
+    // logging included.
+
+    /// <summary>
+    /// Logs from a callback, throwing nothing: Microsoft.Extensions.Logging rethrows what a provider throws, as an
+    /// <see cref="AggregateException"/>.
+    /// </summary>
+    static void TryLog(LogLevel level, Exception? exception, string message, params object?[] args)
+    {
+        try
+        {
+            logger?.Log(level, exception, message, args);
+        }
+        catch
+        {
+
+        }
+    }
 
     static void OnFlush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest)
     {
@@ -107,7 +163,7 @@ static unsafe class HostBridge
         }
         catch (Exception e)
         {
-            logger?.LogError(e, "Receiving a response from ASP.NET failed.");
+            TryLog(LogLevel.Error, e, "Receiving a response from ASP.NET failed.");
         }
     }
 
@@ -127,11 +183,11 @@ static unsafe class HostBridge
     {
         try
         {
-            RequestState.FromId(request).Abort();
+            RequestState.FromId(request).Close();
         }
-        catch
+        catch (Exception e)
         {
-
+            TryLog(LogLevel.Error, e, "Closing the connection for ASP.NET failed.");
         }
 
         return 0;
@@ -139,19 +195,22 @@ static unsafe class HostBridge
 
     static int OnHostStopping(long token)
     {
+        var active = 0;
         try
         {
-            if (!slots.TryGetValue(token, out var slot))
-                return 0;
-
-            var active = slot.Retire();
-            logger?.LogDebug("ASP.NET AppDomain for host {Token} retired with {Active} call(s) into it still running.", token, active);
-            return active;
+            if (slots.TryGetValue(token, out var slot))
+            {
+                active = slot.Retire();
+                TryLog(LogLevel.Debug, null, "ASP.NET AppDomain for host {Token} retired with {Active} call(s) into it still running.", token, active);
+            }
         }
         catch
         {
-            return 0;
+            // the count stands whatever the logging does, the boxing of its arguments included: a 0 for calls still
+            // running would let ASP.NET unload under them
         }
+
+        return active;
     }
 
     static void OnHostUnloaded(long token)
@@ -161,7 +220,7 @@ static unsafe class HostBridge
             if (slots.TryRemove(token, out var slot))
             {
                 slot.OnUnloaded();
-                logger?.LogDebug("ASP.NET AppDomain for host {Token} unloaded.", token);
+                TryLog(LogLevel.Debug, null, "ASP.NET AppDomain for host {Token} unloaded.", token);
             }
         }
         catch

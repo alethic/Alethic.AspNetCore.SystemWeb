@@ -5,6 +5,8 @@ using System.IO;
 using System.Text;
 using System.Web;
 
+using Alethic.AspNetCore.SystemWeb.Shim.Interop;
+
 using Microsoft.Win32.SafeHandles;
 
 namespace Alethic.AspNetCore.SystemWeb.Shim;
@@ -59,12 +61,15 @@ sealed class SystemWebWorkerRequest : HttpWorkerRequest
     }
 
     /// <summary>
-    /// Splits <c>/Echo.aspx/extra</c> into the file path <c>/Echo.aspx</c> and the path info <c>/extra</c>. IIS does
-    /// this from its handler mappings; here the split is at the first dotted segment that is an existing file.
+    /// Splits <c>/Echo.aspx/extra</c> into the file path <c>/Echo.aspx</c> and the path info <c>/extra</c>. IIS splits at
+    /// its handler mappings, whether or not a file is there; here the split is at the first dotted segment below the
+    /// application's path that is an existing file, or is no folder and matches a handler's path in
+    /// <c>system.web/httpHandlers</c>, as <c>elmah.axd</c> does in <c>/elmah.axd/stylesheet</c>.
     /// </summary>
     static void SplitPath(string path, out string filePath, out string pathInfo)
     {
-        var end = 0;
+        var appVirtualPath = HttpRuntime.AppDomainAppVirtualPath;
+        var end = appVirtualPath != "/" && path.StartsWith(appVirtualPath + "/", StringComparison.OrdinalIgnoreCase) ? appVirtualPath.Length : 0;
         while (end < path.Length)
         {
             var next = path.IndexOf('/', end + 1);
@@ -72,11 +77,16 @@ sealed class SystemWebWorkerRequest : HttpWorkerRequest
                 break;
 
             var segment = path.Substring(end, next - end);
-            if (segment.IndexOf('.') >= 0 && File.Exists(MapPathCore(path.Substring(0, next))))
+            if (segment.IndexOf('.') >= 0)
             {
-                filePath = path.Substring(0, next);
-                pathInfo = path.Substring(next);
-                return;
+                var prefix = path.Substring(0, next);
+                var physical = MapPathCore(prefix);
+                if (File.Exists(physical) || (HandlerPaths.IsMatch(prefix) && !Directory.Exists(physical)))
+                {
+                    filePath = prefix;
+                    pathInfo = path.Substring(next);
+                    return;
+                }
             }
 
             end = next;
@@ -295,33 +305,55 @@ sealed class SystemWebWorkerRequest : HttpWorkerRequest
         {
             Send(true);
         }
+        catch (Exception e)
+        {
+            // the host must hear the end all the same, or the request never finishes there: as a failure, the response
+            // being incomplete. The sink sends no second end, should the first have reached the host. ASP.NET reports
+            // the exception too, to its own health monitoring
+            try
+            {
+                sink.Flush(-1, null, null, null, null, true);
+                HostCallbacks.Log(HostCallbacks.Error, "Handing the end of a response to the host failed: " + e);
+            }
+            catch
+            {
+
+            }
+
+            throw;
+        }
         finally
         {
             endOfSendCallback?.Invoke(this, endOfSendExtraData);
         }
     }
 
+    /// <summary>
+    /// Hands over what ASP.NET has produced since the last flush. Allocates everything before the call, and changes
+    /// nothing unless the call returns: a Send that fails leaves the response as it was.
+    /// </summary>
     void Send(bool endOfRequest)
     {
         var body = responseBody.Length > 0 ? responseBody.ToArray() : null;
-        responseBody.SetLength(0);
-
         if (headersSent)
-        {
             sink.Flush(0, null, null, null, body, endOfRequest);
-        }
         else
-        {
-            headersSent = true;
             sink.Flush(statusCode, statusDescription, responseHeaderNames.ToArray(), responseHeaderValues.ToArray(), body, endOfRequest);
-        }
+
+        headersSent = true;
+        responseBody.SetLength(0);
     }
 
     public override bool HeadersSent() => headersSent || finalFlushPending;
 
     public override bool IsClientConnected() => !ended && sink.IsClientConnected();
 
-    public override void CloseConnection() => sink.CloseConnection();
+    // after the end the host may have freed the request
+    public override void CloseConnection()
+    {
+        if (!ended)
+            sink.CloseConnection();
+    }
 
     public override void SetEndOfSendNotification(EndOfSendNotification callback, object extraData)
     {

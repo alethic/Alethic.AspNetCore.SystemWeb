@@ -18,16 +18,19 @@
     <!--
         The .NET Framework half runs inside the .NET Framework runtime, never as a reference of this assembly. Its
         published files become None items under systemweb\, copied to this project's output (so projects referencing this
-        one get them too) and packed; in a consuming application, the package's targets make them None items under
-        systemweb\ again. The ProjectReference only puts the project in the restore graph and the build order.
+        one get them too, beside a single-file bundle rather than in it) and packed; in a consuming application, the
+        package's targets make them None items under systemweb\ again. The ProjectReference only puts the project in the
+        restore graph and the build order. An application published as one file may pass PublishSingleFile down to this
+        project, and the SDK refuses to publish a library that way, so the half's own publish goes without it.
     -->
     <ItemGroup>
         <ProjectReference Include="..\Alethic.AspNetCore.SystemWeb.Shim\Alethic.AspNetCore.SystemWeb.Shim.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" SetTargetFramework="TargetFramework=net48" PrivateAssets="all" />
         <PublishProjectReference Include="..\Alethic.AspNetCore.SystemWeb.Shim\Alethic.AspNetCore.SystemWeb.Shim.csproj">
             <SetTargetFramework>TargetFramework=net48</SetTargetFramework>
+            <UndefineProperties>PublishSingleFile</UndefineProperties>
             <PublishTargetPath>systemweb</PublishTargetPath>
             <PublishPackagePath>systemweb</PublishPackagePath>
-            <PublishItemMetadata>CopyToOutputDirectory=PreserveNewest;CopyToPublishDirectory=PreserveNewest;Pack=true;Visible=false</PublishItemMetadata>
+            <PublishItemMetadata>CopyToOutputDirectory=PreserveNewest;CopyToPublishDirectory=PreserveNewest;ExcludeFromSingleFile=true;Pack=true;Visible=false</PublishItemMetadata>
         </PublishProjectReference>
     </ItemGroup>
 

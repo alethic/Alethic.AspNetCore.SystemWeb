@@ -6,9 +6,9 @@ Framework 4.8 and on .NET 10.
 [![Build](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/actions/workflows/Alethic.AspNetCore.SystemWeb.yml/badge.svg)](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/actions/workflows/Alethic.AspNetCore.SystemWeb.yml)
 [![NuGet](https://img.shields.io/nuget/v/Alethic.AspNetCore.SystemWeb.svg)](https://www.nuget.org/packages/Alethic.AspNetCore.SystemWeb)
 
-Web Forms pages, handlers, session state, `web.config` and `bin` stay exactly as they are. This library maps the
-application onto an ASP.NET Core pipeline, and every request under its path runs through the classic ASP.NET pipeline,
-in the same process as Kestrel:
+Web Forms pages, handlers, session state, `web.config` and `bin` stay exactly as they are: the library writes nothing
+into the application's folder. It maps the application onto an ASP.NET Core pipeline, and every request under its path
+runs through the classic ASP.NET pipeline, in the same process as Kestrel:
 
 - **On .NET Framework 4.8**, Kestrel 2.3 runs in the application's own runtime, and ASP.NET in an AppDomain beside it.
 - **On .NET 10**, it loads the .NET Framework runtime into the .NET 10 process, beside .NET 10, and runs
@@ -45,6 +45,93 @@ new WebHostBuilder()
 folder, and optionally further options: default documents, hidden path segments, whether to start the AppDomain at
 once, and how long to wait for it to unload when the host stops.
 
+Give the folder as an absolute path, such as `Path.Combine(AppContext.BaseDirectory, "site")`: a relative one is
+resolved against the process's current directory, not the content root, and a Windows service's is
+`C:\Windows\System32`.
+
+As under IIS, an application keeps one ASP.NET app ID, made from its folder and virtual path, through every recycle
+and every restart of the host, so ASP.NET reuses what it compiled into Temporary ASP.NET Files.
+
+Each mapping takes every request under its path, as ASP.NET answers them all, 404s included, so nothing added to the
+pipeline after it sees one. Map a nested path before its parent, and `/` last: `MapSystemWeb` refuses a mapping under
+one made before it on the same pipeline, and any on a branch made after `/` was mapped, as none would ever get a
+request. A branch (`MapWhen`, `UseWhen` or `Map`) is not checked against its parent's other mappings, so make it
+before its parent maps a path the branch also serves. On .NET 10, a `WebApplication` runs its endpoints (`MapGet`,
+controllers, Razor Pages) after its middleware, so those under a mapped path, and with `/` mapped all of them, answer
+only if `app.UseRouting()` and `app.UseEndpoints(_ => { })` come before `MapSystemWeb`.
+
+Kestrel decodes a request's path but does not make it canonical, as HTTP.sys would: `%5C` becomes a backslash, and an
+empty segment, as in `/legacy//Default.aspx`, stays. `MapSystemWeb` takes a request under its path as Kestrel decoded
+it, then makes the rest of the path canonical and serves the request at that path, as IIS serves the URL HTTP.sys made
+canonical; ASP.NET gets the raw URL as sent. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded
+it, not in canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply
+to the canonical path.
+
+## External and integrated
+
+There are two ways to host an application, each with a method of its own:
+
+| | External: `MapSystemWeb` | Integrated: `MapIntegratedSystemWeb` |
+| --- | --- | --- |
+| Host | .NET 10 or .NET Framework | .NET Framework only |
+| AppDomain | one ASP.NET creates for the application, apart from the host's | the host's own, so the process has one |
+| A change to `web.config` or `bin` | recycles it: ASP.NET unloads the AppDomain, and the next request starts another | takes a new process: nothing is watched, and nothing recycles |
+| Assemblies | the application's own `bin` | the host's folder |
+| Applications in a process | any number | one, and no external ones beside it |
+
+```csharp
+app.MapIntegratedSystemWeb("/", Path.Combine(AppContext.BaseDirectory, "site"));
+```
+
+An integrated application lives as long as the process. Its assemblies aren't shadow-copied, so they stay locked while it
+runs. When the host stops, the application ends as it would in an AppDomain that unloads: its requests finish,
+registered objects stop, `Application_End` runs, and so do its handlers of `AppDomain.DomainUnload`. But its threads
+aren't aborted.
+
+If it ends itself, the host stops, as nothing could start it again in that process: by calling
+`HttpRuntime.UnloadAppDomain()`, by an `idleTimeout` in its `web.config`, or by failing to start on its first request.
+That is an ordinary stop, with a critical entry in the log, and the exit code is the host's: what runs the process must
+start it again after that too.
+
+Partial trust and a custom default cache provider (`<cache defaultProvider="…">`) are refused, as only an AppDomain made
+for the application can have them. "Integrated" is about the host, not IIS's integrated pipeline: the application runs in
+the classic pipeline either way.
+
+### One project
+
+An integrated application can be its own host, in one SDK-style `net48` project. The code of its pages
+is compiled into the executable with `Program.cs`, its libraries are the project's references, and `site` has only
+content: pages, controls, static files and `web.config`.
+
+```xml
+<PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+</PropertyGroup>
+
+<ItemGroup>
+    <Reference Include="System.Web" />
+    <Content Include="site\**\*" Exclude="site\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+```
+
+`src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject` is one. ASP.NET compiles the pages against the executable and every
+assembly beside it, finds types that `web.config` and `Inherits` name without an assembly there, runs their
+`PreApplicationStartMethod`s, and compiles the pages again when one of them changes. What differs from an application with
+a `bin`:
+
+- **The host's folder has the only assemblies.** A `bin` in the site isn't looked in, though ASP.NET still reads the names
+  in it: an assembly the host has too is the host's, and one it hasn't fails the application.
+- **Binding redirects are the host's**, in its `.exe.config`, where the build writes them. Those in `web.config` do nothing.
+- **`AppDomain.BaseDirectory` is the host's folder.** `HttpRuntime.BinDirectory` still says the site's `bin`.
+- **`ConfigurationManager` reads the application's `web.config`** once it is mapped, for the host too. What the host made
+  .NET Framework read before that, `system.net` settings say, stays as the host's file has it.
+- **The site needs a folder of its own.** `MapSystemWeb` refuses one that has the host's folder in it, as ASP.NET would
+  serve the host's assemblies and settings, unless that is below a hidden segment, such as `bin`.
+- Map the application before the host uses anything in System.Web itself.
+
+On .NET 10 the two stay apart: the application's code runs on .NET Framework, so it can't be compiled into the host.
+
 ## Requirements
 
 - **Windows**, with .NET Framework 4.8: System.Web exists nowhere else.
@@ -52,6 +139,11 @@ once, and how long to wait for it to unload when the host stops.
   hardware shadow stacks, and the .NET Framework runtime is not: Windows would end the process the first time .NET
   Framework caught an exception. The package sets `<CetCompat>false</CetCompat>` in the referencing application unless
   it sets it itself, and the library refuses to start, with that advice, if shadow stacks are on.
+- **The `systemweb` folder beside the host**, which building or publishing the host puts there. ASP.NET loads the
+  library's own .NET Framework assembly, `Alethic.AspNetCore.SystemWeb.Shim.dll`, from it. Earlier versions of the library copied
+  that assembly and its `.pdb` into the application's `bin`; they are no longer used, and can be deleted.
+- **Full trust.** An application set to partial trust (`<trust level="Medium" />`, say) fails to start: ASP.NET then
+  lets no assembly from outside the application's folder load.
 - The application runs in the host process's bitness.
 
 ## What the classic pipeline cannot do
@@ -61,6 +153,10 @@ need IIS's integrated pipeline throw `PlatformNotSupportedException`: `Response.
 `Server.TransferRequest`, `Response.ClientDisconnectedToken`, `HttpContext.CurrentNotification` and WebSockets among
 them. Modules and handlers register in `<system.web>`. The library serves default documents and hides `bin`, `App_Data`
 and the other special folders itself, as IIS would.
+
+Kestrel takes only ASCII in response header values, where IIS sends ASP.NET's UTF-8: a header with anything else, a
+non-ASCII `Content-Disposition` file name or cookie value say, is dropped with a warning. On .NET 10, setting
+Kestrel's `ResponseHeaderEncodingSelector` to UTF-8 sends such values as IIS does.
 
 ## How it works
 
@@ -75,7 +171,8 @@ dotnet msbuild -p:Configuration=Release Alethic.AspNetCore.SystemWeb.dist.msbuil
 
 Packages land in `dist/nuget`, test suites in `dist/tests`. Each suite is an executable:
 `dist/tests/Alethic.AspNetCore.SystemWeb.Tests/net48/Alethic.AspNetCore.SystemWeb.Tests.exe` and `dist/tests/Alethic.AspNetCore.SystemWeb.Tests/net10.0/Alethic.AspNetCore.SystemWeb.Tests.exe`.
-`src/Alethic.AspNetCore.SystemWeb.Sample` serves a small Web Forms site on both targets.
+`src/Alethic.AspNetCore.SystemWeb.Sample` serves a small Web Forms site on both targets, and
+`src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject` is one that is its own host.
 
 ## License
 

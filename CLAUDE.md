@@ -33,8 +33,9 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
   assemblies. Change a table there and both sides change together; never declare one side's layout separately.
 - **Nothing may throw across the native boundary**, in either direction: it ends the process. Every entry point and
   callback catches everything.
-- **`Alethic.AspNetCore.SystemWeb.Shim` depends on nothing but the framework**, not even `System.Memory`: the host side copies it into each
-  application's `bin` folder, where its dependencies would meet the application's own versions. `Alethic.AspNetCore.SystemWeb` publishes it
+- **`Alethic.AspNetCore.SystemWeb.Shim` depends on nothing but the framework**, not even `System.Memory`: each ASP.NET AppDomain loads it by
+  path from the `systemweb` folder, and would resolve any dependency of it from the application's own `bin`, against the
+  application's versions, or not at all. The library writes nothing to an application's folder. `Alethic.AspNetCore.SystemWeb` publishes it
   with IKVM.Core.MSBuild's `PublishProjectReference` as `None` items under `systemweb\`, copied to its own output and
   packed. The package's `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` only makes them `None` items of the consuming application,
   with `CopyToOutputDirectory`; it runs no copy of its own. It keeps plural
@@ -44,7 +45,8 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
   function pointers (`delegate* unmanaged[Stdcall]`), which compile for net48 too.
 - **Every assembly is strong-named** with `Alethic.AspNetCore.SystemWeb.snk`, which is checked in: a strong name is an identity, not a
   secret. `Directory.Build.props` signs every project and sets `PublicKey`, which `InternalsVisibleTo` items pick up,
-  so they need no key of their own. `NativeEntry`'s `AssemblyResolve` handler answers only for its own identity.
+  so they need no key of their own. `OwnAssembly`'s `AssemblyResolve` handler, which `NativeEntry` installs in the
+  default AppDomain and `NativeHost` in each ASP.NET AppDomain, answers only for its own identity.
 - **Create ASP.NET AppDomains one at a time.** `ApplicationManager.CreateObject` writes the default AppDomain's data
   store, a plain `Dictionary`; two at once corrupt it for the rest of the process. `NativeEntry` holds a lock.
 - Adding a package: `dotnet add package`, with `--framework net48` for the .NET Framework side of `Alethic.AspNetCore.SystemWeb`. When the

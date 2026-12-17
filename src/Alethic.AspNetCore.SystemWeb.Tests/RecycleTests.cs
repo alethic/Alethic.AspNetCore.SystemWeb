@@ -65,6 +65,23 @@ public sealed class RecycleTests
     }
 
     [Fact]
+    public async Task RecycledApplicationKeepsItsAppIdAndCodegenFolder()
+    {
+        await using var host = await SiteHost.StartAsync();
+        var before = await host.Client.GetStringAsync("/Echo.aspx");
+
+        var file = Path.Combine(host.SitePath, "web.config");
+        File.WriteAllText(file, File.ReadAllText(file).Replace("hello from web.config", "edited"));
+
+        var after = await WaitForAsync(host, "/Echo.aspx", text => Lines.Get(text, "greeting") == "edited");
+
+        // a new AppDomain under the application's one app ID, as under IIS, so ASP.NET reuses what it compiled before
+        Assert.NotEqual(Lines.Get(before, "appDomain"), Lines.Get(after, "appDomain"));
+        Assert.Equal(Lines.Get(before, "appId"), Lines.Get(after, "appId"));
+        Assert.Equal(Lines.Get(before, "codegenDir"), Lines.Get(after, "codegenDir"));
+    }
+
+    [Fact]
     public async Task RequestRunningInTheOldAppDomainCompletes()
     {
         await using var host = await SiteHost.StartAsync();
@@ -83,6 +100,28 @@ public sealed class RecycleTests
 
         Assert.NotEqual(Lines.Get(before, "appDomain"), Lines.Get(after, "appDomain"));
         Assert.Equal(8, text.Split('\n').Count(l => l.StartsWith("chunk ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task FolderRedirectEscapesTheFolderName()
+    {
+        await using var host = await SiteHost.StartAsync();
+        Directory.CreateDirectory(Path.Combine(host.SitePath, "\u00DCber"));
+        Directory.CreateDirectory(Path.Combine(host.SitePath, "C#"));
+        Directory.CreateDirectory(Path.Combine(host.SitePath, "a%41"));
+
+        // a header value is ASCII, an unescaped '#' would start a fragment, and an unescaped %41 would be an A
+        var umlaut = await host.Client.GetAsync("/%C3%9Cber?x=1");
+        Assert.Equal(HttpStatusCode.MovedPermanently, umlaut.StatusCode);
+        Assert.Equal("/%C3%9Cber/?x=1", umlaut.Headers.Location?.OriginalString);
+
+        var hash = await host.Client.GetAsync("/C%23");
+        Assert.Equal(HttpStatusCode.MovedPermanently, hash.StatusCode);
+        Assert.Equal("/C%23/", hash.Headers.Location?.OriginalString);
+
+        var percent = await host.Client.GetAsync("/a%2541");
+        Assert.Equal(HttpStatusCode.MovedPermanently, percent.StatusCode);
+        Assert.Equal("/a%2541/", percent.Headers.Location?.OriginalString);
     }
 
     /// <summary>

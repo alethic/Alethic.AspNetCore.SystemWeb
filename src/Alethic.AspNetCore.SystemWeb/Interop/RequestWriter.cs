@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
@@ -27,14 +28,22 @@ static class RequestWriter
     /// caller returns.
     /// </summary>
     /// <param name="context">The request.</param>
-    /// <param name="path">The path to give ASP.NET: the application's virtual path and the rest, decoded.</param>
+    /// <param name="path">The path to give ASP.NET: the application's virtual path and the rest, decoded and canonical.</param>
     public static async Task<(byte[] Buffer, int Length)> WriteAsync(HttpContext context, string path)
     {
         var request = context.Request;
         var chunked = request.Headers.ContainsKey("Transfer-Encoding");
+        var hasBody = request.ContentLength > 0 || chunked;
+#if NET
+        // HTTP/2 and HTTP/3 have no chunked coding, and a body there need not come with a length
+        hasBody |= context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true;
+#endif
+
+        // the body is read whole, so one that came without a length, chunked say, goes to ASP.NET with one
+        var addLength = hasBody && (chunked || request.ContentLength == null);
 
         byte[]? body = null;
-        if (request.ContentLength > 0 || chunked)
+        if (hasBody)
         {
             using var stream = new MemoryStream();
             await request.Body.CopyToAsync(stream);
@@ -49,21 +58,23 @@ static class RequestWriter
             request.QueryString.HasValue ? request.QueryString.Value!.Substring(1) : "",
             string.IsNullOrEmpty(target) ? path + request.QueryString.Value : target!,
             request.Protocol,
-            context.Connection.LocalIpAddress?.ToString() ?? "127.0.0.1",
-            context.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1",
+            FormatAddress(context.Connection.LocalIpAddress),
+            FormatAddress(context.Connection.RemoteIpAddress),
         };
 
         foreach (var header in request.Headers)
         {
-            // the body is now fully read, so describe it to ASP.NET by its length
-            if (chunked && string.Equals(header.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+            // in place of the framing it came with: a Content-Length beside a Transfer-Encoding counts for nothing
+            if (addLength && string.Equals(header.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (addLength && string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             strings.Add(header.Key);
             strings.Add(header.Value.ToString());
         }
 
-        if (chunked)
+        if (addLength)
         {
             strings.Add("Content-Length");
             strings.Add((body?.Length ?? 0).ToString(CultureInfo.InvariantCulture));
@@ -96,5 +107,14 @@ static class RequestWriter
 
         return (buffer, length);
     }
+
+    /// <summary>
+    /// Formats an address as IIS reports it. A dual-mode socket, which Kestrel opens for <c>*</c>, <c>+</c> or a host
+    /// name other than <c>localhost</c>, sees an IPv4 client as an IPv4-mapped IPv6 address, <c>::ffff:10.0.0.5</c>; IIS
+    /// reports <c>10.0.0.5</c>. The local and remote addresses go the same way, so ASP.NET's <c>IsLocal</c> can still
+    /// compare them.
+    /// </summary>
+    static string FormatAddress(IPAddress? address) =>
+        address == null ? "127.0.0.1" : (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address).ToString();
 
 }

@@ -3,8 +3,9 @@
     <!--
         The .NET Framework half of Alethic.AspNetCore.SystemWeb: it runs inside the .NET Framework runtime, in the default AppDomain and in
         each ASP.NET AppDomain. It is not a package of its own: the Alethic.AspNetCore.SystemWeb package carries it in a systemweb folder, which
-        lands beside the application, and at startup the host side copies it into the site's bin folder, the only place an
-        ASP.NET AppDomain loads application assemblies from. So it depends on nothing but the framework.
+        lands beside the application, and the default AppDomain and each ASP.NET AppDomain load it from there by path. An
+        ASP.NET AppDomain would look for any dependency of it in the site's bin, among the application's own versions, and
+        find the wrong one or none. So it depends on nothing but the framework.
     -->
     <!--
         TargetFrameworks, plural, though there is one: Alethic.AspNetCore.SystemWeb references this project with TargetFramework=net48 set,
@@ -21,6 +22,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <Reference Include="System.Configuration" />
         <Reference Include="System.Web" />
     </ItemGroup>
 

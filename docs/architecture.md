@@ -24,17 +24,33 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
   and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced. The package carries
   it in a `systemweb` folder, and `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` makes its files `None` items of the application,
   with `CopyToOutputDirectory` and `CopyToPublishDirectory`, so the ordinary build and publish put them in a
-  `systemweb` folder beside the application. `ExcludeFromSingleFile` keeps them beside the executable in a .NET
-  single-file publish. The default AppDomain loads it from there.
-  At startup the host side checks it is the same version as itself, and copies it into the application's `bin` folder, the
-  only place an ASP.NET AppDomain loads application assemblies from. It depends on nothing but the framework, so that
-  copy brings no other assemblies into the application's `bin`.
-- **Both are strong-named**, like every assembly in the repository, with the checked-in `Alethic.AspNetCore.SystemWeb.snk`. An ASP.NET
-  AppDomain loads `Alethic.AspNetCore.SystemWeb.Shim` by its full identity, and the default AppDomain's `AssemblyResolve` handler
-  answers only for the same name, version and public key token, so two versions of the library in one process each keep
-  their own.
+  `systemweb` folder beside the application. They go as the library beside them goes, so the two stay one build: the
+  build copies them whenever they differ (`IfDifferent`, or `Always` before MSBuild 17.14), and publishing only when
+  they are newer, as it does the library, except in a single-file publish, which bundles the library afresh each time.
+  `ExcludeFromSingleFile` keeps them beside the executable in a .NET single-file publish. The default AppDomain loads it
+  from there; the host side looks beside the executable too, since an application that extracts itself
+  (`IncludeAllContentForSelfExtract`) runs from another folder.
+  At startup the host side checks it is the same version as itself. Each ASP.NET AppDomain loads the same file, by path
+  (see Starting), so the library writes nothing to the application's folder, `bin` included. It depends on nothing but
+  the framework: an ASP.NET AppDomain looks for a dependency by name in the application's `bin`, among the
+  application's own versions, and would find the wrong one or none. Earlier versions copied it into `bin`; a copy left
+  there does no harm, as each AppDomain runs the one in `systemweb`, and ASP.NET only references it when it compiles.
+- **Both are strong-named**, like every assembly in the repository, with the checked-in `Alethic.AspNetCore.SystemWeb.snk`. Each
+  AppDomain that loads `Alethic.AspNetCore.SystemWeb.Shim`, the default one and each ASP.NET one, answers a lookup by name for it
+  with an `AssemblyResolve` handler, only for the same name, version and public key token, so two versions of the
+  library in one process each keep their own.
 
 ## Starting
+
+`MapSystemWeb` refuses what it can before anything starts, as the .NET Framework runtime, once started, stays for the
+life of the process: a folder not given or not there, and a mapping that no request could reach. ASP.NET Core tries
+mappings in order, and each takes every request under its path, so a mapping under one made before it on the same
+pipeline, or on a branch made after `/` was mapped, would never get one. The paths are kept among the pipeline's
+properties, which a branch reads as its parent's until it sets its own, marked with the pipeline they belong to. A
+branch's paths may lie below its parent's, as under `Map`, so of its parent's only `/` counts, and branches by host
+name, say, can each map `/`. Under `MapWhen` and `UseWhen` a branch's paths are its parent's, but a branch can't tell
+which it is under: one that maps a path its parent mapped before it goes unnoticed, as does a `Map` branch under such a
+path, though the parent's mapping takes all their requests.
 
 `HostBridge.EnsureStarted` runs once per process. It allocates the bridge table (`Interop/NativeBridgeTable.cs`) in
 native memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bootstrap` with the table's address:
@@ -44,16 +60,64 @@ native memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bo
   through their COM vtables directly.
 - **On .NET Framework**, by loading the assembly into the host's own default AppDomain and calling it.
 
-`Bootstrap` puts two entry points in the table, `CreateHost` and `StopHost`. `CreateHost` creates an ASP.NET AppDomain
-with `ApplicationManager.CreateObject`. Each AppDomain gets a new app ID, so a new one can start while an old one for
-the same application drains. Its `NativeHost` then publishes `ProcessRequest` and `Release`. Those are function
-pointers made from delegates created *in that AppDomain*, and in .NET Framework such a pointer belongs to its
-delegate's AppDomain, so calling it lands straight inside ASP.NET's AppDomain.
+`Bootstrap` puts its entry points in the table: `CreateHost`, `StopHost` and `StartIntegrated` (see Integrated
+applications). `CreateHost` creates an ASP.NET AppDomain
+with `ApplicationManager.CreateObject`, under the application's app ID (below). `CreateObject` creates an AppDomain
+only around an object of a type the new AppDomain looks up by name, and an ASP.NET AppDomain looks only in the GAC,
+the application's `bin` and its codegen folder. So the AppDomain is created around a `System.Web.Hosting.ISAPIRuntime`,
+the object IIS's classic mode creates in every ASP.NET AppDomain, and the library's `NativeHost` is then created in it
+with `AppDomain.CreateInstanceFromAndUnwrap`, from the file the default AppDomain loaded. A static constructor first
+gives the AppDomain an `AssemblyResolve` handler for the library. Remoting's calls on the `NativeHost` find their
+methods through the object itself and need none, but anything else that looks the library up by name, the
+application's own reflection say, finds it there.
+
+The `NativeHost` then publishes `ProcessRequest` and `Release`. Those are function pointers made from delegates created
+*in that AppDomain*, and in .NET Framework such a pointer belongs to its delegate's AppDomain, so calling it lands
+straight inside ASP.NET's AppDomain. The `NativeHost` takes no remoting lease, so remoting holds it, and those
+delegates with it, until the AppDomain unloads. The default AppDomain keeps its proxy, by the host's token, for
+`StopHost`, which starts the AppDomain's shutdown from inside: by then its app ID may name its replacement too.
+
+Only once the `NativeHost` has the host's callbacks does it register with ASP.NET. ASP.NET stops every registered
+object as it unloads an AppDomain, once it has begun to take the AppDomain out of ApplicationManager's table, and a
+`Stop` that called the host through a callback not yet set would end the process. If ASP.NET started to unload the
+AppDomain while it was being created, a deployment's change to `bin` say, its pass over the registered objects may have
+come too early to find the `NativeHost`, and would then wait out its `shutdownTimeout`, or have found nothing and gone
+on. So once registered, the `NativeHost` reads HostingEnvironment's own record of whether it has begun to take the
+AppDomain out of the table, its private `_removedFromAppManager`, under the lock that registering takes too, and stops
+at once if it has. If it has not, the pass is yet to come and will find the `NativeHost`, however long ASP.NET first
+waits out file changes (see Recycling). `CreateHost` also stops the `NativeHost` if the table no longer has the
+AppDomain, for the case the record cannot be read. An AppDomain that has begun to leave before the `NativeHost`
+attaches is let go, and `CreateHost` tells the host so: if it is out of the table by the time `CreateObject` returns,
+before the library is even loaded into it, or else if the record says so.
+
+The table cannot tell in one case. ApplicationManager holds its lock for the app ID while `HostingEnvironment.Initialize`
+runs the application's start-up code, its `PreApplicationStartMethod`s and App_Code's `AppInitialize`, and records the
+AppDomain only after that. Start-up code that shuts the AppDomain down on the same thread, with
+`HttpRuntime.UnloadAppDomain()` say, has ASP.NET take it out of the table before it is there; `CreateObject` then puts it
+there, and nothing takes it out again until it unloads. HostingEnvironment's record says it is going, and it is let go;
+the next attempt waits for it to unload (see Recycling).
+
+The `ISAPIRuntime` has then done its part. Its `Stop` calls `AppDomainRestart` in `webengine4.dll`, which belongs to
+IIS, so it is unregistered before ASP.NET would stop it: once the `NativeHost` is registered, as ASP.NET unloads an
+AppDomain when its last registered object goes.
+
+Every AppDomain of an application runs under the one app ID, as under IIS, where it is the application's metabase path,
+`/LM/W3SVC/1/ROOT/legacy`, through every recycle and every restart of the worker process. ASP.NET keeps an
+application's compiled output in Temporary ASP.NET Files, in a folder named by a hash of the app ID and the physical
+path, so it reuses what it compiled; an ID per AppDomain would leave a folder behind on every recycle and compile
+everything again.
+The host side makes the ID from the application's folder and virtual path, ignoring case: `SystemWeb/`, a hash of the
+folder, then the virtual path, as in `SystemWeb/3f2a9c1e/legacy`. Not `/LM/`: WCF reads that as hosted in IIS. Two
+applications on the same folder and path at once would share AppDomains under one ID, so the later gets a number
+after the hash, `SystemWeb/3f2a9c1e-2/legacy`. An application gives its ID back when it stops, and one started on the
+same folder and path afterwards gets it again.
 
 ## A request
 
 - **Handing over.** The middleware reads the body and writes the request into one pooled buffer (the format is in
   `RequestWriter`). It calls `ProcessRequest` with a pointer to the buffer and an ID, a GC handle to the request's state.
+  A body that came without a length, chunked over HTTP/1.1 or with no `Content-Length` over HTTP/2 or HTTP/3, which
+  have no chunked coding, goes to ASP.NET with a `Content-Length`, in place of any `Transfer-Encoding`.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and runs `HttpRuntime.ProcessRequest` with a
   `SystemWebWorkerRequest`. The worker request buffers the response and calls the host's `Flush` once per flush, with
   pointers into pinned arrays. The final flush is held back and sent with the end of the request, so a buffered
@@ -65,32 +129,182 @@ delegate's AppDomain, so calling it lands straight inside ASP.NET's AppDomain.
 The library supplies what IIS would otherwise:
 
 - `Content-Length`, which ASP.NET reports through `SendCalculatedContentLength`, a method the base class ignores.
+- A canonical path, as HTTP.sys makes one. Kestrel decodes `%5C` to a backslash and resolves dot segments only
+  between slashes, so the middleware turns backslashes into slashes, drops empty and `.` segments and resolves `..`,
+  refusing with 400 a path that would climb above the application, and serves the request at the canonical path, as
+  IIS serves the URL HTTP.sys made canonical. It does this in its own branch of the pipeline, on the path below the
+  branch's `PathBase`, and rewrites no path for the rest of the application. HTTP.sys makes the path canonical before
+  IIS picks an application or applies a rule, but ASP.NET Core has routed the request by then, `Map` and any
+  middleware before `MapSystemWeb` alike, on the path as Kestrel decoded it: `Map("/legacy")` takes neither
+  `/legacy%5CDefault.aspx` nor `//legacy/Default.aspx`, and with `/` mapped too, the root application serves both as
+  its own `/legacy/Default.aspx`. IIS too serves the second from the root application, as HTTP.sys leaves an empty
+  segment, which ASP.NET drops. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded it, not in
+  canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply to the
+  canonical path. ASP.NET only ever gets a canonical path, in `Path`, `FilePath`, `PathInfo` and the server variables
+  made from them (`PATH_INFO`, `SCRIPT_NAME`, `URL`); the raw URL, `RawUrl`, stays as sent.
 - Default documents.
-- A redirect from a folder's URL to the same URL with a trailing slash.
-- Hiding `bin` and the other special folders, which the classic pipeline would otherwise serve.
-- The split of path info at the first dotted segment that is an existing file.
+- A redirect from a folder's URL to its canonical URL with a trailing slash, the application's own URL included.
+- Hiding `bin` and the other special folders, which the classic pipeline would otherwise serve. The segments of the
+  canonical path are compared as Windows reads them, so `bin.` and `bin::$INDEX_ALLOCATION` are hidden too.
+- The split of path info, which IIS makes at its handler mappings: at the first dotted segment that is an existing
+  file, or is no folder and matches a handler's path in `<httpHandlers>`, whether or not a file is there. The handlers
+  are those that apply at that segment, ASP.NET's own `*.svc` and `*_AppService.axd` among them, so ELMAH's
+  `/elmah.axd/stylesheet` reaches ELMAH with the path info `/stylesheet`.
+- An IPv4 client's address, and the server's own, in IPv4 form, as IIS reports them. For `*`, `+` or a host name other
+  than `localhost`, Kestrel listens on a dual-mode socket, which sees an IPv4 client as `::ffff:10.0.0.5`; ASP.NET gets
+  `10.0.0.5`.
+
+Default documents and the folder redirect look only inside the application's folder. A path that names nothing there,
+one with a `:` say, goes to ASP.NET as it is, and ASP.NET answers it.
 
 On an early `Response.Flush()` over HTTP/1.1, ASP.NET adds `Transfer-Encoding: chunked` and frames the chunks itself.
-Kestrel passes app-framed chunks through untouched.
+Kestrel passes app-framed chunks through untouched. ASP.NET adds the header whatever the method, though, and Kestrel
+refuses it on a response that cannot have a body: one to `HEAD`, or a 1xx, 204, 205 or 304. Such a response goes out
+without ASP.NET's `Transfer-Encoding` and without its body, which for `HEAD` is only that framing. `HEAD` and 304 keep
+ASP.NET's `Content-Length`, the length a GET would have; a 205 says 0, and 1xx and 204 have none.
+
+Over HTTP/2 and HTTP/3, ASP.NET adds no `Transfer-Encoding` and frames nothing, as it checks for HTTP/1.1, so a flushed
+response goes out in the protocol's own frames.
+
+`Response.Close()` takes effect after the flushes before it, which may still be on their way to the client: the host
+queues the close behind them, and tells ASP.NET from then on that the client has gone. If nothing has gone out, the
+connection is aborted, as IIS resets it. Otherwise the response ends in order, as Kestrel's abort would drop what is
+still on its way; the host has read the whole request body, so the connection is still in step. Where ASP.NET framed
+the chunks itself, the host adds the last chunk, which ASP.NET leaves out after a close. Over HTTP/1.x, Kestrel 10 then
+closes the connection; Kestrel 2.3 can't once the head has gone out, and keeps it. ASP.NET takes this path itself for a
+request body over `maxRequestLength`: it flushes its error page, then closes the connection.
+
+Kestrel checks the response head, where IIS sends on what ASP.NET gives it:
+
+- **The reason phrase.** ASP.NET's status description becomes the reason phrase only if it is tabs, spaces and
+  visible ASCII. Kestrel 2.3 and 10 write the phrase as given, so a CR or LF in an application's description would
+  split the response; any other description gets the standard phrase.
+- **Header values must be ASCII**, and Kestrel 2.3 also refuses a tab, so there a tab becomes a space. ASP.NET
+  passes non-ASCII text on, a `Content-Disposition` file name or a cookie value say, which IIS sends as UTF-8. A
+  header Kestrel refuses is dropped with a warning that names it, and the rest of the response goes out. On .NET 10,
+  an application can set Kestrel's `ResponseHeaderEncodingSelector` to UTF-8 to send such values as IIS does.
+- **Control characters.** With `enableHeaderChecking` off, ASP.NET passes a NUL, CR or LF in a header value on as it
+  is. Headers cross the bridge length-prefixed, so each stays in its value, and Kestrel refuses that header.
+
+If writing the response fails in any other way, the client gets a 500 if nothing has gone out yet, and an aborted
+connection if something has: never what looks like a whole response.
+
+A flush the host cannot take, out of memory say, aborts the connection, rather than the response going on without it.
+If the .NET Framework side cannot hand over the end of a response, it reports the response as failed instead, and the
+host aborts the connection too. Either way the request ends, rather than waiting for an end that never comes.
 
 ## Recycling
 
 ASP.NET unloads an AppDomain when `web.config`, `bin` or `App_Code` change. Calling a function pointer into an
 AppDomain that has unloaded would end the process, so `HostSlot` counts the calls into each AppDomain that are under way:
 
-- **When ASP.NET starts unloading**, `NativeHost.Stop` calls the host's `HostStopping`. The slot is retired, so no new
-  call starts, and the host returns how many calls are still running.
+- **When ASP.NET stops the `NativeHost`**, as it unloads the AppDomain, `NativeHost.Stop` calls the host's
+  `HostStopping`. The slot is retired, so no new call starts, and the host returns how many calls are still running.
+  A `Release` already on its way, from the last call out of a slot that a refused request retired first, counts as one.
 - **Releasing the AppDomain.** If no calls are running, the AppDomain unregisters at once; otherwise the last call to
   return calls `Release`.
-- **Refused requests.** A request that reaches an AppDomain whose `ShutdownReason` is already set is refused. That
+- **Refused requests.** A request that reaches an AppDomain whose `NativeHost` ASP.NET has stopped is refused. That
   retires the slot from the host's side, and the request is retried on a new AppDomain.
 - **Unloaded.** `HostUnloaded` arrives from the AppDomain's `DomainUnload` event.
 
-The application's next request creates a fresh AppDomain. Requests during a recycle, including 250 concurrent ones in
-the tests, don't fail, and a request already running in the old AppDomain finishes there.
+The application's next request creates a fresh AppDomain, whatever `StartImmediately` says, under the same app ID.
+Requests during a recycle don't fail (the tests send 250, in five bursts of 50 concurrent requests), and a request
+already running in the old AppDomain finishes there.
+
+ASP.NET decides to unload an AppDomain, and sets its `ShutdownReason`, some time before it takes the AppDomain out of
+ApplicationManager's table, and it stops the registered objects only after that. Usually the gap is a moment. With
+`<httpRuntime waitChangeNotification="…" maxWaitChangeNotification="…" />`, meant for deployments that copy many files,
+it is as long as those say: ASP.NET waits for the changes to settle, up to `waitChangeNotification` seconds after the
+first and no more than `maxWaitChangeNotification` in all, before it takes the AppDomain out, and it waits as long
+after an `HttpRuntime.UnloadAppDomain()`. Under IIS the old AppDomain serves all the while, as IIS sends it requests
+until ASP.NET stops its `ISAPIRuntime`, and so it does here: the `NativeHost` refuses requests only once ASP.NET has
+stopped it. By the time the host asks for a new AppDomain, the old one has left the table, and its app ID is free.
+The tests send requests while ASP.NET waits 12 seconds, and the old AppDomain answers them.
+
+The host checks all the same. With the `ISAPIRuntime` gone, nothing would tell `CreateObject` that an AppDomain is
+still registered under the app ID, and the new object would land in it. So `CreateHost` looks first, and again under
+the lock it creates under. If an AppDomain is still registered, one a host before this one left, say, which ASP.NET
+keeps in its table while it waits out a change, or one let go as it was created whose shutdown began on the thread
+creating it, which stays there until it unloads, it creates nothing, tells that AppDomain to go should ASP.NET not have
+decided to unload it at all, and returns. The host looks again every 20 ms, without taking the lock, so other
+applications go on creating theirs under it; the application never moves to another ID. If the old one is still
+registered 10 seconds after the first attempt that found it, the request that waited gets 503, as a refused one does,
+and so does each request after it, at once, until the old one has gone; there is no back-off, as nothing failed. If
+the application stops meanwhile, it stops waiting.
+
+A new AppDomain may also begin to leave the table as it is created, before its `NativeHost` is put in it: a change made
+while it was being created, a deployment's to `bin` say, or start-up code that unloads it, has ASP.NET unload it at
+once. It is let go, and another created straight away, or, if the first is still registered (see Starting), as soon as
+it has unloaded; it is never handed a request. Start-up code that changes what ASP.NET watches, `bin`, `App_Code`,
+`App_Browsers` or `web.config`, or that always unloads the AppDomain, would have every new AppDomain go that way, so
+after three in a row the request gets 503, and for the next 5 seconds so do the application's other requests, rather
+than each costing more AppDomains; the warning in the log names the likely cause.
+
+Creating an AppDomain can still fail:
+
+- **ASP.NET cannot initialize the application**: `web.config` does not parse, a setting is refused, `App_Code` doesn't
+  compile, a start-up method throws. `CreateObject` is called without `throwOnError`, so the AppDomain stays: ASP.NET
+  answers its requests with the error and unloads it itself. After most errors it keeps the AppDomain, and the error,
+  for 10 seconds. After one in its own first step, initializing the AppDomain's hosting, on the configuration mostly
+  (`HttpRuntime.HostingInitFailed`, which the `NativeHost` reads by reflection), it unloads the AppDomain as soon as it
+  has answered a request, and the next AppDomain would fail the same way. So once it has, the application's requests
+  get 503 until 5 seconds after that AppDomain was created, and AppDomains are tried one per 5 seconds until the error
+  is fixed, rather than one per request. (IIS answers a `web.config` that does not parse itself, with 500.19, and
+  creates no AppDomain at all.) At startup, with `StartImmediately`, the library unloads it at once and `MapSystemWeb`
+  fails instead.
+- **The AppDomain cannot load the library**: ASP.NET runs the application in partial trust (`<trust level="Medium" />`),
+  where an assembly from outside the application's folder may not load. `CreateHost` shuts that AppDomain down and
+  fails, and the request that tried gets 500. For the next 5 seconds the application's requests get 503, rather than
+  each starting another attempt. At startup, with `StartImmediately`, `MapSystemWeb` fails instead.
 
 When the host stops, after the server has stopped taking requests, each application's AppDomain is unloaded
-(`StopHost`), and the host waits for `HostUnloaded`.
+(`StopHost`), and the host waits for `HostUnloaded`. `ShutdownTimeout` bounds the whole stop, the wait for an
+AppDomain still being created included; that AppDomain is unloaded as soon as it exists, and if it was let go as it was
+created, no other is created after it. An AppDomain whose change ASP.NET is still waiting out goes only once that wait
+is over, which may be after the timeout.
+
+## Integrated applications
+
+All of the above is how external applications run. An integrated one, which only a .NET Framework host can have, runs in
+the host's own AppDomain, the default one, where `NativeEntry` is, and no other is created. Requests take the same way in
+and out: `StartIntegrated`, the third entry point `Bootstrap` publishes, puts a `NativeHost` in that AppDomain and fills
+in its host table as `CreateHost` does.
+
+ASP.NET has no public way to do this. `ApplicationManager` does three things: it creates an AppDomain with the right
+setup, gives it the data System.Web reads its own identity from (`.appDomain`, `.appId`, `.appPath`, `.appVPath`,
+`.domainId`), and calls the internal `HostingEnvironment.Initialize` in it. `IntegratedApplication` does the same to the
+AppDomain that is there, through System.Web's and the runtime's internals:
+
+- **What `ApplicationManager` reads from `web.config`** before there is an AppDomain is read as XML (`SiteConfiguration`),
+  as using ASP.NET's own configuration this early would start `HttpRuntime` without its identity: `targetFramework`,
+  `defaultRegexMatchTimeout`, `AppContext` switches. Partial trust, the legacy CAS model and a custom default cache
+  provider only a new AppDomain can have: ASP.NET is handed an error that says so, and fails the application with it as
+  with one of its own.
+- **The folder** stays the host's, whose assemblies the AppDomain must go on finding, and is the application's `bin`.
+- **The host's assemblies.** The runtime finds them by itself, but ASP.NET compiles pages against what
+  it lists in the site's `bin`, and looks there for types and start-up methods. `BuildManager.AddReferencedAssembly` adds
+  an assembly to those, and `AddCompilationDependency` adds to the hash by which ASP.NET throws away what it compiled
+  before. Both may only be called from a `PreApplicationStartMethod`, which ASP.NET would have to find first, so
+  `HostAssemblies` fills in what they do before the application initializes: each assembly in the host's folder, and the
+  name, size and time of its file.
+- **`ConfigurationManager`** takes one configuration system per AppDomain. If the host has used it already, it
+  is set back to its start, and ASP.NET's goes in.
+- **The `AppDomainManager`** ASP.NET gives its AppDomains from 4.5 on is set. Its `HostExecutionContextManager` has the
+  request's `HttpContext.User` be `Thread.CurrentPrincipal` after an `await`; without it, code resumes with the principal
+  from before.
+- **File changes** are not watched: `HostingEnvironmentParameters.FcnMode` is `Disabled`, which is what decides.
+  `web.config`'s `fcnMode` only tells `ApplicationManager` what to put there.
+
+The default AppDomain can't unload, and ASP.NET ends every shutdown by unloading its AppDomain. If that fails with
+`CannotUnloadAppDomainException`, as here it always would, `HttpRuntime` tries again at once, for ever, keeping a
+processor busy. So `HttpRuntime`'s callback for that last step is replaced, before any of the application's code runs.
+All before it is ASP.NET's own: it stops the registered objects, the `NativeHost` among them. The replacement disposes
+`HttpRuntime`, which waits for the requests and raises `Application_End`; calls the handlers of `DomainUnload` added since
+the application started, ASP.NET's and the application's own; and calls `HostUnloaded`.
+
+No other application can follow in the process, as System.Web's statics can't be taken back. So `AppDomainUse` lets a
+process have either one integrated application or external ones, and when the slot is retired without the host having asked,
+the host is stopped, rather than left to answer 503.
 
 ## CET
 
@@ -116,14 +330,39 @@ These come from the spikes that led here.
 - **`Marshal.GetDelegateForFunctionPointer` returns the original delegate** when the pointer came from
   `GetFunctionPointerForDelegate` in the same runtime, which in a .NET Framework host is always true. The cast to the
   other side's delegate type then fails. Call through C# function pointers instead.
-- **`ApplicationManager.CreateObject` with an app ID** hands back the old, dying AppDomain's object between ASP.NET
-  deciding to unload and telling the manager. Hence a new app ID per AppDomain.
+- **`ApplicationManager.CreateObject` with an app ID** hands back an object in the old, dying AppDomain between ASP.NET
+  deciding to unload it and taking it out of the manager's table. A new app ID per AppDomain avoided that, at the cost
+  of the compiled output and a Temporary ASP.NET Files folder per recycle. Now an application keeps one ID, as under
+  IIS. At first the `NativeHost` refused requests as soon as ASP.NET had decided to unload its AppDomain, so with one
+  ID every request then waited for the old AppDomain to leave the table: as long as `waitChangeNotification` says, and
+  a 503 after 10 seconds. Under IIS the old AppDomain serves until ASP.NET stops it, which it does only once it has
+  taken it out of the table, and so it does here. `CreateHost` still looks in the table first, and the host waits for
+  an AppDomain still registered to leave.
+- **ApplicationManager's table can keep a dying AppDomain.** It records an AppDomain only once
+  `HostingEnvironment.Initialize` has run the application's start-up code, and a shutdown that code begins on the same
+  thread takes the AppDomain out before that: `CreateObject` then records it, and it stays until it unloads. Asked by its
+  app ID meanwhile, the table hands back the dying AppDomain, and ASP.NET answers what reaches it with 503 "Server Too
+  Busy". HostingEnvironment's own record, `_removedFromAppManager`, is right, so the library asks the AppDomain itself
+  whether it is going, not only the table.
+- **An ASP.NET AppDomain looks for assemblies by name only in the GAC, `bin` and its codegen folder**: its
+  `PrivateBinPathProbe` keeps out even the application's folder. That is why the library once copied itself into `bin`,
+  and why `CreateObject` now creates the AppDomain around an `ISAPIRuntime`, from the GAC. An `ISAPIRuntime` left
+  registered turned out harmless outside IIS: ASP.NET stops it, and its `AppDomainRestart` finds nothing to do.
+- **`ApplicationManager.CreateObject` with `throwOnError`** throws an application's initialization error after it has
+  created the AppDomain but before it records it, so nothing can unload that AppDomain, not even
+  `ShutdownApplication`. Without it, ASP.NET records the AppDomain and keeps the error for its requests.
 - **`ApplicationManager.CreateObject` is not safe to call concurrently.** It writes the default AppDomain's data store,
   a plain `Dictionary`, and two calls at once corrupt it: every later `CreateObject` in the process then fails with a
   `NullReferenceException`. Tests starting several sites in parallel found it. `NativeEntry` creates AppDomains one at
   a time.
 - **On Windows, a connection to a closed loopback port takes about 2 s to be refused**, so a client of `localhost`
   pays 2 s per new connection when the server listens on IPv4 only. That distorted early benchmarks.
+
+- **One AppDomain can't have two sets of assemblies.** The default AppDomain of a .NET Framework host at first also found
+  what was in the site's `bin`, by `web.config`'s redirects, where the host's own lookup had failed. An application with
+  some of the host's libraries in other versions then got both, and failed far from the cause: a `PhysicalFileProvider`
+  that was no `IFileProvider`, an entry point not found. So the host's folder is the only `bin`, and its build settles the
+  versions.
 
 ## Not done yet
 
@@ -132,6 +371,6 @@ These come from the spikes that led here.
 - **Forced unloads.** If ASP.NET gives up waiting (`shutdownTimeout`) and unloads an AppDomain with a call still
   inside it, .NET Framework aborts that thread, and the abort would reach the native boundary.
 - **Threads.** ASP.NET runs the synchronous part of a request on the server's thread-pool thread, as under ISAPI.
-- **HTTP/2.** Kestrel on .NET 10 negotiates HTTP/2 over TLS, and ASP.NET's own chunk framing would then be wrong.
-  HTTPS is untested.
+- **HTTPS** is untested. Kestrel on .NET 10 negotiates HTTP/2 over TLS; the tests speak HTTP/2 to it without TLS, and
+  HTTP/3 not at all. Kestrel 2.3, on .NET Framework, speaks only HTTP/1.x.
 - **Unsupported:** Windows authentication, client certificates, and most server variables.

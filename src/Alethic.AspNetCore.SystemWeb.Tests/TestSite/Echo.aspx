@@ -6,6 +6,8 @@
     Response.Write("rawUrl: " + Request.RawUrl + "\n");
     Response.Write("url: " + Request.Url + "\n");
     Response.Write("physicalPath: " + Request.PhysicalPath + "\n");
+    foreach (string name in new string[] { "PATH_INFO", "SCRIPT_NAME", "URL" })
+        Response.Write("serverVariable[" + name + "]: " + Request.ServerVariables[name] + "\n");
     Response.Write("userHostAddress: " + Request.UserHostAddress + "\n");
     Response.Write("isLocal: " + Request.IsLocal + "\n");
     foreach (string key in Request.QueryString)
@@ -21,4 +23,7 @@
         Response.Write("body: " + reader.ReadToEnd() + "\n");
     Response.Write("greeting: " + System.Configuration.ConfigurationManager.AppSettings["Greeting"] + "\n");
     Response.Write("appDomain: " + AppDomain.CurrentDomain.Id + " " + HttpRuntime.AppDomainId + "\n");
+    Response.Write("appId: " + HttpRuntime.AppDomainAppId + "\n");
+    Response.Write("codegenDir: " + HttpRuntime.CodegenDir + "\n");
+    Response.Write("shutdownReason: " + System.Web.Hosting.HostingEnvironment.ShutdownReason + "\n");
 %>
