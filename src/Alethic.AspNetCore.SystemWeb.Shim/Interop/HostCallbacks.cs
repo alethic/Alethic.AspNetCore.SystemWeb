@@ -11,7 +11,9 @@ namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 /// <remarks>
 /// Not through <c>Marshal.GetDelegateForFunctionPointer</c>: when the host is itself .NET Framework, the pointers
 /// were made by <c>Marshal.GetFunctionPointerForDelegate</c> in the same runtime, and .NET Framework then hands back
-/// the host's original delegate, of the host's delegate type, instead of making one of the type asked for.
+/// the host's original delegate, of the host's delegate type, instead of making one of the type asked for. Before
+/// <see cref="Initialize"/> has run in an AppDomain, the callbacks do nothing and return 0 or false, and
+/// <see cref="Log"/> writes to standard error, rather than call address 0, which would end the process.
 /// </remarks>
 static unsafe class HostCallbacks
 {
@@ -41,16 +43,38 @@ static unsafe class HostCallbacks
         log = bridge->Log;
     }
 
-    public static void Flush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, bool endOfRequest) =>
-        ((delegate* unmanaged[Stdcall]<long, int, char*, int, char*, int, byte*, int, int, void>)flush)(request, statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest ? 1 : 0);
+    public static void Flush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, bool endOfRequest)
+    {
+        var f = flush;
+        if (f != IntPtr.Zero)
+            ((delegate* unmanaged[Stdcall]<long, int, char*, int, char*, int, byte*, int, int, void>)f)(request, statusCode, reason, reasonLength, headers, headersLength, body, bodyLength, endOfRequest ? 1 : 0);
+    }
 
-    public static bool IsClientConnected(long request) => ((delegate* unmanaged[Stdcall]<long, int>)isClientConnected)(request) != 0;
+    public static bool IsClientConnected(long request)
+    {
+        var f = isClientConnected;
+        return f != IntPtr.Zero && ((delegate* unmanaged[Stdcall]<long, int>)f)(request) != 0;
+    }
 
-    public static void CloseConnection(long request) => ((delegate* unmanaged[Stdcall]<long, int>)closeConnection)(request);
+    public static void CloseConnection(long request)
+    {
+        var f = closeConnection;
+        if (f != IntPtr.Zero)
+            ((delegate* unmanaged[Stdcall]<long, int>)f)(request);
+    }
 
-    public static int HostStopping(long token) => ((delegate* unmanaged[Stdcall]<long, int>)hostStopping)(token);
+    public static int HostStopping(long token)
+    {
+        var f = hostStopping;
+        return f != IntPtr.Zero ? ((delegate* unmanaged[Stdcall]<long, int>)f)(token) : 0;
+    }
 
-    public static void HostUnloaded(long token) => ((delegate* unmanaged[Stdcall]<long, void>)hostUnloaded)(token);
+    public static void HostUnloaded(long token)
+    {
+        var f = hostUnloaded;
+        if (f != IntPtr.Zero)
+            ((delegate* unmanaged[Stdcall]<long, void>)f)(token);
+    }
 
     /// <summary>
     /// Logs through the host's logger; to standard error before the bridge is up.

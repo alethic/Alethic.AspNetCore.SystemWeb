@@ -16,7 +16,8 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// <remarks>
 /// A call through one of these after the AppDomain unloads would bring the process down. So when ASP.NET starts to
 /// unload the AppDomain, <see cref="IRegisteredObject.Stop"/> tells the host, which makes no new calls; and the
-/// AppDomain is released (unregistered) only once the calls already under way have returned.
+/// AppDomain is released (unregistered) only once the calls already under way have returned. ASP.NET stops only
+/// registered objects, and this one registers only once <see cref="Attach"/> has wired it to the host.
 /// </remarks>
 public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
 {
@@ -27,7 +28,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void ReleaseEntry();
 
-    // the delegates behind the published pointers live as long as the AppDomain
+    // the delegates behind the published pointers live as long as the AppDomain: see InitializeLifetimeService
     ProcessRequestEntry? processRequest;
     ReleaseEntry? release;
 
@@ -37,22 +38,30 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
 
     /// <summary>
     /// Created in the ASP.NET AppDomain by <see cref="ApplicationManager.CreateObject(string, Type, string, string, bool, bool)"/>.
+    /// Not registered with ASP.NET here: until <see cref="Attach"/> has run, this AppDomain has no callbacks into the
+    /// host, so a <see cref="IRegisteredObject.Stop"/> could not tell the host it is going.
     /// </summary>
     public NativeHost()
     {
-        HostingEnvironment.RegisterObject(this);
+
     }
 
     /// <summary>
-    /// The default AppDomain holds a proxy to this object for the AppDomain's whole life.
+    /// No lease, so the remoting identity this object got when it was handed to the default AppDomain keeps it alive
+    /// until the AppDomain unloads, and with it the delegates behind the published pointers. That matters after
+    /// <see cref="Unregister"/>: the object is then in none of HostingEnvironment's tables, and the host may still call
+    /// <see cref="Release"/>. The default AppDomain keeps no proxy; it uses one only to call <see cref="Attach"/>.
     /// </summary>
     public override object? InitializeLifetimeService() => null;
 
     /// <summary>
     /// Publishes this AppDomain's entry points into the host table. Called once, from the default AppDomain, right
-    /// after the AppDomain is created.
+    /// after the AppDomain is created. Returns whether ASP.NET initialized the application; if it did not, ASP.NET
+    /// answers the AppDomain's requests with the error until it unloads the AppDomain itself. Registers with ASP.NET
+    /// last, so that a <see cref="IRegisteredObject.Stop"/> always finds the host's callbacks wired, and stops at once
+    /// if ASP.NET has started to unload the AppDomain already.
     /// </summary>
-    public void Attach(long bridgeAddress, long hostTableAddress)
+    public bool Attach(long bridgeAddress, long hostTableAddress)
     {
         var table = (NativeHostTable*)hostTableAddress;
         token = table->Token;
@@ -78,6 +87,22 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         };
 
         HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token})");
+
+        // a configuration error, App_Code that doesn't compile, a start-up method that throws. What comes of it the host
+        // says: only it knows whether the start or a request asked for this AppDomain
+        var error = HostingEnvironment.InitializationException;
+        if (error != null)
+            HostCallbacks.Log(HostCallbacks.Error, $"ASP.NET could not initialize the application in AppDomain {HttpRuntime.AppDomainId} (host {token}): {error}");
+
+        // last, so that ASP.NET stops this object only with its callbacks wired
+        HostingEnvironment.RegisterObject(this);
+
+        // a shutdown that started earlier may have stopped the registered objects before this one was among them, and
+        // would then wait out its timeout for it: stop now, which retires the slot before the host has it
+        if (HostingEnvironment.ShutdownReason != ApplicationShutdownReason.None)
+            ((IRegisteredObject)this).Stop(false);
+
+        return error == null;
     }
 
     int ProcessRequest(IntPtr request, int length, long id)

@@ -1,0 +1,162 @@
+using System;
+using System.Buffers;
+using System.Buffers.Binary;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Threading.Tasks;
+
+using Alethic.AspNetCore.SystemWeb.Interop;
+
+using Microsoft.AspNetCore.Http;
+
+#if NET
+using Microsoft.AspNetCore.Http.Features;
+#endif
+
+using Xunit;
+
+namespace Alethic.AspNetCore.SystemWeb.Tests;
+
+/// <summary>
+/// What the host writes for the .NET Framework side to read, read back from the buffer, for requests no test server
+/// makes on loopback.
+/// </summary>
+public sealed class RequestWriterTests
+{
+
+    [Fact]
+    public async Task MappedAddressesReachAspNetAsIPv4()
+    {
+        // a dual-mode socket, which Kestrel opens for *, + or a host name other than localhost, sees an IPv4 client so
+        var context = Create();
+        context.Connection.LocalIpAddress = IPAddress.Parse("::ffff:10.0.0.1");
+        context.Connection.RemoteIpAddress = IPAddress.Parse("::ffff:192.168.200.250");
+
+        var (strings, _) = await WriteAsync(context);
+
+        Assert.Equal("10.0.0.1", strings[5]);
+        Assert.Equal("192.168.200.250", strings[6]);
+    }
+
+    [Theory]
+    [InlineData("10.0.0.5", "10.0.0.5")]
+    [InlineData("::1", "::1")]
+    [InlineData("2001:db8::5", "2001:db8::5")]
+    [InlineData(null, "127.0.0.1")]
+    public async Task OtherAddressesReachAspNetAsTheyAre(string? address, string expected)
+    {
+        var context = Create();
+        context.Connection.LocalIpAddress = address == null ? null : IPAddress.Parse(address);
+        context.Connection.RemoteIpAddress = address == null ? null : IPAddress.Parse(address);
+
+        var (strings, _) = await WriteAsync(context);
+
+        Assert.Equal(expected, strings[5]);
+        Assert.Equal(expected, strings[6]);
+    }
+
+    [Fact]
+    public async Task ChunkedBodyGoesWithItsLengthAlone()
+    {
+        // a Content-Length beside a Transfer-Encoding counts for nothing; Kestrel's HTTP/1.1 renames it
+        // X-Content-Length, but another server need not
+        var data = Encoding.UTF8.GetBytes("{\"json\":true}");
+        var context = Create("PUT");
+        context.Request.Body = new MemoryStream(data);
+        context.Request.Headers["Transfer-Encoding"] = "chunked";
+        context.Request.Headers["Content-Length"] = "99";
+
+        var (strings, body) = await WriteAsync(context);
+
+        Assert.Equal(data, body);
+        Assert.Equal(new[] { "13" }, Headers(strings, "Content-Length"));
+        Assert.Empty(Headers(strings, "Transfer-Encoding"));
+    }
+
+#if NET
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BodyThatCanFollowIsReadWithOneLength(bool sentLength)
+    {
+        // HTTP/2 and HTTP/3 have no chunked coding, and a body there need not come with a length; Kestrel tells
+        // whether one can follow the headers
+        var data = Encoding.UTF8.GetBytes("{\"json\":true}");
+        var context = Create("PUT", "HTTP/2");
+        context.Request.Body = new MemoryStream(data);
+        if (sentLength)
+            context.Request.ContentLength = data.Length;
+        context.Features.Set<IHttpRequestBodyDetectionFeature>(new BodyDetection());
+
+        var (strings, body) = await WriteAsync(context);
+
+        Assert.Equal(data, body);
+        Assert.Equal(new[] { "13" }, Headers(strings, "Content-Length"));
+    }
+
+    sealed class BodyDetection : IHttpRequestBodyDetectionFeature
+    {
+
+        public bool CanHaveBody => true;
+
+    }
+#endif
+
+    static DefaultHttpContext Create(string method = "GET", string protocol = "HTTP/1.1")
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = method;
+        context.Request.Protocol = protocol;
+        return context;
+    }
+
+    /// <summary>
+    /// Writes the request, and reads back its strings and its body (<c>null</c> for none).
+    /// </summary>
+    static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context)
+    {
+        var (buffer, length) = await RequestWriter.WriteAsync(context, "/Echo.aspx");
+        try
+        {
+            var offset = 0;
+            int ReadInt()
+            {
+                var value = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(offset, 4));
+                offset += 4;
+                return value;
+            }
+
+            var strings = new string[ReadInt()];
+            for (var i = 0; i < strings.Length; i++)
+            {
+                var chars = ReadInt();
+                strings[i] = Encoding.Unicode.GetString(buffer, offset, chars * 2);
+                offset += chars * 2;
+            }
+
+            // local port, remote port and is-HTTPS
+            offset += 12;
+            var bodyLength = ReadInt();
+            var body = bodyLength < 0 ? null : buffer.AsSpan(offset, bodyLength).ToArray();
+            Assert.Equal(length, offset + Math.Max(bodyLength, 0));
+            return (strings, body);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>
+    /// The values of the headers named <paramref name="name"/>, which follow the seven fixed strings as name and value
+    /// pairs.
+    /// </summary>
+    static string[] Headers(string[] strings, string name) =>
+        Enumerable.Range(0, (strings.Length - 7) / 2)
+            .Where(i => string.Equals(strings[7 + i * 2], name, StringComparison.OrdinalIgnoreCase))
+            .Select(i => strings[8 + i * 2])
+            .ToArray();
+
+}

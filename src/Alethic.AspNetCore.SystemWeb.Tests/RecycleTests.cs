@@ -85,6 +85,43 @@ public sealed class RecycleTests
         Assert.Equal(8, text.Split('\n').Count(l => l.StartsWith("chunk ", StringComparison.Ordinal)));
     }
 
+    [Fact]
+    public async Task FolderRedirectEscapesTheFolderName()
+    {
+        await using var host = await SiteHost.StartAsync();
+        Directory.CreateDirectory(Path.Combine(host.SitePath, "\u00DCber"));
+        Directory.CreateDirectory(Path.Combine(host.SitePath, "C#"));
+        Directory.CreateDirectory(Path.Combine(host.SitePath, "a%41"));
+
+        // a header value is ASCII, an unescaped '#' would start a fragment, and an unescaped %41 would be an A
+        var umlaut = await host.Client.GetAsync("/%C3%9Cber?x=1");
+        Assert.Equal(HttpStatusCode.MovedPermanently, umlaut.StatusCode);
+        Assert.Equal("/%C3%9Cber/?x=1", umlaut.Headers.Location?.OriginalString);
+
+        var hash = await host.Client.GetAsync("/C%23");
+        Assert.Equal(HttpStatusCode.MovedPermanently, hash.StatusCode);
+        Assert.Equal("/C%23/", hash.Headers.Location?.OriginalString);
+
+        var percent = await host.Client.GetAsync("/a%2541");
+        Assert.Equal(HttpStatusCode.MovedPermanently, percent.StatusCode);
+        Assert.Equal("/a%2541/", percent.Headers.Location?.OriginalString);
+    }
+
+    [Fact]
+    public async Task ShimRemovedFromBinIsPutBackWithoutFailures()
+    {
+        await using var host = await SiteHost.StartAsync();
+        var before = await host.Client.GetStringAsync("/Echo.aspx");
+
+        // as a deployment that mirrors its build output into bin would; the change recycles the application
+        var shim = Path.Combine(host.SitePath, "bin", "Alethic.AspNetCore.SystemWeb.Shim.dll");
+        File.Delete(shim);
+
+        await WaitForAsync(host, "/Echo.aspx", text => Lines.Get(text, "appDomain") != Lines.Get(before, "appDomain"));
+
+        Assert.True(File.Exists(shim), "The library did not put its assembly back in bin.");
+    }
+
     /// <summary>
     /// Requests a page until <paramref name="done"/> says it changed, failing the test if any request fails.
     /// </summary>

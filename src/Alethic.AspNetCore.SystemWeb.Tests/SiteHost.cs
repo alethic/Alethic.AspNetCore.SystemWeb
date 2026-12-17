@@ -13,6 +13,8 @@ using Microsoft.Extensions.Logging;
 
 #if NET
 using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Hosting;
 #endif
 
 namespace Alethic.AspNetCore.SystemWeb.Tests;
@@ -30,40 +32,100 @@ public sealed class SiteHost : IAsyncDisposable
     static readonly bool LogToConsole = Environment.GetEnvironmentVariable("SYSTEMWEB_TEST_LOG") == "1";
 
     /// <summary>
-    /// Copies the test site and serves it at <paramref name="virtualPath"/>.
+    /// Copies the test site and serves it at <paramref name="virtualPath"/>, with the application's options as
+    /// <paramref name="configure"/> leaves them, and the host's own shutdown timeout if one is given. With
+    /// <paramref name="http2"/>, the server speaks only HTTP/2, without TLS, so a client must know that beforehand;
+    /// Kestrel 2.3 on .NET Framework speaks only HTTP/1.x. What the host logs goes to <paramref name="log"/> if one is
+    /// given, so that a test can read it after a failed start too.
     /// </summary>
-    public static async Task<SiteHost> StartAsync(string virtualPath = "/")
+    public static Task<SiteHost> StartAsync(string virtualPath = "/", Action<SystemWebApplicationOptions>? configure = null, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null) =>
+        StartAsync((app, site) => app.MapSystemWeb(virtualPath, site, configure), shutdownTimeout, http2, log);
+
+    /// <summary>
+    /// Copies the test site and serves what <paramref name="map"/> maps onto the pipeline, given the copy's path: on
+    /// .NET 10 before the host starts, on .NET Framework as it starts. The host is otherwise the same.
+    /// </summary>
+    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null)
     {
-        var site = Path.Combine(Path.GetTempPath(), "systemweb-tests", Guid.NewGuid().ToString("N"));
-        Copy(Path.Combine(AppContext.BaseDirectory, "TestSite"), site);
+#if !NET
+        if (http2)
+            throw new PlatformNotSupportedException("Kestrel 2.3 speaks only HTTP/1.x.");
+#endif
+
+        var site = CopySite();
+        log ??= new LogCapture();
 
 #if NET
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
+        builder.Logging.AddProvider(log);
         if (LogToConsole)
             builder.Logging.AddConsole();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        if (http2)
+            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2));
+        else
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+        if (shutdownTimeout is { } timeout)
+            builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = timeout);
         builder.Services.AddSystemWeb();
         var app = builder.Build();
-        app.MapSystemWeb(virtualPath, site);
+        try
+        {
+            map(app, site);
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            Delete(site);
+            throw;
+        }
+
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-        return new SiteHost(site, new Uri(address), () => app.StopAsync(), () => app.DisposeAsync());
+        return new SiteHost(site, new Uri(address), log, () => app.StopAsync(), () => app.DisposeAsync());
 #else
-        var host = new WebHostBuilder()
+        var builder = new WebHostBuilder()
             .ConfigureLogging(logging =>
             {
+                logging.AddProvider(log);
                 if (LogToConsole)
                     logging.AddConsole();
             })
             .UseKestrel(options => options.Listen(IPAddress.Loopback, 0))
+            .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true") // the log has a failed start; the console needn't
             .ConfigureServices(services => services.AddSystemWeb())
-            .Configure(app => app.MapSystemWeb(virtualPath, site))
-            .Build();
-        await host.StartAsync();
+            .Configure(app => map(app, site));
+        if (shutdownTimeout is { } timeout)
+            builder.UseShutdownTimeout(timeout);
+
+        IWebHost? host = null;
+        try
+        {
+            // a failed build disposes the host itself; starting builds the pipeline, so maps the application
+            host = builder.Build();
+            await host.StartAsync();
+        }
+        catch
+        {
+            host?.Dispose();
+            Delete(site);
+            throw;
+        }
+
         var address = host.ServerFeatures.Get<IServerAddressesFeature>()!.Addresses.First();
-        return new SiteHost(site, new Uri(address), () => host.StopAsync(), () => { host.Dispose(); return default; });
+        return new SiteHost(site, new Uri(address), log, () => host.StopAsync(), () => { host.Dispose(); return default; });
 #endif
+    }
+
+    /// <summary>
+    /// Makes a fresh copy of the test site, for a test that maps more than the copy <c>StartAsync</c> makes; the test
+    /// deletes it with <see cref="Delete"/> once the host has gone.
+    /// </summary>
+    public static string CopySite()
+    {
+        var site = Path.Combine(Path.GetTempPath(), "systemweb-tests", Guid.NewGuid().ToString("N"));
+        Copy(Path.Combine(AppContext.BaseDirectory, "TestSite"), site);
+        return site;
     }
 
     static void Copy(string source, string target)
@@ -78,10 +140,11 @@ public sealed class SiteHost : IAsyncDisposable
     readonly Func<Task> stop;
     readonly Func<ValueTask> dispose;
 
-    SiteHost(string sitePath, Uri address, Func<Task> stop, Func<ValueTask> dispose)
+    SiteHost(string sitePath, Uri address, LogCapture log, Func<Task> stop, Func<ValueTask> dispose)
     {
         SitePath = sitePath;
         Address = address;
+        Log = log;
         this.stop = stop;
         this.dispose = dispose;
         Client = CreateClient();
@@ -91,6 +154,11 @@ public sealed class SiteHost : IAsyncDisposable
     /// The copy of the test site being served.
     /// </summary>
     public string SitePath { get; }
+
+    /// <summary>
+    /// What the host has logged.
+    /// </summary>
+    public LogCapture Log { get; }
 
     /// <summary>
     /// The server's address.
@@ -124,10 +192,17 @@ public sealed class SiteHost : IAsyncDisposable
         Client.Dispose();
         await stop();
         await dispose();
+        Delete(SitePath);
+    }
 
+    /// <summary>
+    /// Deletes a copy of the test site, if it can.
+    /// </summary>
+    public static void Delete(string site)
+    {
         try
         {
-            Directory.Delete(SitePath, true);
+            Directory.Delete(site, true);
         }
         catch (IOException)
         {

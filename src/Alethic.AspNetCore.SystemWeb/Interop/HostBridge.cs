@@ -48,11 +48,14 @@ static unsafe class HostBridge
             if (table != null)
                 return;
 
+            // first, so a start that fails to find it allocates no table; the next host tries again
+            var assemblyPath = SystemWebAssembly.Path;
+
+            // never freed: from Bootstrap on, the .NET Framework side may hold it, even if Bootstrap then fails
             var t = (NativeBridgeTable*)Marshal.AllocHGlobal(sizeof(NativeBridgeTable));
             *t = default;
             SetCallbacks(t);
 
-            var assemblyPath = SystemWebAssembly.Path;
             var argument = ((long)t).ToString("x", CultureInfo.InvariantCulture);
 #if NET
             FrameworkRuntime.Start();
@@ -69,7 +72,8 @@ static unsafe class HostBridge
     }
 
     /// <summary>
-    /// Creates an ASP.NET AppDomain for an application.
+    /// Creates an ASP.NET AppDomain for an application. One in which ASP.NET could not initialize the application is
+    /// created all the same, and <see cref="HostSlot.InitializationFailed"/> says so.
     /// </summary>
     public static HostSlot CreateHost(string physicalPath, string virtualPath)
     {
@@ -81,12 +85,13 @@ static unsafe class HostBridge
         fixed (char* v = virtualPath)
             hr = ((delegate* unmanaged[Stdcall]<char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, slot.Table);
 
-        if (hr != 0)
+        if (hr != 0 && hr != 1)
         {
             slots.TryRemove(slot.Token, out _);
             throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
         }
 
+        slot.InitializationFailed = hr == 1;
         return slot;
     }
 
@@ -97,7 +102,24 @@ static unsafe class HostBridge
 
     #region Callbacks
 
-    // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code.
+    // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code, their
+    // logging included.
+
+    /// <summary>
+    /// Logs from a callback, throwing nothing: Microsoft.Extensions.Logging rethrows what a provider throws, as an
+    /// <see cref="AggregateException"/>.
+    /// </summary>
+    static void TryLog(LogLevel level, Exception? exception, string message, params object?[] args)
+    {
+        try
+        {
+            logger?.Log(level, exception, message, args);
+        }
+        catch
+        {
+
+        }
+    }
 
     static void OnFlush(long request, int statusCode, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest)
     {
@@ -107,7 +129,7 @@ static unsafe class HostBridge
         }
         catch (Exception e)
         {
-            logger?.LogError(e, "Receiving a response from ASP.NET failed.");
+            TryLog(LogLevel.Error, e, "Receiving a response from ASP.NET failed.");
         }
     }
 
@@ -127,11 +149,11 @@ static unsafe class HostBridge
     {
         try
         {
-            RequestState.FromId(request).Abort();
+            RequestState.FromId(request).Close();
         }
-        catch
+        catch (Exception e)
         {
-
+            TryLog(LogLevel.Error, e, "Closing the connection for ASP.NET failed.");
         }
 
         return 0;
@@ -139,19 +161,22 @@ static unsafe class HostBridge
 
     static int OnHostStopping(long token)
     {
+        var active = 0;
         try
         {
-            if (!slots.TryGetValue(token, out var slot))
-                return 0;
-
-            var active = slot.Retire();
-            logger?.LogDebug("ASP.NET AppDomain for host {Token} retired with {Active} call(s) into it still running.", token, active);
-            return active;
+            if (slots.TryGetValue(token, out var slot))
+            {
+                active = slot.Retire();
+                TryLog(LogLevel.Debug, null, "ASP.NET AppDomain for host {Token} retired with {Active} call(s) into it still running.", token, active);
+            }
         }
         catch
         {
-            return 0;
+            // the count stands whatever the logging does, the boxing of its arguments included: a 0 for calls still
+            // running would let ASP.NET unload under them
         }
+
+        return active;
     }
 
     static void OnHostUnloaded(long token)
@@ -161,7 +186,7 @@ static unsafe class HostBridge
             if (slots.TryRemove(token, out var slot))
             {
                 slot.OnUnloaded();
-                logger?.LogDebug("ASP.NET AppDomain for host {Token} unloaded.", token);
+                TryLog(LogLevel.Debug, null, "ASP.NET AppDomain for host {Token} unloaded.", token);
             }
         }
         catch

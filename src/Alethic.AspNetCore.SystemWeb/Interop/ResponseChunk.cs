@@ -1,7 +1,8 @@
 namespace Alethic.AspNetCore.SystemWeb.Interop;
 
 /// <summary>
-/// What ASP.NET produced at one flush, copied out of the .NET Framework side's memory.
+/// What ASP.NET produced at one flush, copied out of the .NET Framework side's memory; or ASP.NET closing the
+/// connection.
 /// </summary>
 sealed class ResponseChunk
 {
@@ -12,7 +13,7 @@ sealed class ResponseChunk
     public int StatusCode;
 
     /// <summary>
-    /// The reason phrase, on the first flush only.
+    /// The reason phrase, on the first flush only, if ASP.NET's status description can be one.
     /// </summary>
     public string? Reason;
 
@@ -35,5 +36,11 @@ sealed class ResponseChunk
     /// Whether ASP.NET has finished the request.
     /// </summary>
     public bool End;
+
+    /// <summary>
+    /// Whether this is ASP.NET's <c>Response.Close()</c>, which then carries nothing else: it comes after the flushes
+    /// before it.
+    /// </summary>
+    public bool Close;
 
 }

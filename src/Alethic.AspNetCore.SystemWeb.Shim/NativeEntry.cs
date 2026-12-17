@@ -25,6 +25,8 @@ public static unsafe class NativeEntry
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void StopHostEntry(long token);
 
+    const int E_FAIL = unchecked((int)0x80004005);
+
     static NativeBridgeTable* bridge;
     static CreateHostEntry? createHost;
     static StopHostEntry? stopHost;
@@ -91,28 +93,66 @@ public static unsafe class NativeEntry
 
     /// <summary>
     /// Creates an ASP.NET AppDomain for an application, with a new app ID each time, so a new AppDomain can start
-    /// while an old one for the same application drains. Its host fills in the host table.
+    /// while an old one for the same application drains. Its host fills in the host table. Returns 0; 1 if ASP.NET
+    /// could not initialize the application, in an AppDomain that is kept all the same; or a failing HRESULT, once
+    /// whatever the attempt created has started to unload.
     /// </summary>
     static int CreateHost(IntPtr physicalPath, IntPtr virtualPath, IntPtr hostTable)
     {
+        var token = 0L;
+        string? appId = null;
         try
         {
-            var appId = appIdPrefix + Interlocked.Increment(ref generation).ToString(CultureInfo.InvariantCulture);
+            token = ((NativeHostTable*)hostTable)->Token;
+            appId = appIdPrefix + Interlocked.Increment(ref generation).ToString(CultureInfo.InvariantCulture);
 
             // CreateObject is not safe to call concurrently: it writes the default AppDomain's data store, a plain
-            // Dictionary, and two at once corrupt it for every later call in the process
+            // Dictionary, and two at once corrupt it for every later call in the process. Not throwOnError: with it,
+            // an application that fails to initialize throws before ApplicationManager records its AppDomain, which
+            // then nothing can unload; without it, ASP.NET keeps the error for the AppDomain's requests, as under IIS
             NativeHost host;
             lock (createLock)
-                host = (NativeHost)ApplicationManager.GetApplicationManager().CreateObject(appId, typeof(NativeHost), Marshal.PtrToStringUni(virtualPath), Marshal.PtrToStringUni(physicalPath), true, true);
+                host = (NativeHost)ApplicationManager.GetApplicationManager().CreateObject(appId, typeof(NativeHost), Marshal.PtrToStringUni(virtualPath), Marshal.PtrToStringUni(physicalPath), true, false);
 
-            appIds[((NativeHostTable*)hostTable)->Token] = appId;
-            host.Attach((long)bridge, (long)hostTable);
-            return 0;
+            appIds[token] = appId;
+            return host.Attach((long)bridge, (long)hostTable) ? 0 : 1;
         }
         catch (Exception e)
         {
-            HostCallbacks.Log(HostCallbacks.Error, $"Creating the ASP.NET AppDomain for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)} failed: {e}");
-            return Marshal.GetHRForException(e);
+            try
+            {
+                HostCallbacks.Log(HostCallbacks.Error, $"Creating the ASP.NET AppDomain for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)} failed: {e}");
+            }
+            catch
+            {
+
+            }
+
+            // what the attempt registered goes too: an AppDomain whose NativeHost could not load, because bin lacks
+            // this assembly or ASP.NET failed before it added bin to the AppDomain's probing path (web.config that
+            // does not parse, say), or one whose Attach failed
+            if (appId != null)
+            {
+                appIds.TryRemove(token, out _);
+                try
+                {
+                    ApplicationManager.GetApplicationManager().ShutdownApplication(appId);
+                }
+                catch (Exception f)
+                {
+                    try
+                    {
+                        HostCallbacks.Log(HostCallbacks.Error, "Unloading the ASP.NET AppDomain that failed to start failed: " + f);
+                    }
+                    catch
+                    {
+
+                    }
+                }
+            }
+
+            // never a success code: the host takes 0 and 1 for an AppDomain it can call
+            return e.HResult < 0 ? e.HResult : E_FAIL;
         }
     }
 

@@ -40,9 +40,10 @@ sealed class SystemWebRuntime
     /// </summary>
     public SystemWebApplication AddApplication(string virtualPath, SystemWebApplicationOptions options)
     {
-        HostBridge.EnsureStarted(loggerFactory);
-
+        // first, as it checks the folder: the .NET Framework side, once started, stays for the life of the process
         var application = new SystemWebApplication(virtualPath, options, logger);
+
+        HostBridge.EnsureStarted(loggerFactory);
         application.Start();
 
         lock (applications)

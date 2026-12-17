@@ -39,6 +39,12 @@ sealed unsafe class HostSlot
     public bool IsRetired => (Volatile.Read(ref state) & RetiredFlag) != 0;
 
     /// <summary>
+    /// Whether ASP.NET could not initialize the application in this AppDomain. It answers the AppDomain's requests
+    /// with the error, and unloads the AppDomain itself.
+    /// </summary>
+    public bool InitializationFailed { get; set; }
+
+    /// <summary>
     /// Completes when the AppDomain has unloaded.
     /// </summary>
     public Task Unloaded => unloaded.Task;
@@ -69,13 +75,17 @@ sealed unsafe class HostSlot
     }
 
     /// <summary>
-    /// ASP.NET says the AppDomain is going. Returns the calls still running; if none, ASP.NET lets it go itself.
+    /// ASP.NET says the AppDomain is going. Returns the calls still running, a <c>Release</c> still on its way counting
+    /// as one; if none, ASP.NET lets it go itself.
     /// </summary>
     public int Retire()
     {
         var active = InterlockedOr(ref state, RetiredFlag) & ~RetiredFlag;
-        if (active == 0)
-            Interlocked.Exchange(ref released, 1);
+
+        // none running; but if a refused request retired the slot first, the last call out may have claimed the Release
+        // and not made it yet, and ASP.NET must wait for that as for a running call
+        if (active == 0 && Interlocked.Exchange(ref released, 1) != 0)
+            return 1;
 
         return active;
     }

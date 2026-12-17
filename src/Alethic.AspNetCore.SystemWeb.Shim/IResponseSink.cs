@@ -7,9 +7,12 @@ interface IResponseSink
 {
 
     /// <summary>
-    /// Sends what ASP.NET produced since the last flush.
+    /// Sends what ASP.NET produced since the last flush. Sends nothing once a call has carried the end of the request.
     /// </summary>
-    /// <param name="statusCode">The status code, on the first call only; <c>0</c> once the head is sent.</param>
+    /// <param name="statusCode">
+    /// The status code, on the first call only; <c>0</c> once the head is sent; negative, with
+    /// <paramref name="endOfRequest"/>, for a response that could not be handed over, whose output is incomplete.
+    /// </param>
     /// <param name="reasonPhrase">The reason phrase, on the first call only.</param>
     /// <param name="headerNames">Response header names, on the first call only.</param>
     /// <param name="headerValues">Response header values, on the first call only.</param>
@@ -19,6 +22,9 @@ interface IResponseSink
 
     bool IsClientConnected();
 
+    /// <summary>
+    /// ASP.NET's <c>Response.Close()</c>: takes effect after the flushes before it.
+    /// </summary>
     void CloseConnection();
 
 }

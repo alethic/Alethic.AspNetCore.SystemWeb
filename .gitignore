@@ -20,6 +20,8 @@
 [Bb]uild/
 bld/
 [Bb]in/
+# not build output: a folder of the test site, which the tests check is never served
+!src/Alethic.AspNetCore.SystemWeb.Tests/TestSite/folder/bin/
 [Oo]bj/
 
 # Visual Studio 2015 cache/options directory
