@@ -27,6 +27,31 @@ struct NativeHostTable
     public IntPtr ProcessRequest;
 
     /// <summary>
+    /// As <see cref="ProcessRequest"/>, for a request of the host's own that asks whether the application works in this
+    /// AppDomain: one that ends in an error of the application's, not in a 404 say, is logged, and answered with a status of
+    /// 500 or above, whatever the application's <c>customErrors</c> or <c>Application_Error</c> made of it.
+    /// </summary>
+    public IntPtr WarmUp;
+
+    /// <summary>
+    /// <c>int ()</c>: whether ASP.NET has decided to unload the AppDomain. It may wait before it does, or asks the host
+    /// (<see cref="NativeBridgeTable.HostLeaving"/>), for other changes to follow say: <c>httpRuntime</c>'s
+    /// <c>waitChangeNotification</c>.
+    /// </summary>
+    public IntPtr IsGoing;
+
+    /// <summary>
+    /// <c>void ()</c>: another AppDomain for the application is about to be created, beside this one, which ASP.NET has
+    /// decided to unload and which serves on.
+    /// </summary>
+    public IntPtr PrepareNext;
+
+    /// <summary>
+    /// <c>void ()</c>: the AppDomain takes over from such a one, once this returns.
+    /// </summary>
+    public IntPtr TakeOver;
+
+    /// <summary>
     /// <c>void ()</c>: no more calls will come; ASP.NET may finish unloading the AppDomain.
     /// </summary>
     public IntPtr Release;

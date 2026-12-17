@@ -27,9 +27,6 @@ abstract class SystemWebApplication
     /// </summary>
     protected static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
-    // one creation at a time, held across it; taken before stateLock, never after
-    readonly object createLock = new object();
-
     // guards the fields below it; never held across a call into ASP.NET, so Stop always gets it at once
     readonly object stateLock = new object();
     readonly List<HostSlot> slots = new List<HostSlot>();
@@ -69,6 +66,12 @@ abstract class SystemWebApplication
     public string AppId { get; private set; } = "";
 
     protected ILogger Logger { get; }
+
+    /// <summary>
+    /// Held across each creation of an AppDomain, and what follows before that serves: one at a time, for which a request
+    /// that finds none waits. Taken before the lock on the application's state, never after.
+    /// </summary>
+    protected object CreateLock { get; } = new object();
 
     /// <summary>
     /// Takes the application's app ID and, if asked, starts the application in an AppDomain, failing if ASP.NET cannot
@@ -124,7 +127,7 @@ abstract class SystemWebApplication
         if (slot != null && !slot.IsRetired)
             return slot;
 
-        lock (createLock)
+        lock (CreateLock)
         {
             lock (stateLock)
             {
@@ -160,10 +163,8 @@ abstract class SystemWebApplication
             bool stopping;
             lock (stateLock)
             {
-                // known to Stop either way, which waits for it to unload
-                slots.RemoveAll(s => s.Unloaded.IsCompleted);
-                slots.Add(slot);
-
+                // known to Stop either way
+                Track(slot);
                 stopping = stopped;
                 if (!stopping)
                 {
@@ -204,6 +205,72 @@ abstract class SystemWebApplication
         {
             lock (stateLock)
                 return stopped;
+        }
+    }
+
+    /// <summary>
+    /// Has <see cref="Stop"/> wait for a new AppDomain to unload, whatever comes of it.
+    /// </summary>
+    protected void Track(HostSlot slot)
+    {
+        lock (stateLock)
+        {
+            slots.RemoveAll(s => s.Unloaded.IsCompleted);
+            slots.Add(slot);
+        }
+    }
+
+    /// <summary>
+    /// Whether an AppDomain serves the application, which has not stopped.
+    /// </summary>
+    protected bool IsServing(HostSlot slot)
+    {
+        lock (stateLock)
+            return !stopped && current == slot && !slot.IsRetired;
+    }
+
+    /// <summary>
+    /// Has an AppDomain serve the application from now on, in place of the one that does. Returns <c>false</c>, and changes
+    /// nothing, if the application has stopped, or ASP.NET has decided to unload that AppDomain too.
+    /// </summary>
+    protected bool TryServe(HostSlot slot)
+    {
+        lock (stateLock)
+        {
+            if (stopped || slot.IsLeaving || slot.IsRetired)
+                return false;
+
+            current = slot;
+            sinceFailure = null;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Has an AppDomain serve the application no longer, and starts to unload it, once its requests have finished. Requests
+    /// that then find none wait for the next.
+    /// </summary>
+    protected void LetGo(HostSlot slot)
+    {
+        lock (stateLock)
+        {
+            if (current == slot)
+                current = null;
+        }
+
+        HostBridge.StopHost(slot);
+    }
+
+    /// <summary>
+    /// Notes that ASP.NET has decided to unload an AppDomain, so that <see cref="TryServe"/> refuses it from now on. Returns
+    /// whether it serves the application already.
+    /// </summary>
+    protected bool MarkLeaving(HostSlot slot)
+    {
+        lock (stateLock)
+        {
+            slot.IsLeaving = true;
+            return IsServing(slot);
         }
     }
 
@@ -267,9 +334,9 @@ abstract class SystemWebApplication
 
             // a creation under way makes no other attempt and unloads what it creates, once it sees stopped; it has what
             // time is left to finish
-            var created = Monitor.TryEnter(createLock, Remaining(stopwatch));
+            var created = Monitor.TryEnter(CreateLock, Remaining(stopwatch));
             if (created)
-                Monitor.Exit(createLock);
+                Monitor.Exit(CreateLock);
 
             HostSlot[] waiting;
             lock (stateLock)

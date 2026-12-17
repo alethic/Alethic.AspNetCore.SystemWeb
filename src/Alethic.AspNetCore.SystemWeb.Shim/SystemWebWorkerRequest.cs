@@ -19,7 +19,7 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// The response is buffered here and handed over once per flush. The final flush is held back and handed over
 /// with the end of the request, so a buffered response costs one call.
 /// </remarks>
-sealed class SystemWebWorkerRequest : HttpWorkerRequest
+class SystemWebWorkerRequest : HttpWorkerRequest
 {
 
     readonly SystemWebRequest request;

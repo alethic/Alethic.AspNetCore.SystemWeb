@@ -21,6 +21,11 @@ public sealed class LogCapture : ILoggerProvider
     readonly ConcurrentQueue<string> entries = new ConcurrentQueue<string>();
 
     /// <summary>
+    /// Logging an entry that contains this fails, once it is kept.
+    /// </summary>
+    public string? FailsOn { get; set; }
+
+    /// <summary>
     /// The entries so far.
     /// </summary>
     public string[] Entries => entries.ToArray();
@@ -45,7 +50,7 @@ public sealed class LogCapture : ILoggerProvider
     /// </summary>
     public static string[] EntriesFor(string appId) => everyHosts.Where(entry => entry.Contains(appId + "-")).ToArray();
 
-    public ILogger CreateLogger(string categoryName) => new Logger(entries, categoryName);
+    public ILogger CreateLogger(string categoryName) => new Logger(this, categoryName);
 
     public void Dispose()
     {
@@ -55,12 +60,12 @@ public sealed class LogCapture : ILoggerProvider
     sealed class Logger : ILogger
     {
 
-        readonly ConcurrentQueue<string> entries;
+        readonly LogCapture capture;
         readonly string category;
 
-        public Logger(ConcurrentQueue<string> entries, string category)
+        public Logger(LogCapture capture, string category)
         {
-            this.entries = entries;
+            this.capture = capture;
             this.category = category;
         }
 
@@ -71,8 +76,10 @@ public sealed class LogCapture : ILoggerProvider
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             var entry = $"{logLevel} {category}: {formatter(state, exception)}";
-            entries.Enqueue(entry);
+            capture.entries.Enqueue(entry);
             everyHosts.Enqueue(entry);
+            if (capture.FailsOn is { } text && entry.Contains(text))
+                throw new InvalidOperationException("The log is full.");
         }
 
     }

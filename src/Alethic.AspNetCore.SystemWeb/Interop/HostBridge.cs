@@ -84,13 +84,17 @@ static unsafe class HostBridge
     /// unloads its AppDomain after its first request. Returns <c>null</c>, keeping nothing, when there is no AppDomain to
     /// call, which an integrated application always has: while the application's last AppDomain is still registered under
     /// the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created, before its host could
-    /// be put in it, when it is let go and <paramref name="abandoned"/> says so.
+    /// be put in it, when it is let go and <paramref name="abandoned"/> says so. <paramref name="creating"/> and
+    /// <paramref name="leaving"/> become the slot's <see cref="HostSlot.Creating"/> and <see cref="HostSlot.Leaving"/>, which
+    /// may both be called before this returns.
     /// </summary>
-    public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, out bool abandoned)
+    public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, Action? creating, Func<HostSlot, bool, bool>? leaving, out bool abandoned)
     {
         if (!spares.TryPop(out var slot))
             slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
 
+        slot.Creating = creating;
+        slot.Leaving = leaving;
         slots[slot.Token] = slot;
 
         int hr;
@@ -104,6 +108,8 @@ static unsafe class HostBridge
         {
             // nothing knows the slot's token, and nothing used its table
             slots.TryRemove(slot.Token, out _);
+            slot.Creating = null;
+            slot.Leaving = null;
             spares.Push(slot);
             return null;
         }
@@ -184,6 +190,32 @@ static unsafe class HostBridge
         return 0;
     }
 
+    static void OnHostCreating(long token)
+    {
+        try
+        {
+            if (slots.TryGetValue(token, out var slot))
+                slot.Creating?.Invoke();
+        }
+        catch
+        {
+
+        }
+    }
+
+    static int OnHostLeaving(long token, int canServe)
+    {
+        try
+        {
+            return slots.TryGetValue(token, out var slot) && slot.Leaving?.Invoke(slot, canServe != 0) == true ? 1 : 0;
+        }
+        catch (Exception e)
+        {
+            TryLog(LogLevel.Error, e, "Having an ASP.NET AppDomain serve until another has taken over failed, so it unloads.");
+            return 0;
+        }
+    }
+
     static int OnHostStopping(long token)
     {
         var active = 0;
@@ -244,6 +276,12 @@ static unsafe class HostBridge
     static int CloseConnection(long request) => OnCloseConnection(request);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static void HostCreating(long token) => OnHostCreating(token);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int HostLeaving(long token, int canServe) => OnHostLeaving(token, canServe);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     static int HostStopping(long token) => OnHostStopping(token);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
@@ -257,6 +295,8 @@ static unsafe class HostBridge
         t->Flush = (IntPtr)(delegate* unmanaged[Stdcall]<long, int, char*, int, char*, int, byte*, int, int, void>)&Flush;
         t->IsClientConnected = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&IsClientConnected;
         t->CloseConnection = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&CloseConnection;
+        t->HostCreating = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostCreating;
+        t->HostLeaving = (IntPtr)(delegate* unmanaged[Stdcall]<long, int, int>)&HostLeaving;
         t->HostStopping = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&HostStopping;
         t->HostUnloaded = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostUnloaded;
         t->Log = (IntPtr)(delegate* unmanaged[Stdcall]<int, char*, int, void>)&Log;
@@ -271,6 +311,9 @@ static unsafe class HostBridge
     delegate int LongCallback(long value);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int HostLeavingCallback(long token, int canServe);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void TokenCallback(long token);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -280,6 +323,8 @@ static unsafe class HostBridge
     static readonly FlushCallback flush = OnFlush;
     static readonly LongCallback isClientConnected = OnIsClientConnected;
     static readonly LongCallback closeConnection = OnCloseConnection;
+    static readonly TokenCallback hostCreating = OnHostCreating;
+    static readonly HostLeavingCallback hostLeaving = OnHostLeaving;
     static readonly LongCallback hostStopping = OnHostStopping;
     static readonly TokenCallback hostUnloaded = OnHostUnloaded;
     static readonly LogCallback log = OnLog;
@@ -289,6 +334,8 @@ static unsafe class HostBridge
         t->Flush = Marshal.GetFunctionPointerForDelegate(flush);
         t->IsClientConnected = Marshal.GetFunctionPointerForDelegate(isClientConnected);
         t->CloseConnection = Marshal.GetFunctionPointerForDelegate(closeConnection);
+        t->HostCreating = Marshal.GetFunctionPointerForDelegate(hostCreating);
+        t->HostLeaving = Marshal.GetFunctionPointerForDelegate(hostLeaving);
         t->HostStopping = Marshal.GetFunctionPointerForDelegate(hostStopping);
         t->HostUnloaded = Marshal.GetFunctionPointerForDelegate(hostUnloaded);
         t->Log = Marshal.GetFunctionPointerForDelegate(log);

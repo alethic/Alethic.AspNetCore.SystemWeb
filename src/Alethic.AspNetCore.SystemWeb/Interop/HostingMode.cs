@@ -24,9 +24,15 @@ enum HostingMode
     ExternalUnwatched = 1,
 
     /// <summary>
+    /// In an AppDomain ASP.NET creates for the application, and unloads as for <see cref="External"/>, but first asks the
+    /// host (<see cref="NativeBridgeTable.HostLeaving"/>), which may have it serve on until another has taken over.
+    /// </summary>
+    ExternalOverlapped = 2,
+
+    /// <summary>
     /// In the default AppDomain itself, which is a .NET Framework host's own, once per process. ASP.NET watches no files
     /// there. For .NET Framework hosts only.
     /// </summary>
-    Integrated = 2,
+    Integrated = 3,
 
 }

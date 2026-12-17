@@ -93,7 +93,7 @@ public sealed class ForcedUnloadTests : IDisposable
     public async Task AppDomainStaysUntilTheLastCallHasReturned()
     {
         await using var host = await SiteHost.StartAsync();
-        var slot = HostBridge.CreateHost(HostingMode.External, site + "\\", "/calls", "tests-" + Guid.NewGuid().ToString("N"), out _)!;
+        var slot = HostBridge.CreateHost(HostingMode.External, site + "\\", "/calls", "tests-" + Guid.NewGuid().ToString("N"), null, null, out _)!;
 
         // a call as ASP.NET leaves it once it has ended the request, which it waits for: on its way out
         Assert.True(slot.TryEnter());

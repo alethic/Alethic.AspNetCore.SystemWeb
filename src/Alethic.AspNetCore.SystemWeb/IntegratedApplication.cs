@@ -59,7 +59,7 @@ sealed class IntegratedApplication : SystemWebApplication
             return null;
 
         started = true;
-        return HostBridge.CreateHost(HostingMode.Integrated, PhysicalPath, VirtualPath, AppId, out _);
+        return HostBridge.CreateHost(HostingMode.Integrated, PhysicalPath, VirtualPath, AppId, null, null, out _);
     }
 
     protected override void OnCreateFailed(Exception exception, bool starting)

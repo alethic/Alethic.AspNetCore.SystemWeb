@@ -14,6 +14,19 @@ public enum SystemWebRecycling
     OnChange,
 
     /// <summary>
+    /// As <see cref="OnChange"/>, but the AppDomain ASP.NET is to unload goes on serving while another starts, on the files
+    /// as they are by then, and answers the requests of <see cref="SystemWebApplicationOptions.WarmUpUrls"/>. Then that one
+    /// takes over, and the old one unloads once its requests have finished. A new one that doesn't start, or answers with an
+    /// error, never serves: the old one goes on, as it was, and another attempt follows, after 5 seconds at first, and
+    /// later a minute. Until the takeover two copies of the application run side by side, which is not for one that needs
+    /// something for itself alone, a locked file say: the new copy would fail, or wait, for as long as the old one has it.
+    /// The old one goes first, and requests wait, for an <c>App_Offline.htm</c>, which takes the application offline at once;
+    /// if ASP.NET takes more than 5 minutes to create the new AppDomain; and, as with <see cref="OnChange"/>, with
+    /// <c>compilation</c>'s <c>optimizeCompilations</c> on in <c>web.config</c>.
+    /// </summary>
+    Overlapped,
+
+    /// <summary>
     /// Nothing, until the process restarts. Once the application has started, ASP.NET watches none of its files, whatever
     /// <c>httpRuntime</c>'s <c>fcnMode</c> says in <c>web.config</c>. What it has read or compiled stays as it was, and so
     /// does what the application keeps until a file changes, in ASP.NET's cache or in a <c>MemoryCache</c> with a

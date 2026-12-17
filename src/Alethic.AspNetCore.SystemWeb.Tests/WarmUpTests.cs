@@ -1,0 +1,249 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+using Alethic.AspNetCore.SystemWeb.Interop;
+
+using Microsoft.Extensions.Logging.Abstractions;
+
+using Xunit;
+
+namespace Alethic.AspNetCore.SystemWeb.Tests;
+
+/// <summary>
+/// What a new AppDomain of an application that recycles overlapped is asked for before it takes over, and what answers will
+/// do.
+/// </summary>
+public sealed class WarmUpTests : OverlappedTests
+{
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    unsafe delegate int WarmUpEntry(byte* request, int length, long id);
+
+    const string FailingPage = "<%@ Page Language=\"C#\" %><% throw new System.Exception(\"no page\"); %>";
+
+    /// <summary>
+    /// Asks for something only IIS's integrated mode has, as the response goes out: an error, which no client sees, unless the
+    /// page has sent something itself by then.
+    /// </summary>
+    const string HidesTheServer = "void Application_PreSendRequestHeaders() { Response.Headers.Remove(\"Server\"); }";
+
+    const string NotFound = "throw new HttpException(404, \"no such thing\");";
+
+    /// <summary>
+    /// A step of an asynchronous page that ends with a 404.
+    /// </summary>
+    const string NotFoundAtTheEnd = "AddOnPreRenderCompleteAsync((s, e, callback, state) => { var done = new System.Threading.Tasks.TaskCompletionSource<int>(state); System.Threading.Tasks.Task.Delay(50).ContinueWith(_ => { done.SetResult(0); callback(done.Task); }); return done.Task; }, _ => { " + NotFound + " });";
+
+    [Fact]
+    public async Task NewAppDomainWarmsUpWithTheUrlsInOrder()
+    {
+        await using var host = await StartAsync(options =>
+        {
+            options.WarmUpUrls.Add("/state/State.ashx?a=b%20c");
+            options.WarmUpUrls.Add("https://www.example.com/start/Default.aspx");
+            options.WarmUpUrls.Add("http://www.example.com:8080/nowhere.aspx");
+
+            // a folder, which a client would be sent to
+            options.WarmUpUrls.Add("/start");
+        });
+
+        Greet("hello from web.config", "edited");
+        await WaitForStateAsync(host, state => Lines.Get(state, "greeting") == "edited");
+
+        var id = Read("started").Last();
+        Assert.Equal(new[]
+        {
+            $"{id} http://localhost/start/Default.aspx 127.0.0.1",
+            $"{id} http://localhost/state/State.ashx?a=b c 127.0.0.1",
+            $"{id} https://www.example.com/start/Default.aspx 127.0.0.1",
+            $"{id} http://www.example.com:8080/nowhere.aspx 127.0.0.1",
+            $"{id} http://localhost/start/Default.aspx 127.0.0.1",
+        }, Read("warmed"));
+    }
+
+    [Fact]
+    public async Task ApplicationBelowTheRootWarmsUpWithItsOwnRoot()
+    {
+        await using var host = await MapAsync("/legacy", options => options.WarmUpUrls.Add("/state/State.ashx"));
+        Assert.Equal("hello from web.config", Lines.Get(await host.Client.GetStringAsync("/legacy/state/State.ashx"), "greeting"));
+
+        Greet("hello from web.config", "edited");
+        await WaitForAsync(() => CountLogged(TookOver) == 1, "the new AppDomain taking over");
+        Assert.Equal("edited", Lines.Get(await host.Client.GetStringAsync("/legacy/state/State.ashx"), "greeting"));
+
+        var id = Read("started").Last();
+        Assert.Equal(new[]
+        {
+            $"{id} http://localhost/legacy/Default.aspx 127.0.0.1",
+            $"{id} http://localhost/legacy/state/State.ashx 127.0.0.1",
+        }, Read("warmed"));
+    }
+
+    [Fact]
+    public async Task WithoutWarmUpUrlsTheNewOneTakesOverBeforeItStarts()
+    {
+        await using var host = await StartAsync(options => options.WarmUpUrls.Clear());
+
+        Greet("hello from web.config", "edited");
+        await WaitForAsync(() => CountLogged(TookOver) == 1, "the new AppDomain taking over");
+        Assert.Equal(1, Started);
+        Assert.Equal("edited", Lines.Get(await GetStateAsync(host), "greeting"));
+        Assert.Empty(Read("warmed"));
+    }
+
+    [Theory]
+    [InlineData("/legacy", "start.aspx")]
+    [InlineData("/legacy", "~/start.aspx")]
+    [InlineData("/legacy", "ftp://localhost/legacy/start.aspx")]
+    [InlineData("/legacy", "http://localhost/other/start.aspx")]
+    [InlineData("/legacy", "/../start.aspx")]
+    [InlineData("/legacy", "/bin/start.aspx")]
+    [InlineData("/legacy", "http://localhost:0/legacy/start.aspx")]
+    [InlineData("/legacy", "")]
+    public async Task UrlThatIsNotTheApplicationsIsRefused(string virtualPath, string url)
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => MapAsync(virtualPath, options => options.WarmUpUrls.Add(url)));
+        Assert.Contains($"can't warm up with {url}:", error.Message);
+    }
+
+    [Fact]
+    public async Task UrlWithAPasswordIsRefusedWithoutRepeatingIt()
+    {
+        // no request would have it, and the log would
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => MapAsync("/legacy", options => options.WarmUpUrls.Add("http://me:secret@localhost/legacy/start.aspx")));
+        Assert.Contains("can't warm up with a URL that names a user", error.Message);
+        Assert.DoesNotContain("secret", error.Message);
+    }
+
+    [Theory]
+
+    // which ASP.NET answers with the 404 of what it doesn't find
+    [InlineData("", "<%@ Page Language=\"C#\" MasterPageFile=\"~/Missing.master\" %>", "Missing.master")]
+    [InlineData("", "<%@ Page Language=\"C#\" %><%@ Register TagPrefix=\"a\" TagName=\"b\" Src=\"~/Missing.ascx\" %>", "Missing.ascx")]
+    [InlineData("", "<%@ Page Language=\"C#\" %><script runat=\"server\">void Page_PreInit() { MasterPageFile = \"~/Missing.master\"; }</script>", "Missing.master")]
+    [InlineData("", "<%@ Page Language=\"C#\" %><script runat=\"server\">void Page_Load() { Controls.Add(LoadControl(\"~/Missing.ascx\")); }</script>", "Missing.ascx")]
+    [InlineData("", "<%@ Page Language=\"C#\" %><script runat=\"server\">string text = System.IO.File.ReadAllText(\"C:\\\\missing\\\\text.txt\");</script>", "text.txt")]
+    [InlineData("void Application_Start() { throw new Exception(\"it does not start\", new HttpException(404, \"not there\")); }", null, "it does not start")]
+
+    // which it only notes, as the answer is on its way, where a client would see it
+    [InlineData(HidesTheServer, "<%@ Page Language=\"C#\" %>before<% Response.Flush(); %>after", "PlatformNotSupportedException")]
+
+    // which the application hides
+    [InlineData("void Application_Error() { Server.ClearError(); Response.Redirect(\"~/sorry.html\"); }", FailingPage, "no page")]
+    [InlineData("void Application_Error() { Server.ClearError(); Response.Write(\"sorry\"); Response.Flush(); Response.Close(); }", FailingPage, "no page")]
+    public async Task ErrorThatDoesNotLookLikeOneKeepsTheNewOneFromServing(string code, string? page, string error)
+    {
+        await using var host = await StartAsync();
+        var before = await GetStateAsync(host);
+
+        Write("Global.asax", $"<%@ Application Language=\"C#\" %><script runat=\"server\">{code}</script>");
+        if (page != null)
+            Write("start/Default.aspx", page);
+
+        await WaitForAsync(() => CountLogged(Failed) + CountLogged(TookOver) > 0, "what comes of the new AppDomain");
+        Assert.Equal(0, CountLogged(TookOver));
+        Assert.Equal(Lines.Get(before, "appDomain"), Lines.Get(await GetStateAsync(host), "appDomain"));
+        Assert.Contains(LogCapture.EntriesFor(Log.AppId), e => e.Contains("was to warm up with failed") && e.Contains(error));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("<%@ Page Language=\"C#\" %><% " + NotFound + " %>")]
+    [InlineData("<%@ Page Language=\"C#\" %><% throw new HttpException(404, \"no such thing\", new System.IO.FileNotFoundException()); %>")]
+    [InlineData("<%@ Page Language=\"C#\" %><% Response.Write(\"that's all\"); Response.Flush(); Response.Close(); %>")]
+
+    // which needs what every browser sends
+    [InlineData("<%@ Page Language=\"C#\" %><script runat=\"server\">protected override void InitializeCulture() { System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.CreateSpecificCulture(Request.UserLanguages[0]); }</script>")]
+    public async Task AnswerWithoutAnErrorOfTheApplicationsWillDo(string? page)
+    {
+        await using var host = await StartAsync();
+        if (page != null)
+            Write("start/Default.aspx", page);
+        else
+            File.Delete(Path.Combine(Site, "start/Default.aspx"));
+
+        // even one the application hides, as any other
+        Write("Global.asax", "<%@ Application Language=\"C#\" %><script runat=\"server\">void Application_Error() { Server.ClearError(); Response.Redirect(\"~/sorry.html\"); }</script>");
+        await TheNewOneTakesOverAsync();
+    }
+
+    [Fact]
+    public async Task ErrorThatNoClientSeesWillDo()
+    {
+        await using var host = await StartAsync();
+        Write("Global.asax", $"<%@ Application Language=\"C#\" %><script runat=\"server\">{HidesTheServer}</script>");
+        await TheNewOneTakesOverAsync();
+        Assert.Equal("started", await host.Client.GetStringAsync("/start/"));
+    }
+
+    [Theory]
+
+    // pages that ASP.NET runs on another thread, or in steps, as it did before 4.5; what they throw comes wrapped
+    [InlineData("<httpRuntime />", "<%@ Page Language=\"C#\" AspCompat=\"true\" %><% " + NotFound + " %>")]
+    [InlineData("<httpRuntime />", "<%@ Page Language=\"C#\" Async=\"true\" %><script runat=\"server\">void Page_Load() { " + NotFoundAtTheEnd + " }</script>")]
+    [InlineData("<httpRuntime targetFramework=\"4.8\" />", "<%@ Page Language=\"C#\" Async=\"true\" %><script runat=\"server\">void Page_Load() { " + NotFoundAtTheEnd + " }</script>")]
+
+    // an application turned off, which answers everything with a 404
+    [InlineData("<httpRuntime enable=\"false\" />", null)]
+    public async Task SoWillOneAfterAChangeOfSettings(string settings, string? page)
+    {
+        await using var host = await StartAsync();
+        if (page != null)
+            Write("start/Default.aspx", page);
+
+        Replace("web.config", "<httpRuntime targetFramework=\"4.8\" />", settings);
+        Write("bin/changed.txt", "");
+        await TheNewOneTakesOverAsync();
+    }
+
+    [Fact]
+    public async Task NoClientGetsAnAnswerMadeForTheWarmUp()
+    {
+        Write("start/Default.aspx", "<%@ Page Language=\"C#\" %><%@ OutputCache Duration=\"3600\" VaryByParam=\"None\" %><% System.IO.File.AppendAllText(Server.MapPath(\"~/App_Data/rendered\"), Request.Url.Port + \" \" + ClientScript.GetType().Name + \" \" + (Request.Browser.EcmaScriptVersion.Major > 0 && Request.Browser.W3CDomVersion.Major > 0) + \"\\n\"); %>port: <%= Request.Url.Port %>");
+        await using var host = await StartAsync();
+        Greet("hello from web.config", "edited");
+        await TheNewOneTakesOverAsync();
+
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(host.Address.Port.ToString(), Lines.Get(await host.Client.GetStringAsync("/start/"), "port"));
+
+        // rendered for the warm-up, as for a browser that runs scripts, and once more for all the others
+        Assert.Equal(new[] { "80 ClientScriptManager True", $"{host.Address.Port} ClientScriptManager False" }, Read("rendered"));
+    }
+
+    [Fact]
+    public async Task RequestThatEndsWithoutAnAnswerIsAFailure()
+    {
+        var application = new OverlappedApplication("/", new SystemWebApplicationOptions { PhysicalPath = Site }, NullLogger.Instance);
+        var (slot, entry) = CreateFailingSlot();
+        var failure = await new WarmUp(application, ["/"], NullLogger.Instance).RunAsync(slot);
+        GC.KeepAlive(entry);
+        Assert.StartsWith("It answered http://localhost/ with 500.", failure);
+    }
+
+    /// <summary>
+    /// What stands in for an AppDomain that can't hand a response over, with what has to live as long as it is called.
+    /// </summary>
+    static unsafe (HostSlot Slot, Delegate Entry) CreateFailingSlot()
+    {
+        WarmUpEntry entry = (_, _, id) =>
+        {
+            RequestState.FromId(id).OnFlush(-1, null, 0, null, 0, null, 0, true);
+            return 1;
+        };
+
+        var slot = new HostSlot(0);
+        slot.Table->WarmUp = Marshal.GetFunctionPointerForDelegate(entry);
+        return (slot, entry);
+    }
+
+    async Task TheNewOneTakesOverAsync()
+    {
+        await WaitForAsync(() => CountLogged(Failed) + CountLogged(TookOver) > 0, "what comes of the new AppDomain");
+        Assert.Equal(0, CountLogged(Failed));
+    }
+
+}

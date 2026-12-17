@@ -108,17 +108,20 @@ public sealed class HttpsTests : IDisposable
 #endif
     }
 
-    Task<SiteHost> StartAsync(string version) => SiteHost.StartAsync((app, site) => app.MapSystemWeb("/", site), listen: options =>
+    Task<SiteHost> StartAsync(string version)
     {
 #if NET
-        if (version == "3.0")
-        {
-            Assert.SkipUnless(QuicListener.IsSupported, "This version of Windows has no HTTP/3.");
-            options.Protocols = HttpProtocols.Http3;
-        }
+        Assert.SkipUnless(version != "3.0" || QuicListener.IsSupported, "This version of Windows has no HTTP/3.");
 #endif
-        options.UseHttps(certificate.Certificate);
-    });
+        return SiteHost.StartAsync((app, site) => app.MapSystemWeb("/", site), listen: options =>
+        {
+#if NET
+            if (version == "3.0")
+                options.Protocols = HttpProtocols.Http3;
+#endif
+            options.UseHttps(certificate.Certificate);
+        });
+    }
 
     /// <summary>
     /// A client that trusts the test's certificate, and nothing else.

@@ -30,14 +30,23 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     delegate int ProcessRequestEntry(IntPtr request, int length, long id);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate void ReleaseEntry();
+    delegate int IsGoingEntry();
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate void Entry();
 
     // the delegates behind the published pointers live as long as the AppDomain: see InitializeLifetimeService
     ProcessRequestEntry? processRequest;
-    ReleaseEntry? release;
+    ProcessRequestEntry? warmUp;
+    IsGoingEntry? isGoing;
+    Entry? prepareNext;
+    Entry? takeOver;
+    Entry? release;
 
+    UnloadHold? hold;
     LastCall? lastCall;
     bool ignoresFileChanges;
+    bool cannotOverlap;
     long token;
     volatile bool stopping;
     int unregistered;
@@ -84,13 +93,30 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     /// Leaves it to ASP.NET what a change to the application's files does: see <see cref="FileChanges"/>. Called before
     /// <see cref="Attach"/>, after which requests may come.
     /// </summary>
-    public void HeedFileChanges() => FileChanges.Heed();
+    public void HeedFileChanges() => FileChanges.Heed(mayStop: false);
 
     /// <summary>
     /// Has ASP.NET ignore changes to the application's files from now on, unless it has decided to unload the AppDomain
     /// already: see <see cref="FileChanges"/>. Called before <see cref="Attach"/>, after which requests may come.
     /// </summary>
     public void IgnoreFileChanges() => ignoresFileChanges = FileChanges.Ignore();
+
+    /// <summary>
+    /// Has ASP.NET ask the host before it unloads this AppDomain, from now on, as the host may have it serve until another
+    /// has taken over: see <see cref="UnloadHold"/>. One beside which no other can start, see
+    /// <see cref="ApplicationCode.CanOverlap"/>, unloads as ever. Called before <see cref="Attach"/>, after which requests may
+    /// come.
+    /// </summary>
+    public void AskBeforeUnloading()
+    {
+        cannotOverlap = !ApplicationCode.CanOverlap;
+        FileChanges.Heed(mayStop: !cannotOverlap);
+        if (cannotOverlap)
+            return;
+
+        ApplicationCode.LoadBin();
+        hold = new UnloadHold(IsToServeOn);
+    }
 
     /// <summary>
     /// Publishes this AppDomain's entry points into the host table. Called once, from the default AppDomain, right
@@ -114,8 +140,16 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         HostCallbacks.Initialize((NativeBridgeTable*)bridgeAddress);
 
         processRequest = ProcessRequest;
+        warmUp = WarmUp;
+        isGoing = IsGoing;
+        prepareNext = PrepareNext;
+        takeOver = TakeOver;
         release = Release;
         table->ProcessRequest = Marshal.GetFunctionPointerForDelegate(processRequest);
+        table->WarmUp = Marshal.GetFunctionPointerForDelegate(warmUp);
+        table->IsGoing = Marshal.GetFunctionPointerForDelegate(isGoing);
+        table->PrepareNext = Marshal.GetFunctionPointerForDelegate(prepareNext);
+        table->TakeOver = Marshal.GetFunctionPointerForDelegate(takeOver);
         table->Release = Marshal.GetFunctionPointerForDelegate(release);
 
         // the last thing this AppDomain says: after this the host may free what it keeps for it
@@ -136,6 +170,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
 
         HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token}){(ignoresFileChanges ? "; it ignores changes to its files" : "")}");
+        if (cannotOverlap)
+            HostCallbacks.Log(HostCallbacks.Warning, $"The application in AppDomain {HttpRuntime.AppDomainId} recycles as with OnChange, not Overlapped: its web.config turns on compilation's optimizeCompilations, with which a new AppDomain would get the code of the one still serving.");
 
         // a configuration error, App_Code that doesn't compile, a start-up method that throws. What comes of it the host
         // says: only it knows whether the start or a request asked for this AppDomain
@@ -187,15 +223,25 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     public void StopNow() => ((IRegisteredObject)this).Stop(false);
 
     /// <summary>
-    /// Starts unloading this AppDomain, as ASP.NET does on a recycle: <see cref="IRegisteredObject.Stop"/> follows, and
-    /// the host hears <see cref="NativeBridgeTable.HostUnloaded"/> when it goes. Called from the default AppDomain when
-    /// the host stops this AppDomain. Stopped from inside, it is this AppDomain that goes, though by now its app ID may
-    /// name its replacement too.
+    /// Starts unloading this AppDomain, as ASP.NET does on a recycle, or has it go on if it was held off:
+    /// <see cref="IRegisteredObject.Stop"/> follows, and the host hears <see cref="NativeBridgeTable.HostUnloaded"/> when it
+    /// goes. Called from the default AppDomain when the host stops this AppDomain. Stopped from inside, it is this AppDomain
+    /// that goes, though by now its app ID may name its replacement too.
     /// </summary>
     public void Shutdown()
     {
         try
         {
+            if (hold != null)
+            {
+                // ASP.NET may have decided to unload it before this, and be waiting for other changes to follow: there is
+                // nothing to wait for, and until it goes on no other can be created under the app ID
+                FileChanges.EndWait();
+
+                // first, so that the host, which wants it gone, isn't asked
+                hold.Release();
+            }
+
             HostingEnvironment.InitiateShutdown();
         }
         catch (Exception e)
@@ -240,6 +286,107 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             HostCallbacks.TryLog(HostCallbacks.Error, "Processing a request failed: ", e);
             return -1;
         }
+    }
+
+    /// <summary>
+    /// As <see cref="ProcessRequest"/>, for a request of the host's own, before any of a client's: see
+    /// <see cref="WarmUpRequest"/>.
+    /// </summary>
+    int WarmUp(IntPtr request, int length, long id)
+    {
+        try
+        {
+            if (stopping)
+                return 0;
+
+            new WarmUpRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id)).Process();
+            return 1;
+        }
+        catch (Exception e)
+        {
+            // nothing may escape into native code, the logging included
+            HostCallbacks.TryLog(HostCallbacks.Error, "Processing a warm-up request failed: ", e);
+            return -1;
+        }
+    }
+
+    int IsGoing()
+    {
+        try
+        {
+            return FileChanges.IsGoing ? 1 : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    void PrepareNext()
+    {
+        try
+        {
+            ApplicationCode.RenewTranslations();
+        }
+        catch (Exception e)
+        {
+            HostCallbacks.TryLog(HostCallbacks.Warning, "The next AppDomain may not have translations that have changed: ", e);
+        }
+    }
+
+    void TakeOver()
+    {
+        try
+        {
+            ApplicationCode.PutAsideReplaced();
+        }
+        catch (Exception e)
+        {
+            HostCallbacks.TryLog(HostCallbacks.Warning, "Objects of App_Code's types from before a change to it may not be readable: ", e);
+        }
+    }
+
+    /// <summary>
+    /// Whether this AppDomain, which ASP.NET has decided to unload, is to serve on, until <see cref="Shutdown"/>. The host
+    /// says, as it knows whether another will take over. One that has nothing to serve it is only told of: which has had no
+    /// request for as long as <c>hostingEnvironment</c>'s <c>idleTimeout</c> allows; in which ASP.NET could not initialize the
+    /// application, and which answers with the error; or whose <c>Application_Start</c> asked for this itself.
+    /// </summary>
+    bool IsToServeOn(ApplicationShutdownReason reason)
+    {
+        var canServe = reason != ApplicationShutdownReason.IdleTimeout && HostingInternals.InitializationFailed() != true && HostingInternals.StartAskedToUnload() != true;
+
+        // before another may start, which is once the host has been asked
+        try
+        {
+            if (canServe)
+                ApplicationCode.Part();
+        }
+        catch (Exception e)
+        {
+            HostCallbacks.TryLog(HostCallbacks.Warning, "What ASP.NET compiles for an AppDomain that is to unload is not all kept apart from the next one's: ", e);
+        }
+
+        if (!HostCallbacks.HostLeaving(token, canServe))
+            return false;
+
+        // the host counts on it from here on, whatever fails below
+        try
+        {
+            HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET is to unload AppDomain {HttpRuntime.AppDomainId} (host {token}): {reason}; it serves until another has taken over.");
+
+            // A change to a page has ASP.NET compile it again, which it would for the code this AppDomain has loaded: the new
+            // pages of a deployment may not go with that. So those it has stay as they are here, and the other has the new. A
+            // page it first needs by now it still reads as it is, as it does a folder's own web.config once nobody has asked
+            // for anything in the folder for a minute
+            FileChanges.StopWatching();
+        }
+        catch (Exception e)
+        {
+            HostCallbacks.TryLog(HostCallbacks.Warning, "ASP.NET goes on watching the files of an AppDomain that is to unload: ", e);
+        }
+
+        return true;
     }
 
     void IRegisteredObject.Stop(bool immediate)
@@ -288,6 +435,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
 
     void OnLastCallReturned()
     {
+        ApplicationCode.Discard();
         lastCall?.Returned();
         Unregister();
     }

@@ -65,6 +65,20 @@ struct NativeBridgeTable
     public IntPtr CloseConnection;
 
     /// <summary>
+    /// Host: <c>void (long hostToken)</c>. ASP.NET begins to create the AppDomain <see cref="CreateHost"/> was asked for, which
+    /// had to wait until then for others under way, whichever application's: they are created one at a time.
+    /// </summary>
+    public IntPtr HostCreating;
+
+    /// <summary>
+    /// Host: <c>int (long hostToken, int canServe)</c>. ASP.NET has decided to unload an AppDomain created with
+    /// <see cref="HostingMode.ExternalOverlapped"/>, whose app ID is free for another by now; it still serves. Returns 1 if
+    /// it is to serve on, until the host calls <see cref="StopHost"/> for it; 0 if it is to unload now, as one with nothing
+    /// to serve does whatever is returned, for which <c>canServe</c> is 0.
+    /// </summary>
+    public IntPtr HostLeaving;
+
+    /// <summary>
     /// Host: <c>int (long hostToken)</c>. An ASP.NET AppDomain is starting to unload; returns the number of calls into
     /// it still running, a <see cref="NativeHostTable.Release"/> still on its way counting as one.
     /// </summary>
