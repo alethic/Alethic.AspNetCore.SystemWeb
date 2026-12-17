@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -8,6 +9,39 @@ namespace Alethic.AspNetCore.SystemWeb;
 /// </summary>
 public sealed class SystemWebApplicationOptions
 {
+
+    // the stacks of many more would take the address space of a 32-bit process
+    int maxConcurrentThreads = Math.Min(100 * ProcessorCount, IntPtr.Size == 4 ? 500 : int.MaxValue);
+
+    /// <summary>
+    /// How many processors the process may run on, which ASP.NET counts too. On .NET Framework, <see cref="Environment"/> counts
+    /// all the computer's.
+    /// </summary>
+    static int ProcessorCount
+    {
+        get
+        {
+#if !NET
+            try
+            {
+                using var process = Process.GetCurrentProcess();
+                var mask = process.ProcessorAffinity;
+                var bits = IntPtr.Size == 4 ? (uint)mask.ToInt32() : (ulong)mask.ToInt64();
+                var count = 0;
+                for (; bits != 0; bits &= bits - 1)
+                    count++;
+
+                if (count > 0)
+                    return Math.Min(count, Environment.ProcessorCount);
+            }
+            catch
+            {
+                // as many as there are, then
+            }
+#endif
+            return Environment.ProcessorCount;
+        }
+    }
 
     /// <summary>
     /// The application's folder: where its <c>web.config</c> and <c>bin</c> folder are. A relative path is resolved
@@ -60,6 +94,18 @@ public sealed class SystemWebApplicationOptions
     /// then waits for. Defaults to <c>/</c>.
     /// </summary>
     public IList<string> WarmUpUrls { get; } = new List<string>() { "/" };
+
+    /// <summary>
+    /// The most threads the application's requests run on at once, within an AppDomain. A request holds one while its page's
+    /// code runs or waits, for a database say, until it ends, or an asynchronous one first awaits. With all of them taken, the
+    /// next requests wait until one is free, as many as the application's <c>appRequestQueueLimit</c> lets wait, and the rest get
+    /// 503. Defaults to 100 per processor the process may run on, but no more than 500 in a 32-bit process.
+    /// </summary>
+    public int MaxConcurrentThreads
+    {
+        get => maxConcurrentThreads;
+        set => maxConcurrentThreads = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "An application needs one thread at least.");
+    }
 
     /// <summary>
     /// How long creating a new AppDomain may take, with <see cref="SystemWebRecycling.Overlapped"/>, once those asked for

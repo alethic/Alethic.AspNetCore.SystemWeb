@@ -77,6 +77,21 @@ public sealed class IntegratedTests : IDisposable
         Assert.Equal(Same(external), Same(integrated));
     }
 
+    /// <summary>
+    /// It runs on a thread of its own, but in the context of the host's request.
+    /// </summary>
+    [Fact]
+    public async Task What_the_host_has_for_its_request_reaches_the_application()
+    {
+        await using var process = await IntegratedSiteProcess.StartAsync(site);
+        for (var i = 0; i < 3; i++)
+        {
+            var text = await process.Client.GetStringAsync($"/Thread.ashx/{i}");
+            Assert.Equal($"/Thread.ashx/{i}", Value(text, "fromHost"));
+            Assert.Equal("False", Value(text, "isThreadPoolThread"));
+        }
+    }
+
     [Fact]
     public async Task Registered_it_may_be_mapped_at_several_paths()
     {

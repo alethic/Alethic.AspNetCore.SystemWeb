@@ -32,8 +32,7 @@ sealed class RequestState
     public long Id => (long)GCHandle.ToIntPtr(handle);
 
     /// <summary>
-    /// Bounded, so a fast writer waits for the network. The middleware drains it on another thread, so ASP.NET
-    /// running the request synchronously on the middleware's own thread cannot deadlock against it.
+    /// Bounded, so a fast writer waits for the network, on its own thread. The middleware drains it meanwhile.
     /// </summary>
     public Channel<ResponseChunk> Chunks { get; } = Channel.CreateBounded<ResponseChunk>(new BoundedChannelOptions(16) { SingleReader = true, SingleWriter = true });
 

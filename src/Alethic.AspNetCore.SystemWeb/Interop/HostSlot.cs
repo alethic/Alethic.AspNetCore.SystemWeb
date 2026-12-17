@@ -20,6 +20,11 @@ sealed unsafe class HostSlot
 
     readonly TaskCompletionSource<bool> retired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<bool> unloaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    static readonly Task<bool> Taken = Task.FromResult(true);
+    static readonly Task<bool> Refused = Task.FromResult(false);
+
+    SemaphoreSlim threads = new SemaphoreSlim(int.MaxValue);
+    int waiting;
     int state;
     int released;
 
@@ -194,6 +199,47 @@ sealed unsafe class HostSlot
             Exit();
         }
     }
+
+    /// <summary>
+    /// Says how many requests may run in the AppDomain at once, each holding a thread: any number, if this isn't called before the
+    /// first.
+    /// </summary>
+    public void LimitThreads(int count) => threads = new SemaphoreSlim(count);
+
+    /// <summary>
+    /// Completes with <c>true</c> once a request may run in the AppDomain, on a thread that <see cref="ReturnThread"/> then gives
+    /// back for the next. That may never be, if the AppDomain goes before. Completes with <c>false</c>, having taken none, once
+    /// <paramref name="cancellation"/> is cancelled, as the client has gone; or at once if as many requests wait already as
+    /// the AppDomain lets wait (<see cref="QueueLimit"/>).
+    /// </summary>
+    public Task<bool> TakeThreadAsync(CancellationToken cancellation)
+    {
+        // without a look at the count first, .NET Framework's spins a while when there is none
+        if (threads.CurrentCount > 0 && threads.Wait(0))
+            return Taken;
+
+        if (Interlocked.Increment(ref waiting) > QueueLimit)
+        {
+            Interlocked.Decrement(ref waiting);
+            return Refused;
+        }
+
+        return WaitForThreadAsync(cancellation);
+    }
+
+    // not async: this class is unsafe code, which may not await
+    Task<bool> WaitForThreadAsync(CancellationToken cancellation) => threads.WaitAsync(cancellation).ContinueWith(wait =>
+    {
+        Interlocked.Decrement(ref waiting);
+        return wait.Status == TaskStatus.RanToCompletion;
+    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    /// <summary>
+    /// How many requests may wait at once for a thread, as many as ASP.NET's own queue would let wait for the application.
+    /// </summary>
+    public int QueueLimit => Table->RequestQueueLimit > 0 ? Table->RequestQueueLimit : int.MaxValue;
+
+    public void ReturnThread() => threads.Release();
 
     static int InterlockedOr(ref int location, int value)
     {

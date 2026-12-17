@@ -49,6 +49,7 @@ sealed class ExternalHosting : ApplicationHosting
             yield return OneAtATime;
             yield return RequireFreeAppId;
 
+            yield return KeepMinimumOfThreads;
             yield return CreateAppDomain;
             yield return EnterAppDomain;
 

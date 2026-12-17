@@ -245,16 +245,17 @@ public sealed class OverlappedRecycleTests : OverlappedTests
     [Fact]
     public async Task ApplicationThatChangesItselfAsItEndsRecyclesEverLessOften()
     {
-        // which is once the next AppDomain has taken over, and watches the files
+        // which is once the next AppDomain has taken over, and watches the files. Each of them waits its turn behind those of
+        // the tests beside this one
         Replace("Global.asax", "    void Application_BeginRequest()", "    void Application_End() { File.WriteAllText(Path.Combine(HttpRuntime.AppDomainAppPath, \"bin\", Guid.NewGuid().ToString() + \".txt\"), \"\"); }\n\n    void Application_BeginRequest()");
         await using var host = await StartAsync();
 
         Write("bin/changed.txt", "");
-        await WaitForAsync(() => CountLogged("recycles over and over") == 1, "the log saying so", () => GetStateAsync(host));
+        await WaitForAsync(() => CountLogged("recycles over and over") == 1, "the log saying so", () => GetStateAsync(host), seconds: 180);
         Assert.Equal(1 + 3, Started);
         await Task.Delay(TimeSpan.FromSeconds(3));
         Assert.Equal(1 + 3, Started);
-        await WaitForAsync(() => CountLogged("recycles over and over") == 2, "the log saying so again", () => GetStateAsync(host));
+        await WaitForAsync(() => CountLogged("recycles over and over") == 2, "the log saying so again", () => GetStateAsync(host), seconds: 180);
         Assert.Equal(1 + 4, Started);
         Assert.Equal(1, CountLogged("so the next starts in 10 s"));
         Assert.Equal(0, CountLogged(Failed));

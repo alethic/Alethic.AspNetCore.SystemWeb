@@ -107,7 +107,7 @@ public sealed class RecycleTests
         await using var host = await SiteHost.StartAsync();
         var before = await host.Client.GetStringAsync("/Echo.aspx");
 
-        // runs synchronously on the calling thread for its whole length: a call into the AppDomain stays open
+        // holds its thread for its whole length: on .NET Framework, a call into the AppDomain stays open
         using var longClient = host.CreateClient();
         var running = longClient.GetStringAsync("/Chunked.ashx?count=8&delay=300");
         await Task.Delay(500);

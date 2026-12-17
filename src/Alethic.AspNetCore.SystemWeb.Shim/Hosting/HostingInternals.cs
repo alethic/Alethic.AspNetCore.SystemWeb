@@ -1,3 +1,4 @@
+using System;
 using System.Reflection;
 using System.Web;
 using System.Web.Hosting;
@@ -13,6 +14,25 @@ static class HostingInternals
 
     const BindingFlags NonPublicStatic = BindingFlags.NonPublic | BindingFlags.Static;
     const BindingFlags NonPublicInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+
+    /// <summary>
+    /// Processes a request at once, where <see cref="HttpRuntime.ProcessRequest"/> first has it wait in a queue of ASP.NET's
+    /// while too few of the thread pool's threads are free: the method that queue hands its requests to.
+    /// </summary>
+    public static Action<HttpWorkerRequest>? ProcessRequestNow { get; } = FindProcessRequestNow();
+
+    static Action<HttpWorkerRequest>? FindProcessRequestNow()
+    {
+        try
+        {
+            var method = typeof(HttpRuntime).GetMethod("ProcessRequestNow", NonPublicStatic, null, [typeof(HttpWorkerRequest)], null);
+            return method != null ? (Action<HttpWorkerRequest>)Delegate.CreateDelegate(typeof(Action<HttpWorkerRequest>), method) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Whether ASP.NET has begun to take this AppDomain out of ApplicationManager's table: HostingEnvironment's own

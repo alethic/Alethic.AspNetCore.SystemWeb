@@ -128,10 +128,10 @@ from `Hosting/ApplicationHosting.cs` on the .NET Framework side, which runs them
 
 | `HostingMode` | Steps |
 | --- | --- |
-| `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `CreateAppDomain`, `EnterAppDomain`, `HeedFileChanges`, `Attach` |
+| `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `KeepMinimumOfThreads`, `CreateAppDomain`, `EnterAppDomain`, `HeedFileChanges`, `Attach` |
 | `ExternalUnwatched` | the same, with `IgnoreFileChanges` for `HeedFileChanges` |
 | `ExternalOverlapped` | the same, with `AskBeforeUnloading` for `HeedFileChanges` |
-| `Integrated` | `ClaimAppDomain`, `IdentifyApplication`, `ApplyConfiguration`, `InitializeHosting`, `IgnoreFileChanges`, `Attach` |
+| `Integrated` | `ClaimAppDomain`, `IdentifyApplication`, `ApplyConfiguration`, `KeepMinimumOfThreads`, `InitializeHosting`, `IgnoreFileChanges`, `Attach` |
 
 As with ASP.NET Core's middleware, each step is around the ones after it, which it runs by calling `next`. So
 `OneAtATime` holds its lock until the rest is done, `CreateAppDomain` unloads its AppDomain if anything after it fails,
@@ -150,13 +150,13 @@ AppDomain take over before the last goes.
   `RequestWriter`). It calls `ProcessRequest` with a pointer to the buffer and an ID, a GC handle to the request's state.
   A body that came without a length, chunked over HTTP/1.1 or with no `Content-Length` over HTTP/2 or HTTP/3, which
   have no chunked coding, goes to ASP.NET with a `Content-Length`, in place of any `Transfer-Encoding`.
-- **Inside ASP.NET.** The .NET Framework side copies the request out and runs `HttpRuntime.ProcessRequest` with a
-  `SystemWebWorkerRequest`. The worker request buffers the response and calls the host's `Flush` once per flush, with
-  pointers into pinned arrays. The final flush is held back and sent with the end of the request, so a buffered
-  response costs one call back.
+- **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
+  `SystemWebWorkerRequest`, on the thread the host calls on, one of the library's own (see Threads). The worker request
+  buffers the response and calls the host's `Flush` once per flush, with pointers into pinned arrays. The final flush is
+  held back and sent with the end of the request, so a buffered response costs one call back.
 - **Back in the host.** The host copies each flush into pooled buffers and queues it on a bounded channel. The
-  middleware drains the channel into the response asynchronously, on another thread, so ASP.NET running the request
-  synchronously on the middleware's own thread can't deadlock against it.
+  middleware drains the channel into the response asynchronously, so a page that writes faster than its client reads
+  waits, on its own thread.
 
 The library supplies what IIS would otherwise:
 
@@ -278,6 +278,81 @@ for the browser's path, with the header that IIS's URL Rewrite module sends. But
 can't tell: an application at `/` may have a folder of the same name. What the library sends of itself, the redirect
 from a folder's URL to the one with a slash, is for the browser's path.
 
+### Threads
+
+A page holds its thread while its code runs, and most of that time it waits, for a database say. So an application's
+code runs on threads of the library's own (`ApplicationThreads`), and so does its start-up code, unless the application
+starts with the pipeline, which that is there to wait for. On any others it would hold something up.
+
+- **The server's** are what the middleware runs on, and with those in pages nothing else is served. On .NET 10, with two
+  processors and 100 pages at once that sleep for a second, an endpoint of the host's took 7 seconds to answer.
+- **.NET Framework's thread pool** is where IIS has ASP.NET run. In a .NET Framework process it is the server's too. And
+  the tasks that pages start run there, for which some wait, as with `client.GetStringAsync(url).Result`. What a thread
+  of the pool starts goes into a queue of that thread's, from which others take only once the queue for everything else
+  is empty. So with requests waiting in that one, no thread gets to the tasks the running ones wait for: with four
+  processors and twelve clients, pages like that were not answered at all. Besides, once there is a thread for each
+  processor, the pool adds one or two a second at best.
+
+A thread of the library's is there at once. One with nothing to run waits 20 seconds for something, and the last to
+begin waiting goes first, so there are about as many as the last while has needed. They are the process's, for all its
+applications. What runs on one has the execution context of whoever asked for that: so a page of an integrated
+application finds what the host's middleware has put in an `AsyncLocal`, `Activity.Current` say, and any page runs as
+whom the host impersonates. Only an application starts in no context, as it is not to start as the user whose request
+happens to be the first.
+
+How many requests may hold a thread at once is counted for each AppDomain (`HostSlot.TakeThreadAsync`), up to
+`MaxConcurrentThreads`. The other requests wait without a thread, and if the AppDomain begins to unload before it is
+their turn, they go on to the next one. With one count for the process, pages that hang in an AppDomain that is going
+would keep those of the next from running, and a recycle wouldn't help; nor would its warm-up (see Overlapped recycling)
+get a thread.
+
+The default, 100 per processor, is what .NET Framework's pool is limited to in IIS's classic pipeline. In its integrated
+one the limits are so high, 5,000 requests per processor, that what counts is how slowly the pool grows. With threads
+that are all there at once the limit has to count, as each takes memory: on .NET 10, the .NET Framework runtime commits
+the whole stack of a thread that enters it, which would be 1.5 MB, 1.6 GB for 1,000 waiting pages. In a 32-bit process
+such threads had taken all the address space at some 550 waiting pages, and the process ended. So they have half a
+megabyte, as IIS gives a thread in a 64-bit process, and 1,000 waiting pages take 0.6 GB. That is twice what IIS gives
+one in a 32-bit process, where the default is 500 at most. Processors are counted as ASP.NET counts them, those the
+process may run on, which on .NET Framework `Environment.ProcessorCount` doesn't.
+
+ASP.NET's own queue, in the classic pipeline, which this is, would hold requests back too: while fewer than 88 of the
+pool's threads per processor are free, or 76 for a client on the same computer, as under IIS each would take one. Here
+none does, so they go past that queue, to the method it hands its requests to (`HttpRuntime.ProcessRequestNow`).
+
+Its limit stays: as many requests may wait for a thread as `appRequestQueueLimit` lets wait in that queue, 5,000 by
+default, and the rest get 503. And one whose client gives up stops waiting. Without both, while an application's pages
+hung, 12,000 clients that each sent 50 KB and gave up left more than a gigabyte behind.
+
+An application can change the thread it runs on, for whatever runs there next. Under IIS the thread is put back; here
+the entry points of the .NET Framework side do that (`ApplicationThread`). A thread's name, for one, can be set only
+once. And after a page that impersonates a user and forgets to undo it, the next request would run as that user. ASP.NET
+itself sees to the culture and the principal.
+
+Some applications even abort the thread, to end a response as ASP.NET's own `Response.End()` does. ASP.NET cancels only
+its own aborts. Any other goes on at the end of each `catch`, however much that catches: it would leave the entry point
+for native code, which ends the process on .NET 10, and go through the host's code on .NET Framework. So the entry
+points cancel it, as IIS's does.
+
+Such an abort may also come too late: once the request has ended, from a thread that watches over it, say. On .NET
+Framework it strikes the thread as that waits for the next request, and ends it; what it has been given meanwhile goes
+to another. On .NET 10 the thread waits outside the .NET Framework runtime, and the abort comes once it calls in again,
+for whatever it runs next, a request of another application maybe. So the .NET Framework side marks a request as taken
+(`NativeRequestReader.Take`) before it hands it to ASP.NET. By that the host knows after an exception whether the
+request may go there again, on a new thread then. But an abort that comes after that still costs the request, and the
+application's `Thread.Abort` seems to wait for the thread meanwhile, up to the 20 seconds it idles. That is still to
+fix: `AbortThatComesTooLateCostsNoOtherRequest` fails now and then on .NET 10.
+
+An application that starts, or recycles, holds nothing else up either, however long it takes. Of the requests that find
+no AppDomain, one has it created, on one of these threads, and the others wait for that one without a thread
+(`GetHostAsync`). With a thread of the server's each, 64 requests for an application that was starting kept the server
+from taking any more for as long as it took. Nor does a request take a thread to find that there is no AppDomain to be
+had, after a failed start say: a busy site with a typo in its `web.config` had thousands within seconds.
+
+On .NET Framework's pool remains what follows an `await`, and the tasks. Each time ASP.NET comes up in an AppDomain it
+sets how many threads that pool starts without delay, for the whole process: one per processor. An application may have
+raised that, or a host on .NET Framework, and the step `KeepMinimumOfThreads` puts it back once the AppDomain has been
+created. While it is, the pool has ASP.NET's.
+
 ## Recycling
 
 ASP.NET unloads an AppDomain when `web.config`, `bin` or `App_Code` change. Calling a function pointer into an
@@ -320,8 +395,8 @@ creating it, which stays there until it unloads, it creates nothing, tells that 
 decided to unload it at all, and returns. The host looks again every 20 ms, without taking the lock, so other
 applications go on creating theirs under it; the application never moves to another ID. If the old one is still
 registered 10 seconds after the first attempt that found it, the request that waited gets 503, as a refused one does,
-and so does each request after it, at once, until the old one has gone; there is no back-off, as nothing failed. If
-the application stops meanwhile, it stops waiting.
+and so does each request after it, at once, until the old one has gone, for which the host looks once a second at most.
+If the application stops meanwhile, it stops waiting.
 
 A new AppDomain may also begin to leave the table as it is created, before its `NativeHost` is put in it: a change made
 while it was being created, a deployment's to `bin` say, or start-up code that unloads it, has ASP.NET unload it at
@@ -629,5 +704,4 @@ These come from the spikes that led here.
 
 - **Streaming.** Request bodies are read whole before ASP.NET sees them, and a file response is held in memory until
   the next flush.
-- **Threads.** ASP.NET runs the synchronous part of a request on the server's thread-pool thread, as under ISAPI.
 - **Unsupported:** Windows authentication, client certificates, and most server variables.

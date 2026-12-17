@@ -1,0 +1,124 @@
+using System;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Threading;
+
+namespace Alethic.AspNetCore.SystemWeb.Shim;
+
+/// <summary>
+/// The thread the host calls an entry point on, as it was before an application's code has run on it. The host has others run
+/// there afterwards, and an application may have changed it: one that names it, say, could not do so a second time. Under IIS
+/// the thread pool sees to that.
+/// </summary>
+readonly struct ApplicationThread
+{
+
+    static readonly FieldInfo? nameField = typeof(Thread).GetField("m_Name", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern IntPtr GetCurrentThread();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    static extern bool OpenThreadToken(IntPtr thread, TokenAccessLevels access, bool openAsSelf, out IntPtr token);
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    static extern bool SetThreadToken(IntPtr thread, IntPtr token);
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    static extern bool RevertToSelf();
+
+    readonly Thread thread;
+    readonly string? name;
+    readonly ThreadPriority priority;
+    readonly bool isBackground;
+
+    // of whom the host impersonates; 0 for nobody
+    readonly IntPtr token;
+
+    ApplicationThread(Thread thread)
+    {
+        this.thread = thread;
+        name = thread.Name;
+        priority = thread.Priority;
+        isBackground = thread.IsBackground;
+        if (!OpenThreadToken(GetCurrentThread(), TokenAccessLevels.Impersonate, true, out token))
+            token = IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// For the beginning of an entry point. Cancels an abort that an application has asked for since the last request on this
+    /// thread ended: it is not for this one. Throws nothing.
+    /// </summary>
+    public static ApplicationThread Enter()
+    {
+        CancelAbort();
+        return new ApplicationThread(Thread.CurrentThread);
+    }
+
+    /// <summary>
+    /// For the <c>catch</c> of an entry point: ends an abort that the application has made of the thread itself, as IIS's entry
+    /// point does. Some do to end a response. ASP.NET cancels only its own, <c>Response.End()</c>'s say. Any other goes on at the
+    /// end of each <c>catch</c>, into native code from here, and on .NET Framework through the host's code after that. Throws
+    /// nothing.
+    /// </summary>
+    public static void CancelAbort()
+    {
+        try
+        {
+            if ((Thread.CurrentThread.ThreadState & ThreadState.AbortRequested) != 0)
+                Thread.ResetAbort();
+        }
+        catch (ThreadStateException)
+        {
+            // cancelled since
+        }
+    }
+
+    /// <summary>
+    /// For the <c>finally</c> of an entry point: has the thread be as it was. ASP.NET sees to the culture and the principal
+    /// itself. Throws nothing.
+    /// </summary>
+    public void Leave()
+    {
+        // one that has impersonated somebody, and not undone it, would have whatever runs here next do it as them
+        if (token == IntPtr.Zero)
+        {
+            StopImpersonating();
+        }
+        else
+        {
+            if (!SetThreadToken(IntPtr.Zero, token))
+                StopImpersonating();
+
+            CloseHandle(token);
+        }
+
+        try
+        {
+            if (thread.Name != name)
+                nameField?.SetValue(thread, name);
+
+            if (thread.Priority != priority)
+                thread.Priority = priority;
+
+            if (thread.IsBackground != isBackground)
+                thread.IsBackground = isBackground;
+        }
+        catch
+        {
+            // as it is, then
+        }
+    }
+
+    static void StopImpersonating()
+    {
+        // as .NET Framework does in this case, which has no cause anybody knows
+        if (!RevertToSelf())
+            Environment.FailFast("A thread that an ASP.NET application has run on can't stop impersonating.");
+    }
+
+}

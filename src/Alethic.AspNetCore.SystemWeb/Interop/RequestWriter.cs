@@ -16,9 +16,10 @@ namespace Alethic.AspNetCore.SystemWeb.Interop;
 
 /// <summary>
 /// Lays a request out in the binary form the .NET Framework side's <c>NativeRequestReader</c> reads. Layout,
-/// little-endian: <c>int</c> string count; each string as <c>int</c> length in chars then UTF-16 chars (method, path,
-/// query string, raw URL, protocol, local address, remote address, then header name and value pairs); <c>int</c>
-/// local port, remote port and is-HTTPS; <c>int</c> body length (-1 for none) then the body.
+/// little-endian: an <c>int</c> for that side to set, see <see cref="IsTaken"/>; <c>int</c> string count; each string as
+/// <c>int</c> length in chars then UTF-16 chars (method, path, query string, raw URL, protocol, local address, remote
+/// address, then header name and value pairs); <c>int</c> local port, remote port and is-HTTPS; <c>int</c> body length (-1
+/// for none) then the body.
 /// </summary>
 static class RequestWriter
 {
@@ -102,7 +103,7 @@ static class RequestWriter
                 strings.AddRange(["X-Forwarded-Host", request.Headers["Host"].ToString()]);
         }
 
-        var length = 4 + strings.Sum(s => 4 + s.Length * 2) + 12 + 4 + (body?.Length ?? 0);
+        var length = 4 + 4 + strings.Sum(s => 4 + s.Length * 2) + 12 + 4 + (body?.Length ?? 0);
         var buffer = ArrayPool<byte>.Shared.Rent(length);
         var span = buffer.AsSpan(0, length);
         var offset = 0;
@@ -113,6 +114,7 @@ static class RequestWriter
             offset += 4;
         }
 
+        WriteInt(span, 0);
         WriteInt(span, strings.Count);
         foreach (var s in strings)
         {
@@ -129,6 +131,12 @@ static class RequestWriter
 
         return (buffer, length);
     }
+
+    /// <summary>
+    /// Whether ASP.NET has got a request that was handed over in <paramref name="buffer"/>, and so sees to its end, even if the
+    /// call that did that has thrown.
+    /// </summary>
+    public static bool IsTaken(byte[] buffer) => BinaryPrimitives.ReadInt32LittleEndian(buffer) != 0;
 
     /// <summary>
     /// Formats an address as IIS reports it. A dual-mode socket, which Kestrel opens for <c>*</c>, <c>+</c> or a host
