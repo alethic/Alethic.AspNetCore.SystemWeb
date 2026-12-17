@@ -116,8 +116,8 @@ sealed class SystemWebMiddleware
 
     /// <summary>
     /// Calls into the application's current AppDomain. Returns 1 accepted, 0 refused (the application has stopped,
-    /// every AppDomain tried was going, or an attempt to create one failed moments ago), -1 failed (creating an
-    /// AppDomain, or the call). ASP.NET runs the synchronous part of the request on this thread.
+    /// every AppDomain tried was going, there was none to call yet, or an attempt to create one failed moments ago), -1
+    /// failed (creating an AppDomain, or the call). ASP.NET runs the synchronous part of the request on this thread.
     /// </summary>
     unsafe int Dispatch(RequestState state, byte[] buffer, int length)
     {

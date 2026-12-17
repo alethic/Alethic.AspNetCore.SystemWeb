@@ -20,7 +20,8 @@
 [Bb]uild/
 bld/
 [Bb]in/
-# not build output: a folder of the test site, which the tests check is never served
+# not build output: folders of the test site, which the tests check are never served
+!src/Alethic.AspNetCore.SystemWeb.Tests/TestSite/bin/
 !src/Alethic.AspNetCore.SystemWeb.Tests/TestSite/folder/bin/
 [Oo]bj/
 

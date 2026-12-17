@@ -3,10 +3,10 @@
 Serve classic ASP.NET (System.Web) applications from Kestrel, in-process, without IIS or HTTP.sys, on .NET
 Framework 4.8 and on .NET 10.
 
-Web Forms pages, handlers, session state, `web.config` and `bin` need no changes; the library adds only a small
-assembly of its own to `bin`. Every request under the application's path runs through the classic ASP.NET pipeline,
-in the same process as Kestrel. On .NET Framework 4.8 that is the application's own runtime; on .NET 10, it loads the
-.NET Framework runtime into the process beside .NET 10.
+Web Forms pages, handlers, session state, `web.config` and `bin` stay as they are: the library writes nothing into the
+application's folder. Every request under the application's path runs through the classic ASP.NET pipeline, in the
+same process as Kestrel. On .NET Framework 4.8 that is the application's own runtime; on .NET 10, it loads the .NET
+Framework runtime into the process beside .NET 10.
 
 ## Usage
 
@@ -30,9 +30,10 @@ new WebHostBuilder()
     .Run();
 ```
 
-`MapSystemWeb` takes a virtual path (`/`, or for example `/legacy`) and the application's folder. It writes its
-own small .NET Framework assembly, `Alethic.AspNetCore.SystemWeb.Shim.dll`, and its `.pdb` into the application's `bin`
-folder at startup, and again before each new AppDomain, should a deployment have removed or replaced them.
+`MapSystemWeb` takes a virtual path (`/`, or for example `/legacy`) and the application's folder. ASP.NET loads the
+library's own small .NET Framework assembly, `Alethic.AspNetCore.SystemWeb.Shim.dll`, from the `systemweb` folder that building or
+publishing the host puts beside it. As under IIS, the application keeps one ASP.NET app ID, made from its folder and
+virtual path, through every recycle and restart, so ASP.NET reuses what it compiled.
 
 Give the folder as an absolute path, such as `Path.Combine(AppContext.BaseDirectory, "site")`: a relative one is
 resolved against the process's current directory, not the content root, and a Windows service's is
@@ -55,10 +56,9 @@ the path ASP.NET gets.
 - On .NET 10, CET hardware shadow stacks off, because the .NET Framework runtime is not compatible with them. This
   package sets `<CetCompat>false</CetCompat>` in the application that references it, unless the application sets it
   itself.
-- Write access to the application's `bin` folder for the host's account, or to the application's folder if it has no
-  `bin`, at the first start and after each upgrade. Where `bin` must stay read-only, put
-  `Alethic.AspNetCore.SystemWeb.Shim.dll` and its `.pdb` in it beforehand, the same as those in the `systemweb` folder
-  beside the host: identical files are left alone.
+- The `systemweb` folder beside the host. Earlier versions copied `Alethic.AspNetCore.SystemWeb.Shim.dll` and its `.pdb` into
+  the application's `bin`; they are no longer used, and can be deleted.
+- Full trust: an application set to partial trust fails to start.
 
 ## Limits
 

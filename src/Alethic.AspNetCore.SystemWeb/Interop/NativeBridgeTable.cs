@@ -16,6 +16,36 @@ struct NativeBridgeTable
 {
 
     /// <summary>
+    /// <see cref="CreateHost"/>: the AppDomain is created, and its table filled in.
+    /// </summary>
+    public const int Created = 0;
+
+    /// <summary>
+    /// <see cref="CreateHost"/>: the AppDomain is created, and its table filled in, but ASP.NET could not initialize the
+    /// application, which it reports to the AppDomain's requests until it unloads the AppDomain itself.
+    /// </summary>
+    public const int NotInitialized = 1;
+
+    /// <summary>
+    /// <see cref="CreateHost"/>: nothing was created, as an AppDomain is still registered under the app ID.
+    /// </summary>
+    public const int StillRegistered = 2;
+
+    /// <summary>
+    /// <see cref="CreateHost"/>: an AppDomain was created, but ASP.NET began to unload it as it was created, before its
+    /// <c>NativeHost</c> could be put in it; it was let go.
+    /// </summary>
+    public const int Abandoned = 3;
+
+    /// <summary>
+    /// <see cref="CreateHost"/>: as <see cref="NotInitialized"/>, but ASP.NET failed early, as it initialized the
+    /// AppDomain's hosting, on the application's configuration mostly: <c>web.config</c> does not parse, say. ASP.NET
+    /// unloads such an AppDomain as soon as it has answered a request with the error, and the next fails the same way
+    /// until the application is fixed.
+    /// </summary>
+    public const int HostingInitFailed = 4;
+
+    /// <summary>
     /// Host: <c>void (long request, int status, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest)</c>.
     /// Headers are names and values, alternating, sent with the first flush only; each is its length in chars as two
     /// chars, high half first, then its chars, so a value can hold any character. A negative status, with
@@ -52,16 +82,18 @@ struct NativeBridgeTable
     public IntPtr Log;
 
     /// <summary>
-    /// .NET Framework: <c>int (char* physicalPath, char* virtualPath, NativeHostTable* host)</c>. Creates an ASP.NET
-    /// AppDomain and fills in its table. Returns 0; 1 if ASP.NET could not initialize the application, which it then
-    /// reports to the AppDomain's requests until it unloads the AppDomain itself; or a failing HRESULT, with whatever
+    /// .NET Framework: <c>int (char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>. Creates an
+    /// ASP.NET AppDomain under the application's app ID, which every AppDomain of the application shares, and fills in
+    /// its table. Returns <see cref="Created"/>, <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an
+    /// AppDomain the host can call; <see cref="StillRegistered"/> or <see cref="Abandoned"/>, for none, in which case
+    /// nothing used the table but its token, and the same table may be passed again; or a failing HRESULT, with whatever
     /// the attempt created already unloading.
     /// </summary>
     public IntPtr CreateHost;
 
     /// <summary>
-    /// .NET Framework: <c>void (long hostToken)</c>. Starts unloading an ASP.NET AppDomain; <see cref="HostUnloaded"/>
-    /// follows once its requests have finished.
+    /// .NET Framework: <c>void (long hostToken)</c>. Starts unloading the ASP.NET AppDomain created with that token's
+    /// table, whatever else its app ID names by now; <see cref="HostUnloaded"/> follows once its requests have finished.
     /// </summary>
     public IntPtr StopHost;
 

@@ -128,6 +128,24 @@ public sealed class SiteHost : IAsyncDisposable
         return site;
     }
 
+    /// <summary>
+    /// Has ASP.NET wait out file changes in a copy of the test site for <paramref name="seconds"/> before it takes an
+    /// AppDomain it has decided to unload out of ApplicationManager's table, as httpRuntime's
+    /// <c>waitChangeNotification</c> (for another change, after each) and <c>maxWaitChangeNotification</c> (in all, after
+    /// the first) say. For an application not yet started, so its first AppDomain has it.
+    /// </summary>
+    public static void WaitOutChanges(string site, int seconds)
+    {
+        const string Default = "<httpRuntime targetFramework=\"4.8\" />";
+
+        var file = Path.Combine(site, "web.config");
+        var config = File.ReadAllText(file);
+        if (!config.Contains(Default))
+            throw new InvalidOperationException($"The test site's web.config no longer has {Default}.");
+
+        File.WriteAllText(file, config.Replace(Default, $"<httpRuntime targetFramework=\"4.8\" waitChangeNotification=\"{seconds}\" maxWaitChangeNotification=\"{seconds}\" />"));
+    }
+
     static void Copy(string source, string target)
     {
         Directory.CreateDirectory(target);

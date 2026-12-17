@@ -6,8 +6,8 @@ Framework 4.8 and on .NET 10.
 [![Build](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/actions/workflows/Alethic.AspNetCore.SystemWeb.yml/badge.svg)](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/actions/workflows/Alethic.AspNetCore.SystemWeb.yml)
 [![NuGet](https://img.shields.io/nuget/v/Alethic.AspNetCore.SystemWeb.svg)](https://www.nuget.org/packages/Alethic.AspNetCore.SystemWeb)
 
-Web Forms pages, handlers, session state, `web.config` and `bin` need no changes; the library adds only a small
-assembly of its own to `bin`. It maps the application onto an ASP.NET Core pipeline, and every request under its path
+Web Forms pages, handlers, session state, `web.config` and `bin` stay exactly as they are: the library writes nothing
+into the application's folder. It maps the application onto an ASP.NET Core pipeline, and every request under its path
 runs through the classic ASP.NET pipeline, in the same process as Kestrel:
 
 - **On .NET Framework 4.8**, Kestrel 2.3 runs in the application's own runtime, and ASP.NET in an AppDomain beside it.
@@ -49,6 +49,9 @@ Give the folder as an absolute path, such as `Path.Combine(AppContext.BaseDirect
 resolved against the process's current directory, not the content root, and a Windows service's is
 `C:\Windows\System32`.
 
+As under IIS, an application keeps one ASP.NET app ID, made from its folder and virtual path, through every recycle
+and every restart of the host, so ASP.NET reuses what it compiled into Temporary ASP.NET Files.
+
 Each mapping takes every request under its path, as ASP.NET answers them all, 404s included, so nothing added to the
 pipeline after it sees one. Map a nested path before its parent, and `/` last: `MapSystemWeb` refuses a mapping under
 one made before it on the same pipeline, and any on a branch made after `/` was mapped, as none would ever get a
@@ -70,11 +73,11 @@ gets.
   hardware shadow stacks, and the .NET Framework runtime is not: Windows would end the process the first time .NET
   Framework caught an exception. The package sets `<CetCompat>false</CetCompat>` in the referencing application unless
   it sets it itself, and the library refuses to start, with that advice, if shadow stacks are on.
-- **Write access to the application's `bin`** for the host's account, or to the application's folder if it has no
-  `bin`, at the first start and after each upgrade of the package. The library writes
-  `Alethic.AspNetCore.SystemWeb.Shim.dll` and its `.pdb` there, from the `systemweb` folder beside the host, whenever
-  they differ. Where `bin` must stay read-only, put both files in it beforehand: identical files are left alone, and a
-  `.pdb` that can't be written costs only line numbers in that assembly's stack traces.
+- **The `systemweb` folder beside the host**, which building or publishing the host puts there. ASP.NET loads the
+  library's own .NET Framework assembly, `Alethic.AspNetCore.SystemWeb.Shim.dll`, from it. Earlier versions of the library copied
+  that assembly and its `.pdb` into the application's `bin`; they are no longer used, and can be deleted.
+- **Full trust.** An application set to partial trust (`<trust level="Medium" />`, say) fails to start: ASP.NET then
+  lets no assembly from outside the application's folder load.
 - The application runs in the host process's bitness.
 
 ## What the classic pipeline cannot do

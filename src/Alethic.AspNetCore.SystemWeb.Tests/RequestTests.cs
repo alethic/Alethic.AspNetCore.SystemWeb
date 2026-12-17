@@ -256,24 +256,24 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     }
 
     /// <summary>
-    /// What the test site's files in <c>App_Data</c> and <c>folder\bin</c> hold.
+    /// What the test site's files in <c>App_Data</c>, <c>bin</c> and <c>folder\bin</c> hold.
     /// </summary>
     const string HiddenMarker = "hidden-segment-marker";
 
     [Theory]
-    [InlineData("/bin/Alethic.AspNetCore.SystemWeb.Shim.dll", @"bin\Alethic.AspNetCore.SystemWeb.Shim.dll", HttpStatusCode.NotFound)]
-    [InlineData("/BIN/Alethic.AspNetCore.SystemWeb.Shim.dll", @"bin\Alethic.AspNetCore.SystemWeb.Shim.dll", HttpStatusCode.NotFound)]
+    [InlineData("/bin/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/BIN/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/App_Data/secret.txt", @"App_Data\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/folder/bin/secret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/folder/BIN/secret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
-    [InlineData("/bin%5CAlethic.AspNetCore.SystemWeb.Shim.dll", @"bin\Alethic.AspNetCore.SystemWeb.Shim.dll", HttpStatusCode.NotFound)]
-    [InlineData("/BIN%5cAlethic.AspNetCore.SystemWeb.Shim.dll", @"bin\Alethic.AspNetCore.SystemWeb.Shim.dll", HttpStatusCode.NotFound)]
+    [InlineData("/bin%5Csecret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/BIN%5csecret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/App_Data%5Csecret.txt", @"App_Data\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/folder%5Cbin%5Csecret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/folder/bin%5Csecret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
-    [InlineData("/folder%5C..%5Cbin%5CAlethic.AspNetCore.SystemWeb.Shim.dll", @"bin\Alethic.AspNetCore.SystemWeb.Shim.dll", HttpStatusCode.NotFound)]
-    [InlineData("/bin./Alethic.AspNetCore.SystemWeb.Shim.dll", @"bin\Alethic.AspNetCore.SystemWeb.Shim.dll", HttpStatusCode.NotFound)]
-    [InlineData("/bin::$INDEX_ALLOCATION/Alethic.AspNetCore.SystemWeb.Shim.dll", @"bin\Alethic.AspNetCore.SystemWeb.Shim.dll", HttpStatusCode.NotFound)]
+    [InlineData("/folder%5C..%5Cbin%5Csecret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/bin./secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/bin::$INDEX_ALLOCATION/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/web.config", "web.config", HttpStatusCode.Forbidden)]
     public async Task ProtectedPathsAreNotServed(string path, string file, HttpStatusCode expected)
     {
@@ -284,7 +284,17 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
 
         Assert.Equal(expected, response.StatusCode);
         Assert.DoesNotContain(HiddenMarker, Encoding.UTF8.GetString(body));
-        Assert.False(body.Length >= 2 && body[0] == 'M' && body[1] == 'Z', $"{path} served an executable.");
+    }
+
+    [Fact]
+    public async Task LibraryIsFoundByNameInTheFileTheHostLoaded()
+    {
+        // ASP.NET's AppDomain looks for an assembly by name only in the GAC and in the site's bin, which the library leaves
+        // alone; its own handler answers, with the file in the systemweb folder beside the host
+        var text = await host.Client.GetStringAsync("/ShimByName.aspx");
+
+        var expected = Path.Combine(AppContext.BaseDirectory, "systemweb", "Alethic.AspNetCore.SystemWeb.Shim.dll");
+        Assert.Equal(Path.GetFullPath(expected), Lines.Get(text, "location"), ignoreCase: true);
     }
 
     [Theory]

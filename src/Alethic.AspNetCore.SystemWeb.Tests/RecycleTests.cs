@@ -65,6 +65,23 @@ public sealed class RecycleTests
     }
 
     [Fact]
+    public async Task RecycledApplicationKeepsItsAppIdAndCodegenFolder()
+    {
+        await using var host = await SiteHost.StartAsync();
+        var before = await host.Client.GetStringAsync("/Echo.aspx");
+
+        var file = Path.Combine(host.SitePath, "web.config");
+        File.WriteAllText(file, File.ReadAllText(file).Replace("hello from web.config", "edited"));
+
+        var after = await WaitForAsync(host, "/Echo.aspx", text => Lines.Get(text, "greeting") == "edited");
+
+        // a new AppDomain under the application's one app ID, as under IIS, so ASP.NET reuses what it compiled before
+        Assert.NotEqual(Lines.Get(before, "appDomain"), Lines.Get(after, "appDomain"));
+        Assert.Equal(Lines.Get(before, "appId"), Lines.Get(after, "appId"));
+        Assert.Equal(Lines.Get(before, "codegenDir"), Lines.Get(after, "codegenDir"));
+    }
+
+    [Fact]
     public async Task RequestRunningInTheOldAppDomainCompletes()
     {
         await using var host = await SiteHost.StartAsync();
@@ -105,21 +122,6 @@ public sealed class RecycleTests
         var percent = await host.Client.GetAsync("/a%2541");
         Assert.Equal(HttpStatusCode.MovedPermanently, percent.StatusCode);
         Assert.Equal("/a%2541/", percent.Headers.Location?.OriginalString);
-    }
-
-    [Fact]
-    public async Task ShimRemovedFromBinIsPutBackWithoutFailures()
-    {
-        await using var host = await SiteHost.StartAsync();
-        var before = await host.Client.GetStringAsync("/Echo.aspx");
-
-        // as a deployment that mirrors its build output into bin would; the change recycles the application
-        var shim = Path.Combine(host.SitePath, "bin", "Alethic.AspNetCore.SystemWeb.Shim.dll");
-        File.Delete(shim);
-
-        await WaitForAsync(host, "/Echo.aspx", text => Lines.Get(text, "appDomain") != Lines.Get(before, "appDomain"));
-
-        Assert.True(File.Exists(shim), "The library did not put its assembly back in bin.");
     }
 
     /// <summary>

@@ -51,6 +51,57 @@ public static class Hold
 ";
 
     /// <summary>
+    /// App_Code whose <c>AppInitialize</c>, in every AppDomain, writes <c>App_Data\created-</c> and the AppDomain's ID,
+    /// waits while <c>App_Data\hold</c> exists, and then starts a shutdown that takes the AppDomain out of
+    /// ApplicationManager's table before <c>CreateObject</c> returns, as start-up code that changes what ASP.NET watches
+    /// would: the library lets each such AppDomain go, and tries again. <c>App_Data\unloaded-</c> and the ID follow when
+    /// one unloads.
+    /// </summary>
+    const string HoldingLeavingAppInitialize = @"
+using System;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Web;
+using System.Web.Hosting;
+
+public static class Leave
+{
+    public static void AppInitialize()
+    {
+        string data = Path.Combine(HttpRuntime.AppDomainAppPath, ""App_Data"");
+        string id = AppDomain.CurrentDomain.Id.ToString();
+        File.WriteAllText(Path.Combine(data, ""created-"" + id), """");
+        AppDomain.CurrentDomain.DomainUnload += delegate
+        {
+            try
+            {
+                File.WriteAllText(Path.Combine(data, ""unloaded-"" + id), """");
+            }
+            catch
+            {
+            }
+        };
+
+        while (File.Exists(Path.Combine(data, ""hold"")))
+            Thread.Sleep(50);
+
+        object environment = typeof(HostingEnvironment).GetField(""_theHostingEnvironment"", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+        ManualResetEvent locked = new ManualResetEvent(false);
+        new Thread(delegate ()
+        {
+            lock (environment)
+            {
+                locked.Set();
+                HttpRuntime.UnloadAppDomain();
+            }
+        }).Start();
+        locked.WaitOne();
+    }
+}
+";
+
+    /// <summary>
     /// A <c>Global.asax</c> whose <c>Application_End</c>, which ASP.NET runs just before it unloads the AppDomain, adds
     /// the AppDomain's ID to <c>App_Data\ended.txt</c>. Not part of the test site: every AppDomain would compile it
     /// while it is created, and AppDomains are created one at a time.
@@ -99,8 +150,8 @@ public static class Hold
         Assert.Equal("/legacy/Echo.aspx?from=redirect", redirect.Headers.Location?.OriginalString);
 
         Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/Echo.aspx")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/legacy/bin/Alethic.AspNetCore.SystemWeb.Shim.dll")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/legacy/bin%5CAlethic.AspNetCore.SystemWeb.Shim.dll")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/legacy/bin/secret.txt")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await host.Client.GetAsync("/legacy/bin%5Csecret.txt")).StatusCode);
     }
 
     [Fact]
@@ -190,6 +241,69 @@ public static class Hold
     }
 
     [Fact]
+    public async Task StoppingEndsTheAttemptsToCreateAnAppDomain()
+    {
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            options.StartImmediately = false;
+            options.ShutdownTimeout = TimeSpan.FromSeconds(2);
+        }, shutdownTimeout: TimeSpan.FromSeconds(1));
+
+        var data = Path.Combine(host.SitePath, "App_Data");
+        var hold = Path.Combine(data, "hold");
+        File.WriteAllText(hold, "");
+        Directory.CreateDirectory(Path.Combine(host.SitePath, "App_Code"));
+        File.WriteAllText(Path.Combine(host.SitePath, "App_Code", "Leave.cs"), HoldingLeavingAppInitialize);
+
+        // the first request creates an AppDomain, which AppInitialize holds up, and which then leaves ASP.NET's table as
+        // it is created: the library would let it go and create another at once, a few times
+        var request = host.Client.GetAsync("/static.html");
+        try
+        {
+            Assert.True(await WaitUntilAsync(() => Directory.GetFiles(data, "created-*").Length > 0 || request.IsCompleted, TimeSpan.FromSeconds(60)), "AppInitialize did not start within 60 seconds.");
+            Assert.False(request.IsCompleted, "The request ended before AppInitialize started.");
+
+            // the application stops while that AppDomain is still being created, and waits for it only so long
+            await host.StopAsync();
+            Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning", StringComparison.Ordinal) && entry.Contains("still being created"));
+        }
+        finally
+        {
+            File.Delete(hold);
+        }
+
+        // the AppDomain held up is let go once created, and the application, stopped, creates no other after it. Each
+        // created is waited for to unload, then a while longer for another to appear
+        var created = 0;
+        var unchanged = Stopwatch.StartNew();
+        var waiting = Stopwatch.StartNew();
+        while (unchanged.Elapsed < TimeSpan.FromSeconds(3) || Directory.GetFiles(data, "unloaded-*").Length < created)
+        {
+            var count = Directory.GetFiles(data, "created-*").Length;
+            if (count != created)
+            {
+                created = count;
+                unchanged.Restart();
+            }
+
+            Assert.True(waiting.Elapsed < TimeSpan.FromSeconds(60), $"{created} AppDomain(s) created, of which {Directory.GetFiles(data, "unloaded-*").Length} unloaded, after 60 seconds.");
+            await Task.Delay(100);
+        }
+
+        Assert.Equal(1, created);
+        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("times in a row"));
+
+        try
+        {
+            await request;
+        }
+        catch (HttpRequestException)
+        {
+            // the server closed the connection as it stopped
+        }
+    }
+
+    [Fact]
     public async Task ApplicationThatCannotStartFailsAtStartup()
     {
         var log = new LogCapture();
@@ -213,15 +327,35 @@ public static class Hold
         var log = new LogCapture();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SiteHost.StartAsync(configure: options =>
         {
-            // before the application starts: an unclosed element, so the AppDomain fails before ASP.NET has looked in bin
+            // before the application starts: an unclosed element, which ASP.NET reports as it initializes the application
             var file = Path.Combine(options.PhysicalPath, "web.config");
             File.WriteAllText(file, File.ReadAllText(file).Replace("</system.web>", ""));
+        }, log: log));
+
+        Assert.Contains("could not initialize", error.Message);
+
+        // the log has ASP.NET's error, and tells of no request: none ever reaches the application
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("ConfigurationErrorsException"));
+        Assert.DoesNotContain(log.Entries, entry => entry.Contains("requests"));
+    }
+
+    [Fact]
+    public async Task ApplicationThatCannotLoadTheLibraryFailsAtStartup()
+    {
+        var log = new LogCapture();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SiteHost.StartAsync(configure: options =>
+        {
+            // before the application starts: partial trust, in which its AppDomain may not load the library from
+            // outside the site's folder
+            var file = Path.Combine(options.PhysicalPath, "web.config");
+            var config = File.ReadAllText(file);
+            File.WriteAllText(file, config.Insert(config.IndexOf("<system.web>", StringComparison.Ordinal) + "<system.web>".Length, "<trust level=\"Medium\" />"));
         }, log: log));
 
         Assert.Contains("Creating the ASP.NET AppDomain", error.Message);
 
         // the log has the failure, and tells of no request: none ever reaches the application
-        Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain"));
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain") && entry.Contains("SecurityException"));
         Assert.DoesNotContain(log.Entries, entry => entry.Contains("requests"));
     }
 

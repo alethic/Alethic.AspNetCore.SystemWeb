@@ -28,7 +28,7 @@ public sealed unsafe class HostSlotTests
         ReleaseEntry release = () => retired = slot.Retire();
         slot.Table->Release = Marshal.GetFunctionPointerForDelegate(release);
 
-        // a request the AppDomain refused, as it does once ASP.NET has decided to unload it
+        // a request the AppDomain refused, as it does once ASP.NET has begun to stop its NativeHost
         Assert.True(slot.TryEnter());
         slot.MarkRetired();
         slot.Exit();

@@ -91,4 +91,21 @@ static unsafe class HostCallbacks
             ((delegate* unmanaged[Stdcall]<int, char*, int, void>)log)(level, p, message.Length);
     }
 
+    /// <summary>
+    /// Logs <paramref name="text"/>, followed by <paramref name="exception"/> if there is one, throwing nothing: for a
+    /// catch in an entry point or a callback, which nothing may escape into native code. The message is built inside
+    /// the guard, out of memory included, so callers pass a literal and a reference, which allocate nothing.
+    /// </summary>
+    public static void TryLog(int level, string text, Exception? exception = null)
+    {
+        try
+        {
+            Log(level, exception == null ? text : text + exception);
+        }
+        catch
+        {
+
+        }
+    }
+
 }

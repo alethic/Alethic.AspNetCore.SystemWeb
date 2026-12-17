@@ -19,15 +19,16 @@ public sealed class BrokenSiteTests
 {
 
     [Fact]
-    public async Task UnreadableWebConfigGets503sBetweenAttemptsUntilFixed()
+    public async Task AppDomainThatCannotLoadTheLibraryGets503sBetweenAttemptsUntilFixed()
     {
         await using var host = await SiteHost.StartAsync();
         Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/Ping.ashx")).StatusCode);
 
-        // an unclosed element: the next AppDomain fails before ASP.NET has looked in bin
+        // partial trust, in the application's own system.web: the next AppDomain may not load the library from outside
+        // the site's folder
         var file = Path.Combine(host.SitePath, "web.config");
         var original = File.ReadAllText(file);
-        File.WriteAllText(file, original.Replace("</system.web>", ""));
+        File.WriteAllText(file, original.Insert(original.IndexOf("<system.web>", StringComparison.Ordinal) + "<system.web>".Length, "<trust level=\"Medium\" />"));
 
         await WaitForStatusAsync(host, "/Ping.ashx", status => (int)status >= 500);
 
@@ -42,6 +43,41 @@ public sealed class BrokenSiteTests
         Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("requests get 503"));
 
         // the failure is answered, not thrown to the server, which would leave the request's state behind for good
+        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("unhandled exception was thrown by the application"));
+
+        File.WriteAllText(file, original);
+        await WaitForStatusAsync(host, "/Ping.ashx", status => status == HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task UnreadableWebConfigIsAnsweredByAspNetThenGets503sBetweenAttemptsUntilFixed()
+    {
+        await using var host = await SiteHost.StartAsync();
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/Ping.ashx")).StatusCode);
+
+        // an unclosed element: the next AppDomain starts, as the library needs nothing of the site's configuration, but
+        // ASP.NET cannot initialize the application, and answers with the error itself
+        var file = Path.Combine(host.SitePath, "web.config");
+        var original = File.ReadAllText(file);
+        File.WriteAllText(file, original.Replace("</system.web>", ""));
+
+        var failed = await WaitForStatusAsync(host, "/Ping.ashx", status => status == HttpStatusCode.InternalServerError);
+        Assert.Contains("web.config", await failed.Content.ReadAsStringAsync());
+        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning", StringComparison.Ordinal) && entry.Contains("answers its requests with the error"));
+
+        // ASP.NET unloads that AppDomain once it has answered, and the next would fail the same way: so for a while
+        // requests get 503 at once, rather than each creating another AppDomain
+        var appId = host.Log.AppId;
+        var created = host.Log.EntriesFor(appId).Count(entry => entry.Contains(" up for "));
+        var statuses = new List<HttpStatusCode>();
+        for (var i = 0; i < 20; i++)
+            statuses.Add((await host.Client.GetAsync("/Ping.ashx")).StatusCode);
+
+        var list = string.Join(", ", statuses.Select(s => (int)s));
+        Assert.All(statuses, s => Assert.True(s is HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable, $"Statuses: {list}."));
+        Assert.True(statuses.Count(s => s == HttpStatusCode.InternalServerError) <= 2, $"Statuses: {list}.");
+        Assert.True(host.Log.EntriesFor(appId).Count(entry => entry.Contains(" up for ")) - created <= 1, $"AppDomains were created for {list}.");
+        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning", StringComparison.Ordinal) && entry.Contains("then requests get 503"));
         Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("unhandled exception was thrown by the application"));
 
         File.WriteAllText(file, original);

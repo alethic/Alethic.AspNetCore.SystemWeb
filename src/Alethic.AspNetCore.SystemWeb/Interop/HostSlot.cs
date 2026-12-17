@@ -45,6 +45,13 @@ sealed unsafe class HostSlot
     public bool InitializationFailed { get; set; }
 
     /// <summary>
+    /// Whether ASP.NET failed as early as it initialized the AppDomain's hosting, on the application's configuration
+    /// mostly, a <c>web.config</c> that does not parse say. <see cref="InitializationFailed"/> is set too. ASP.NET then
+    /// unloads the AppDomain as soon as it has answered a request with the error, and the next fails the same way.
+    /// </summary>
+    public bool HostingInitFailed { get; set; }
+
+    /// <summary>
     /// Completes when the AppDomain has unloaded.
     /// </summary>
     public Task Unloaded => unloaded.Task;

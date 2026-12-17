@@ -21,4 +21,7 @@
         Response.Write("body: " + reader.ReadToEnd() + "\n");
     Response.Write("greeting: " + System.Configuration.ConfigurationManager.AppSettings["Greeting"] + "\n");
     Response.Write("appDomain: " + AppDomain.CurrentDomain.Id + " " + HttpRuntime.AppDomainId + "\n");
+    Response.Write("appId: " + HttpRuntime.AppDomainAppId + "\n");
+    Response.Write("codegenDir: " + HttpRuntime.CodegenDir + "\n");
+    Response.Write("shutdownReason: " + System.Web.Hosting.HostingEnvironment.ShutdownReason + "\n");
 %>

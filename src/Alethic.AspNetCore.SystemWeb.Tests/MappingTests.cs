@@ -115,16 +115,20 @@ public sealed class MappingTests
         try
         {
             // ASP.NET Core tries the mappings in order, and the first takes every request under its path
+            var log = new LogCapture();
+            var accepted = "";
             var error = await FailsToStartAsync<InvalidOperationException>((app, site) =>
             {
+                accepted = site;
                 app.MapSystemWeb(first, site, OnFirstRequest);
                 app.MapSystemWeb(second, other, OnFirstRequest);
-            });
+            }, log);
             Assert.Contains($"at {second}:", error.Message);
             Assert.Contains($"the one at {first},", error.Message);
 
-            // refused before anything started: nothing was written to its bin
-            Assert.False(Directory.Exists(Path.Combine(other, "bin")), "The refused application was started.");
+            // refused before anything started: the log names each application that starts, by its folder
+            Assert.Contains(log.Entries, entry => Names(entry, accepted));
+            Assert.DoesNotContain(log.Entries, entry => Names(entry, other));
         }
         finally
         {
@@ -139,18 +143,22 @@ public sealed class MappingTests
         try
         {
             // nothing added after / gets a request, a branch of the pipeline included
+            var log = new LogCapture();
+            var accepted = "";
             await FailsToStartAsync<InvalidOperationException>((app, site) =>
             {
+                accepted = site;
                 app.MapSystemWeb("/", site, OnFirstRequest);
                 app.MapWhen(context => context.Request.Headers.ContainsKey("X-Other"), branch => branch.MapSystemWeb("/", other, OnFirstRequest));
-            });
+            }, log);
             await FailsToStartAsync<InvalidOperationException>((app, site) =>
             {
                 app.MapSystemWeb("/", site, OnFirstRequest);
                 app.Map("/other", branch => branch.MapSystemWeb("/", other, OnFirstRequest));
-            });
+            }, log);
 
-            Assert.False(Directory.Exists(Path.Combine(other, "bin")), "A refused application was started.");
+            Assert.Contains(log.Entries, entry => Names(entry, accepted));
+            Assert.DoesNotContain(log.Entries, entry => Names(entry, other));
         }
         finally
         {
@@ -217,13 +225,18 @@ public sealed class MappingTests
     static void OnFirstRequest(SystemWebApplicationOptions options) => options.StartImmediately = false;
 
     /// <summary>
-    /// Asserts that a host with what <paramref name="map"/> maps fails to start with <typeparamref name="T"/>; one that
-    /// starts all the same is stopped.
+    /// Whether a log entry names an application's folder.
     /// </summary>
-    static Task<T> FailsToStartAsync<T>(Action<IApplicationBuilder, string> map) where T : Exception =>
+    static bool Names(string entry, string folder) => folder.Length > 0 && entry.IndexOf(folder, StringComparison.OrdinalIgnoreCase) >= 0;
+
+    /// <summary>
+    /// Asserts that a host with what <paramref name="map"/> maps fails to start with <typeparamref name="T"/>; one that
+    /// starts all the same is stopped. What the host logs goes to <paramref name="log"/> if one is given.
+    /// </summary>
+    static Task<T> FailsToStartAsync<T>(Action<IApplicationBuilder, string> map, LogCapture? log = null) where T : Exception =>
         Assert.ThrowsAsync<T>(async () =>
         {
-            await using var host = await SiteHost.StartAsync(map);
+            await using var host = await SiteHost.StartAsync(map, log: log);
         });
 
 }

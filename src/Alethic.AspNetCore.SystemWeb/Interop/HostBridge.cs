@@ -25,6 +25,12 @@ static unsafe class HostBridge
 
     static readonly object startLock = new object();
     static readonly ConcurrentDictionary<long, HostSlot> slots = new ConcurrentDictionary<long, HostSlot>();
+
+    // the slots of attempts that created nothing, which later attempts, of any application, take first: each holds native
+    // memory that is never freed. Never more than the most attempts ever under way at once, as only the attempt that
+    // holds a slot puts it back
+    static readonly ConcurrentStack<HostSlot> spares = new ConcurrentStack<HostSlot>();
+
     static NativeBridgeTable* table;
     static long nextToken;
     static volatile ILogger? logger;
@@ -72,26 +78,43 @@ static unsafe class HostBridge
     }
 
     /// <summary>
-    /// Creates an ASP.NET AppDomain for an application. One in which ASP.NET could not initialize the application is
-    /// created all the same, and <see cref="HostSlot.InitializationFailed"/> says so.
+    /// Creates an ASP.NET AppDomain for an application, under its app ID. One in which ASP.NET could not initialize the
+    /// application is created all the same, and <see cref="HostSlot.InitializationFailed"/> says so, and
+    /// <see cref="HostSlot.HostingInitFailed"/> whether ASP.NET unloads it after its first request. Returns
+    /// <c>null</c>, keeping nothing, when there is no AppDomain to call: while the application's last AppDomain is still
+    /// registered under the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created,
+    /// before its host could be put in it, when it is let go and <paramref name="abandoned"/> says so.
     /// </summary>
-    public static HostSlot CreateHost(string physicalPath, string virtualPath)
+    public static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, out bool abandoned)
     {
-        var slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
+        if (!spares.TryPop(out var slot))
+            slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
+
         slots[slot.Token] = slot;
 
         int hr;
         fixed (char* p = physicalPath)
         fixed (char* v = virtualPath)
-            hr = ((delegate* unmanaged[Stdcall]<char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, slot.Table);
+        fixed (char* a = appId)
+            hr = ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, a, slot.Table);
 
-        if (hr != 0 && hr != 1)
+        abandoned = hr == NativeBridgeTable.Abandoned;
+        if (abandoned || hr == NativeBridgeTable.StillRegistered)
+        {
+            // nothing knows the slot's token, and nothing used its table
+            slots.TryRemove(slot.Token, out _);
+            spares.Push(slot);
+            return null;
+        }
+
+        if (hr != NativeBridgeTable.Created && hr != NativeBridgeTable.NotInitialized && hr != NativeBridgeTable.HostingInitFailed)
         {
             slots.TryRemove(slot.Token, out _);
             throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
         }
 
-        slot.InitializationFailed = hr == 1;
+        slot.InitializationFailed = hr != NativeBridgeTable.Created;
+        slot.HostingInitFailed = hr == NativeBridgeTable.HostingInitFailed;
         return slot;
     }
 
