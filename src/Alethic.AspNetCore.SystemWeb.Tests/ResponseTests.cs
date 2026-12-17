@@ -218,13 +218,14 @@ public sealed class ResponseTests : IClassFixture<SharedSiteFixture>
         var deadline = Task.Delay(TimeSpan.FromSeconds(30));
         while (end == null || !received.ToString().EndsWith(end, StringComparison.Ordinal))
         {
-            var read = stream.ReadAsync(buffer, 0, buffer.Length);
-            if (await Task.WhenAny(read, deadline) != read)
-                throw new TimeoutException($"Waited 30 seconds for {(end == null ? "the server to close the connection" : "the end of the response")}, after: {received}");
-
             int count;
             try
             {
+                // throws at once on .NET Framework if the connection was reset before the call
+                var read = stream.ReadAsync(buffer, 0, buffer.Length);
+                if (await Task.WhenAny(read, deadline) != read)
+                    throw new TimeoutException($"Waited 30 seconds for {(end == null ? "the server to close the connection" : "the end of the response")}, after: {received}");
+
                 count = await read;
             }
             catch (IOException)

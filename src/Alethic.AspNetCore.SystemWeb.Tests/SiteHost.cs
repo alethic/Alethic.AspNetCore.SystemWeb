@@ -92,7 +92,14 @@ public sealed class SiteHost : IAsyncDisposable
                 if (LogToConsole)
                     logging.AddConsole();
             })
-            .UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen ?? (_ => { })))
+            .UseKestrel(options =>
+            {
+                options.Listen(IPAddress.Loopback, 0, listen ?? (_ => { }));
+
+                // Kestrel 2.3 resets a connection it is to close if it can't see within 5 seconds that the response has gone
+                // out, which it can't while the applications of other tests start and keep the thread pool waiting
+                options.Limits.MinResponseDataRate = null;
+            })
             .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true") // the log has a failed start; the console needn't
             .ConfigureServices(services => services.AddSystemWeb())
             .Configure(app => map(app, site));
