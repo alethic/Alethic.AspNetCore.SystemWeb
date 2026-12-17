@@ -47,9 +47,10 @@ endpoints after its middleware, so those under a mapped path, and with `/` mappe
 `app.UseRouting()` and `app.UseEndpoints(_ => { })` come before `MapSystemWeb`.
 
 `MapSystemWeb` makes a request's path canonical below its own, as HTTP.sys would, and serves the request at that path:
-a backslash (`%5C`) separates segments, and an empty segment (`//`) goes. Middleware that runs before `MapSystemWeb`
-sees the path as Kestrel decoded it, not in canonical form, so a check on paths there must allow for that; rules in the
-application's `web.config` apply to the canonical path.
+a backslash (`%5C`) and an escaped slash (`%2F`) separate segments, and an empty segment (`//`) goes. `RawUrl` is the
+canonical URL too. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded it, not in canonical
+form, so a check on paths there must allow for that; rules in the application's `web.config` apply to the canonical
+path.
 
 `MapSystemWeb` hosts an external application: ASP.NET creates an AppDomain for it, apart from the host's, and recycles
 it after a change to its `web.config`, `bin` or code, as under IIS: the AppDomain unloads, and the next request waits

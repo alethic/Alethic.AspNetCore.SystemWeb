@@ -64,7 +64,7 @@ public abstract class OverlappedTests : IDisposable
             void Application_BeginRequest()
             {
                 if (Request.UserAgent == "Mozilla/5.0 (compatible; Alethic.AspNetCore.SystemWeb-WarmUp)")
-                    Note("warmed", " " + Request.Url + " " + Request.UserHostAddress);
+                    Note("warmed", " " + Request.Url + " " + Request.RawUrl + " " + Request.UserHostAddress);
             }
         </script>
         """;

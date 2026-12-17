@@ -22,7 +22,7 @@ sealed class SystemWebRequest
     public string QueryString = "";
 
     /// <summary>
-    /// Request target as sent, for example <c>/app/Echo.aspx/extra?a=1</c>.
+    /// Path and query as sent, the path in canonical form, for example <c>/app/Echo.aspx/extra?a=1</c>.
     /// </summary>
     public string RawUrl = "/";
 

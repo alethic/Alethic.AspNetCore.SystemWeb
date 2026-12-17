@@ -61,12 +61,12 @@ before its parent maps a path the branch also serves. On .NET 10, a `WebApplicat
 controllers, Razor Pages) after its middleware, so those under a mapped path, and with `/` mapped all of them, answer
 only if `app.UseRouting()` and `app.UseEndpoints(_ => { })` come before `MapSystemWeb`.
 
-Kestrel decodes a request's path but does not make it canonical, as HTTP.sys would: `%5C` becomes a backslash, and an
-empty segment, as in `/legacy//Default.aspx`, stays. `MapSystemWeb` takes a request under its path as Kestrel decoded
-it, then makes the rest of the path canonical and serves the request at that path, as IIS serves the URL HTTP.sys made
-canonical; ASP.NET gets the raw URL as sent. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded
-it, not in canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply
-to the canonical path.
+Kestrel decodes a request's path but does not make it canonical, as HTTP.sys would: `%5C` becomes a backslash, `%2F`
+stays as it is, and so does an empty segment, as in `/legacy//Default.aspx`. `MapSystemWeb` takes a request under its
+path as Kestrel decoded it, then makes the rest of the path canonical and serves the request at that path, as IIS serves
+the URL HTTP.sys made canonical; `RawUrl` is the canonical URL too. Middleware that runs before `MapSystemWeb` sees the
+path as Kestrel decoded it, not in canonical form, so a check on paths there must allow for that; rules in the
+application's `web.config` apply to the canonical path.
 
 ## External and integrated
 

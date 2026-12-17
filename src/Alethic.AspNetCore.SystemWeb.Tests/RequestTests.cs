@@ -281,6 +281,8 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     [InlineData("//bin/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/App_Data//secret.txt", @"App_Data\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/folder//bin/secret.txt", @"folder\bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/bin%2Fsecret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
+    [InlineData("/folder%2F..%2fbin/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/bin./secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/bin::$INDEX_ALLOCATION/secret.txt", @"bin\secret.txt", HttpStatusCode.NotFound)]
     [InlineData("/web.config", "web.config", HttpStatusCode.Forbidden)]
@@ -313,16 +315,29 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     [InlineData("/folder//index.html")]
     [InlineData("/folder//")]
     [InlineData("/x/..%5Cfolder/index.html")]
+    [InlineData("/folder/x//..%5Cindex.html")]
     [InlineData("//evil.example%5C..%5Cfolder/")]
+    [InlineData("/folder%2Findex.html")]
+    [InlineData("/x%2F..%2ffolder/index.html")]
+    [InlineData("/folder%2F")]
+    [InlineData("/folder%5C.")]
+    [InlineData("/folder/x%5C..")]
+    [InlineData("/folder%2Findex.html?x=%252F")]
     public async Task PathThatIsNotCanonicalIsServedInPlace(string target)
     {
-        // as IIS serves the URL HTTP.sys made canonical: a backslash separates segments, empty and '.' segments go, and
-        // a '..' takes the segment before it. A folder's URL with its slash gets the default document
+        // as IIS serves the URL HTTP.sys made canonical: a backslash and an escaped slash separate segments, empty and
+        // '.' segments go, and a '..' takes the segment before it. A folder's URL with its slash, which a '.' or '..' at
+        // the end leaves, gets the default document
         var response = await RawHttp.GetAsync(host.Address, target);
 
         Assert.Equal(200, response.Status);
         Assert.False(response.Headers.ContainsKey("Location"));
         Assert.Contains("folder-index-marker", Encoding.UTF8.GetString(response.Body));
+
+        var head = await RawHttp.SendAsync(host.Address, "HEAD", target);
+        Assert.Equal(200, head.Status);
+        Assert.Equal(response.Headers["Content-Length"], head.Headers["Content-Length"]);
+        Assert.Empty(head.Body);
     }
 
     [Theory]
@@ -332,6 +347,10 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     [InlineData("POST", "/folder%5C..%5CEcho.aspx//extra?a=1")]
     [InlineData("PUT", "/x/..%5CEcho.aspx/extra?a=1")]
     [InlineData("DELETE", "/.%5CEcho.aspx/extra?a=1")]
+    [InlineData("PATCH", "//Echo.aspx/extra?a=1")]
+    [InlineData("OPTIONS", "/Echo.aspx%5Cextra?a=1")]
+    [InlineData("GET", "/Echo.aspx%2Fextra?a=1")]
+    [InlineData("POST", "/x%2F..%5CEcho.aspx%2fextra?a=1")]
     public async Task PathThatIsNotCanonicalReachesAspNetAsIisWouldHandIt(string method, string target)
     {
         // a body with every method but GET, which ASP.NET must read as it came
@@ -339,13 +358,13 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
         var response = await RawHttp.SendAsync(host.Address, method, target, form);
         var text = Encoding.UTF8.GetString(response.Body);
 
-        // the canonical path throughout, and the raw URL as sent
+        // the canonical path throughout, in the raw URL too
         Assert.Equal(200, response.Status);
         Assert.Equal(method, Lines.Get(text, "method"));
         Assert.Equal("/Echo.aspx/extra", Lines.Get(text, "path"));
         Assert.Equal("/Echo.aspx", Lines.Get(text, "filePath"));
         Assert.Equal("/extra", Lines.Get(text, "pathInfo"));
-        Assert.Equal(target, Lines.Get(text, "rawUrl"));
+        Assert.Equal("/Echo.aspx/extra?a=1", Lines.Get(text, "rawUrl"));
         Assert.Equal(new Uri(host.Address, "/Echo.aspx/extra?a=1").ToString(), Lines.Get(text, "url"));
         Assert.Equal(Path.Combine(host.SitePath, "Echo.aspx"), Lines.Get(text, "physicalPath"), ignoreCase: true);
         Assert.Equal("/Echo.aspx/extra", Lines.Get(text, "serverVariable[PATH_INFO]"));
@@ -356,8 +375,104 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
     }
 
     [Theory]
+    [InlineData("//Echo.aspx", "/Echo.aspx")]
+    [InlineData("/\\/Echo.aspx", "/Echo.aspx")]
+    [InlineData("//example.com/..%5CEcho.aspx", "/Echo.aspx")]
+    [InlineData("//example.com/%2e%2E/Echo.aspx", "/Echo.aspx")]
+    [InlineData("/x/./%2E./Echo.aspx", "/Echo.aspx")]
+    [InlineData("/Echo.aspx%5C%C3%A9%20%23", "/Echo.aspx/%C3%A9%20%23")]
+    [InlineData("/Echo.aspx/a%2c%20..", "/Echo.aspx/a%2c%20..")]
+    [InlineData("{site}/Echo.aspx", "/Echo.aspx")]
+    [InlineData("{site}//Echo.aspx%5C%C3%A9%20%23", "/Echo.aspx/%C3%A9%20%23")]
+    public async Task PageThatRedirectsToItsRawUrlStaysOnTheSite(string target, string expected)
+    {
+        // a client takes what follows // for a host, and a backslash for a slash. The path's other escapes, and the query,
+        // stay as sent; the last two targets come with the site's own host, as HTTP/1.1 allows
+        const string query = "?redirect=raw&a=//%2F%5C%20";
+        var response = await RawHttp.GetAsync(host.Address, target.Replace("{site}", host.Address.GetLeftPart(UriPartial.Authority)) + query);
+
+        Assert.Equal(302, response.Status);
+        Assert.Equal(expected + query, response.Headers["Location"]);
+    }
+
+    [Theory]
+    [InlineData("/Echo.aspx/folder%5Cpage")]
+    [InlineData("/Echo.aspx/folder%2Fpage")]
+    [InlineData("/x/..%5CEcho.aspx/folder/page%5C")]
+    public async Task RelativeRedirectStartsFromTheCanonicalUrl(string target)
+    {
+        var response = await RawHttp.GetAsync(host.Address, target + "?redirect=relative");
+
+        Assert.Equal(302, response.Status);
+        Assert.Equal(target.EndsWith("page", StringComparison.Ordinal) ? "/Echo.aspx/folder/Other.aspx" : "/Echo.aspx/folder/page/Other.aspx", response.Headers["Location"]);
+    }
+
+    [Theory]
+    [InlineData("/Echo.aspx/a//../b", "/Echo.aspx/a/b")]
+    [InlineData("/Echo.aspx/a/b//.././%2E%2e/c", "/Echo.aspx/a/c")]
+    [InlineData("/Echo.aspx/a%5Cb/../c", "/Echo.aspx/c")]
+    [InlineData("/Echo.aspx/a/b%2Fc/%2e.", "/Echo.aspx/a/")]
+    [InlineData("/a%2Fb%2Fc/../../Echo.aspx", "/Echo.aspx")]
+    [InlineData("{site}/Echo.aspx/a//../b", "/Echo.aspx/a/b")]
+    [InlineData("{site}/Echo.aspx/a\\b/../c", "/Echo.aspx/a/c")]
+    [InlineData("{site}/Echo.aspx/a%5C%5C../b%2Fc", "/Echo.aspx/b/c")]
+    [InlineData("{site}/../Echo.aspx/a", "/Echo.aspx/a")]
+    [InlineData("{site}/Echo.aspx/a/%/%2e%2E/b", "/Echo.aspx/a/b")]
+    public async Task RawUrlNamesThePathThatIsServed(string target, string path)
+    {
+        // Kestrel has a '..' take an empty segment, and a%5Cb whole, where HTTP.sys drops the first before it resolves any
+        // and takes the second for two; a whole URL it has Uri resolve. An application that checks the raw URL must see
+        // what Kestrel made of it
+        var response = await RawHttp.GetAsync(host.Address, target.Replace("{site}", host.Address.GetLeftPart(UriPartial.Authority)) + "?a=1");
+        var text = Encoding.UTF8.GetString(response.Body);
+
+        Assert.Equal(path, Lines.Get(text, "path"));
+        Assert.Equal(path + "?a=1", Lines.Get(text, "rawUrl"));
+    }
+
+    [Fact]
+    public async Task OptionsForTheWholeServerAsksTheRoot()
+    {
+        // its target is a *, which ASP.NET refuses as a raw URL
+        var response = await RawHttp.SendAsync(host.Address, "OPTIONS", "*");
+
+        Assert.Equal(200, response.Status);
+        Assert.Contains("__VIEWSTATE", Encoding.UTF8.GetString(response.Body));
+    }
+
+    [Theory]
+    [InlineData("/Echo.aspx/extra/", "/extra/")]
+    [InlineData("/Echo.aspx/extra%5C", "/extra/")]
+    [InlineData("/Echo.aspx/extra%2F", "/extra/")]
+    [InlineData("/Echo.aspx/extra%5C.", "/extra/")]
+    [InlineData("/Echo.aspx/extra/x%5C..", "/extra/")]
+    [InlineData("/Echo.aspx/extra%5C..", "/")]
+    [InlineData("/Echo.aspx%5C.%5Cextra", "/extra")]
+    public async Task PathInfoKeepsTheSlashAtItsEnd(string target, string pathInfo)
+    {
+        var text = Encoding.UTF8.GetString((await RawHttp.GetAsync(host.Address, target)).Body);
+
+        Assert.Equal("/Echo.aspx" + pathInfo, Lines.Get(text, "path"));
+        Assert.Equal("/Echo.aspx", Lines.Get(text, "filePath"));
+        Assert.Equal(pathInfo, Lines.Get(text, "pathInfo"));
+    }
+
+    [Theory]
+    [InlineData("/folder%252Findex.html")]
+    [InlineData("/folder%25%32%46index.html")]
+    [InlineData("/folder%252F..%2Ffolder/index.html")]
+    [InlineData("/folder%%32Findex.html")]
+    [InlineData("/folder%2%46index.html")]
+    public async Task OnlyAnEscapedSlashIsTakenForOne(string target)
+    {
+        // Kestrel decodes these to the %2F it leaves an escaped slash as; ASP.NET refuses a percent sign in a path
+        Assert.Equal(400, (await RawHttp.GetAsync(host.Address, target)).Status);
+    }
+
+    [Theory]
     [InlineData("//folder")]
     [InlineData("/%5Cfolder")]
+    [InlineData("/%2Ffolder")]
     [InlineData("/x/..%5Cfolder")]
     [InlineData("//evil.example%5C..%5Cfolder")]
     [InlineData("/%5Cevil.example%5C..%5Cfolder")]
@@ -387,8 +502,43 @@ public sealed class RequestTests : IClassFixture<SharedSiteFixture>
         var backslashed = await RawHttp.GetAsync(host.Address, $"/{drive}%5C{rest.Replace("\\", "%5C")}");
         Assert.Equal(slashed.Status, backslashed.Status);
 
-        // the site's copy is in the temporary folder: twelve levels up would be its drive's root
-        Assert.Equal(400, (await RawHttp.GetAsync(host.Address, "/" + string.Concat(Enumerable.Repeat("..%5C", 12)) + rest.Replace("\\", "%5C"))).Status);
+        // the site's copy is in the temporary folder: twelve levels up would be its drive's root. ASP.NET, which refuses a
+        // percent sign in a path with a page that says so, never gets these
+        foreach (var separator in new[] { "%5C", "%2F" })
+        {
+            var above = await RawHttp.GetAsync(host.Address, "/" + string.Concat(Enumerable.Repeat(".." + separator, 12)) + rest.Replace("\\", separator));
+            Assert.Equal(400, above.Status);
+            Assert.Empty(above.Body);
+        }
+    }
+
+    [Theory]
+    [InlineData("/../folder/index.html")]
+    [InlineData("/%2e%2E/folder/index.html")]
+    [InlineData("/folder//../../folder/index.html")]
+    [InlineData("/../folder")]
+    [InlineData("/..")]
+    public async Task UrlThatClimbsAboveTheRootIsRefused(string target)
+    {
+        // HTTP.sys refuses it too; Kestrel drops a '..' at the root, and would have these served
+        var response = await RawHttp.GetAsync(host.Address, target);
+
+        Assert.Equal(400, response.Status);
+        Assert.Empty(response.Body);
+    }
+
+    [Theory]
+    [InlineData(256, "", false)]
+    [InlineData(256, "/", true)]
+    [InlineData(257, "", true)]
+    public async Task PathOfTooManySegmentsNeverReachesAspNet(int segments, string end, bool refused)
+    {
+        // HTTP.sys's limit; ASP.NET would take minutes over a few thousand. It refuses these itself, as too long, with a
+        // page that says so
+        var response = await RawHttp.GetAsync(host.Address, string.Concat(Enumerable.Repeat("/a", segments)) + end);
+
+        Assert.Equal(400, response.Status);
+        Assert.Equal(refused, response.Body.Length == 0);
     }
 
     [Fact]
