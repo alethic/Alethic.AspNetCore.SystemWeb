@@ -85,7 +85,15 @@ static unsafe class HostBridge
     /// registered under the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created,
     /// before its host could be put in it, when it is let go and <paramref name="abandoned"/> says so.
     /// </summary>
-    public static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, out bool abandoned)
+    public static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, out bool abandoned) => CreateHost(physicalPath, virtualPath, appId, false, out abandoned);
+
+    /// <summary>
+    /// Starts an application in the host's own AppDomain, rather than in one created for it. Once per process. One that
+    /// ASP.NET could not initialize is there all the same, as with <see cref="CreateHost(string, string, string, out bool)"/>.
+    /// </summary>
+    public static HostSlot StartIntegrated(string physicalPath, string virtualPath, string appId) => CreateHost(physicalPath, virtualPath, appId, true, out _)!;
+
+    static HostSlot? CreateHost(string physicalPath, string virtualPath, string appId, bool integrated, out bool abandoned)
     {
         if (!spares.TryPop(out var slot))
             slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
@@ -96,7 +104,9 @@ static unsafe class HostBridge
         fixed (char* p = physicalPath)
         fixed (char* v = virtualPath)
         fixed (char* a = appId)
-            hr = ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, a, slot.Table);
+            hr = integrated
+                ? ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->StartIntegrated)(p, v, a, slot.Table)
+                : ((delegate* unmanaged[Stdcall]<char*, char*, char*, NativeHostTable*, int>)table->CreateHost)(p, v, a, slot.Table);
 
         abandoned = hr == NativeBridgeTable.Abandoned;
         if (abandoned || hr == NativeBridgeTable.StillRegistered)
@@ -110,7 +120,8 @@ static unsafe class HostBridge
         if (hr != NativeBridgeTable.Created && hr != NativeBridgeTable.NotInitialized && hr != NativeBridgeTable.HostingInitFailed)
         {
             slots.TryRemove(slot.Token, out _);
-            throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
+            var what = integrated ? "Starting the ASP.NET application" : "Creating the ASP.NET AppDomain";
+            throw new InvalidOperationException($"{what} for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
         }
 
         slot.InitializationFailed = hr != NativeBridgeTable.Created;

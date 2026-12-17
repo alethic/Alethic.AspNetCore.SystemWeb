@@ -60,7 +60,8 @@ native memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bo
   through their COM vtables directly.
 - **On .NET Framework**, by loading the assembly into the host's own default AppDomain and calling it.
 
-`Bootstrap` puts two entry points in the table, `CreateHost` and `StopHost`. `CreateHost` creates an ASP.NET AppDomain
+`Bootstrap` puts its entry points in the table: `CreateHost`, `StopHost` and `StartIntegrated` (see Integrated
+applications). `CreateHost` creates an ASP.NET AppDomain
 with `ApplicationManager.CreateObject`, under the application's app ID (below). `CreateObject` creates an AppDomain
 only around an object of a type the new AppDomain looks up by name, and an ASP.NET AppDomain looks only in the GAC,
 the application's `bin` and its codegen folder. So the AppDomain is created around a `System.Web.Hosting.ISAPIRuntime`,
@@ -262,6 +263,49 @@ AppDomain still being created included; that AppDomain is unloaded as soon as it
 created, no other is created after it. An AppDomain whose change ASP.NET is still waiting out goes only once that wait
 is over, which may be after the timeout.
 
+## Integrated applications
+
+All of the above is how external applications run. An integrated one, which only a .NET Framework host can have, runs in
+the host's own AppDomain, the default one, where `NativeEntry` is, and no other is created. Requests take the same way in
+and out: `StartIntegrated`, the third entry point `Bootstrap` publishes, puts a `NativeHost` in that AppDomain and fills
+in its host table as `CreateHost` does.
+
+ASP.NET has no public way to do this. `ApplicationManager` does three things: it creates an AppDomain with the right
+setup, gives it the data System.Web reads its own identity from (`.appDomain`, `.appId`, `.appPath`, `.appVPath`,
+`.domainId`), and calls the internal `HostingEnvironment.Initialize` in it. `IntegratedApplication` does the same to the
+AppDomain that is there, through System.Web's and the runtime's internals:
+
+- **What `ApplicationManager` reads from `web.config`** before there is an AppDomain is read as XML (`SiteConfiguration`),
+  as using ASP.NET's own configuration this early would start `HttpRuntime` without its identity: `targetFramework`,
+  `defaultRegexMatchTimeout`, `AppContext` switches. Partial trust, the legacy CAS model and a custom default cache
+  provider only a new AppDomain can have: ASP.NET is handed an error that says so, and fails the application with it as
+  with one of its own.
+- **The folder** stays the host's, whose assemblies the AppDomain must go on finding, and is the application's `bin`.
+- **The host's assemblies.** The runtime finds them by itself, but ASP.NET compiles pages against what
+  it lists in the site's `bin`, and looks there for types and start-up methods. `BuildManager.AddReferencedAssembly` adds
+  an assembly to those, and `AddCompilationDependency` adds to the hash by which ASP.NET throws away what it compiled
+  before. Both may only be called from a `PreApplicationStartMethod`, which ASP.NET would have to find first, so
+  `HostAssemblies` fills in what they do before the application initializes: each assembly in the host's folder, and the
+  name, size and time of its file.
+- **`ConfigurationManager`** takes one configuration system per AppDomain. If the host has used it already, it
+  is set back to its start, and ASP.NET's goes in.
+- **The `AppDomainManager`** ASP.NET gives its AppDomains from 4.5 on is set. Its `HostExecutionContextManager` has the
+  request's `HttpContext.User` be `Thread.CurrentPrincipal` after an `await`; without it, code resumes with the principal
+  from before.
+- **File changes** are not watched: `HostingEnvironmentParameters.FcnMode` is `Disabled`, which is what decides.
+  `web.config`'s `fcnMode` only tells `ApplicationManager` what to put there.
+
+The default AppDomain can't unload, and ASP.NET ends every shutdown by unloading its AppDomain. If that fails with
+`CannotUnloadAppDomainException`, as here it always would, `HttpRuntime` tries again at once, for ever, keeping a
+processor busy. So `HttpRuntime`'s callback for that last step is replaced, before any of the application's code runs.
+All before it is ASP.NET's own: it stops the registered objects, the `NativeHost` among them. The replacement disposes
+`HttpRuntime`, which waits for the requests and raises `Application_End`; calls the handlers of `DomainUnload` added since
+the application started, ASP.NET's and the application's own; and calls `HostUnloaded`.
+
+No other application can follow in the process, as System.Web's statics can't be taken back. So `AppDomainUse` lets a
+process have either one integrated application or external ones, and when the slot is retired without the host having asked,
+the host is stopped, rather than left to answer 503.
+
 ## CET
 
 Since .NET 9, an application's executable is marked compatible with CET hardware shadow stacks, and Windows enforces
@@ -313,6 +357,12 @@ These come from the spikes that led here.
   a time.
 - **On Windows, a connection to a closed loopback port takes about 2 s to be refused**, so a client of `localhost`
   pays 2 s per new connection when the server listens on IPv4 only. That distorted early benchmarks.
+
+- **One AppDomain can't have two sets of assemblies.** The default AppDomain of a .NET Framework host at first also found
+  what was in the site's `bin`, by `web.config`'s redirects, where the host's own lookup had failed. An application with
+  some of the host's libraries in other versions then got both, and failed far from the cause: a `PhysicalFileProvider`
+  that was no `IFileProvider`, an entry point not found. So the host's folder is the only `bin`, and its build settles the
+  versions.
 
 ## Not done yet
 

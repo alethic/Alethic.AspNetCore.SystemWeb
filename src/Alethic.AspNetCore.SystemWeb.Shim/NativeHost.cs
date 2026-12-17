@@ -18,7 +18,8 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// object, as it unloads the AppDomain, <see cref="IRegisteredObject.Stop"/> tells the host, which makes no new calls;
 /// and the AppDomain is released (unregistered) only once the calls already under way have returned. Until then the
 /// AppDomain serves, as under IIS. ASP.NET stops only registered objects, and this one registers only once
-/// <see cref="Attach"/> has wired it to the host.
+/// <see cref="Attach"/> has wired it to the host. <see cref="IntegratedApplication"/> puts one in the default AppDomain, which
+/// never unloads; the rest is the same there, as ASP.NET ends the application the same way.
 /// </remarks>
 public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
 {
@@ -84,7 +85,13 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     /// <see cref="IRegisteredObject.Stop"/> always finds the host's callbacks wired, and then stops at once if ASP.NET
     /// has begun to take the AppDomain out of ApplicationManager's table by then.
     /// </summary>
-    public int Attach(long bridgeAddress, long hostTableAddress)
+    /// <param name="bridgeAddress">The address of the bridge table.</param>
+    /// <param name="hostTableAddress">The address of the host table.</param>
+    /// <param name="unloads">
+    /// Whether this AppDomain unloads when the application ends, which tells the host it has. The default AppDomain
+    /// doesn't: <see cref="IntegratedApplication"/> tells the host then.
+    /// </param>
+    public int Attach(long bridgeAddress, long hostTableAddress, bool unloads)
     {
         var table = (NativeHostTable*)hostTableAddress;
         token = table->Token;
@@ -96,18 +103,21 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         table->Release = Marshal.GetFunctionPointerForDelegate(release);
 
         // the last thing this AppDomain says: after this the host may free what it keeps for it
-        var unloadedToken = token;
-        AppDomain.CurrentDomain.DomainUnload += (s, e) =>
+        if (unloads)
         {
-            try
+            var unloadedToken = token;
+            AppDomain.CurrentDomain.DomainUnload += (s, e) =>
             {
-                HostCallbacks.HostUnloaded(unloadedToken);
-            }
-            catch
-            {
+                try
+                {
+                    HostCallbacks.HostUnloaded(unloadedToken);
+                }
+                catch
+                {
 
-            }
-        };
+                }
+            };
+        }
 
         HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token})");
 

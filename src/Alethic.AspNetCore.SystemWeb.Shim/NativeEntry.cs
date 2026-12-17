@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Remoting;
 using System.Web.Hosting;
@@ -23,11 +24,15 @@ public static unsafe class NativeEntry
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void StopHostEntry(long token);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int StartIntegratedEntry(IntPtr physicalPath, IntPtr virtualPath, IntPtr appId, IntPtr hostTable);
+
     const int E_FAIL = unchecked((int)0x80004005);
 
     static NativeBridgeTable* bridge;
     static CreateHostEntry? createHost;
     static StopHostEntry? stopHost;
+    static StartIntegratedEntry? startIntegrated;
     static readonly object createLock = new object();
 
     // each AppDomain's NativeHost, by its host's token, for StopHost; it takes no lease, so a proxy works as long as the
@@ -54,6 +59,8 @@ public static unsafe class NativeEntry
             stopHost = StopHost;
             bridge->CreateHost = Marshal.GetFunctionPointerForDelegate(createHost);
             bridge->StopHost = Marshal.GetFunctionPointerForDelegate(stopHost);
+            startIntegrated = StartIntegrated;
+            bridge->StartIntegrated = Marshal.GetFunctionPointerForDelegate(startIntegrated);
 
             HostCallbacks.Log(HostCallbacks.Information, $".NET Framework {Environment.Version} ready in the default AppDomain, from {typeof(NativeEntry).Assembly.Location}");
             return 0;
@@ -128,6 +135,35 @@ public static unsafe class NativeEntry
     }
 
     /// <summary>
+    /// Starts an application in this AppDomain, which is the host's own, and fills in the host table: see
+    /// <see cref="IntegratedApplication"/>. Returns one of the codes <see cref="NativeBridgeTable.StartIntegrated"/> lists,
+    /// or a failing HRESULT.
+    /// </summary>
+    static int StartIntegrated(IntPtr physicalPath, IntPtr virtualPath, IntPtr appId, IntPtr hostTable)
+    {
+        try
+        {
+            var result = IntegratedApplication.Start(Marshal.PtrToStringUni(appId), Marshal.PtrToStringUni(virtualPath), Marshal.PtrToStringUni(physicalPath), (IntPtr)bridge, hostTable, out var host);
+            hosts[((NativeHostTable*)hostTable)->Token] = host;
+            return result;
+        }
+        catch (Exception e)
+        {
+            // as in CreateHost
+            try
+            {
+                HostCallbacks.Log(HostCallbacks.Error, $"Starting the ASP.NET application for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)} in the host's AppDomain failed: {e}");
+            }
+            catch
+            {
+
+            }
+
+            return e.HResult < 0 ? e.HResult : E_FAIL;
+        }
+    }
+
+    /// <summary>
     /// The part of <see cref="CreateHost"/> under the create lock, once no AppDomain is registered under the app ID.
     /// What it creates and then fails with starts to unload before the exception goes on.
     /// </summary>
@@ -166,7 +202,7 @@ public static unsafe class NativeEntry
             if (HasLeft(host))
                 return LetGo(runtime, virtualPath, physicalPath);
 
-            var result = host.Attach((long)bridge, (long)hostTable);
+            var result = host.Attach((long)bridge, (long)hostTable, true);
             hosts[token] = host;
 
             // Attach stops the NativeHost at once if the AppDomain has begun to leave the table since, as ASP.NET's pass
@@ -199,7 +235,7 @@ public static unsafe class NativeEntry
     }
 
     /// <summary>
-    /// Starts unloading the AppDomain of one host: from inside it, as its app ID may by now name its replacement too.
+    /// Starts unloading the AppDomain of one host, or ending the integrated application: from inside it, as its app ID may by now name its replacement too.
     /// ASP.NET lets its requests finish first; the host hears <see cref="NativeBridgeTable.HostUnloaded"/> when it goes.
     /// </summary>
     static void StopHost(long token)

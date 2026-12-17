@@ -71,7 +71,8 @@ struct NativeBridgeTable
     public IntPtr HostStopping;
 
     /// <summary>
-    /// Host: <c>void (long hostToken)</c>. An ASP.NET AppDomain is unloading now; nothing will call back from it again.
+    /// Host: <c>void (long hostToken)</c>. An ASP.NET AppDomain is unloading now, or the application in the default
+    /// AppDomain has ended; nothing will call back from it again.
     /// </summary>
     public IntPtr HostUnloaded;
 
@@ -96,5 +97,15 @@ struct NativeBridgeTable
     /// table, whatever else its app ID names by now; <see cref="HostUnloaded"/> follows once its requests have finished.
     /// </summary>
     public IntPtr StopHost;
+
+    /// <summary>
+    /// .NET Framework: <c>int (char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>. Starts an
+    /// application in the default AppDomain itself, which is a .NET Framework host's own, once per process, and fills in
+    /// its table. For .NET Framework hosts only. Returns
+    /// <see cref="Created"/>, <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, as
+    /// <see cref="CreateHost"/> does, or a failing HRESULT. <see cref="StopHost"/> ends the application, and
+    /// <see cref="HostUnloaded"/> follows once it has ended, though the AppDomain stays.
+    /// </summary>
+    public IntPtr StartIntegrated;
 
 }

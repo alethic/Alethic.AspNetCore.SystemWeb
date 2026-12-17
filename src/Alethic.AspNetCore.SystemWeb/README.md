@@ -51,6 +51,18 @@ a backslash (`%5C`) separates segments, and an empty segment (`//`) goes. Middle
 sees the path as Kestrel decoded it, not in canonical form, so a check on paths there must allow for that; rules in the
 application's `web.config` apply to the canonical path.
 
+`MapSystemWeb` hosts an external application: ASP.NET creates an AppDomain for it, apart from the host's, and recycles it.
+On .NET Framework, an application can also be integrated into the host:
+
+```csharp
+app.MapIntegratedSystemWeb("/", Path.Combine(AppContext.BaseDirectory, "site"));
+```
+
+It then runs in the host's own AppDomain, for as long as the process does, as the only classic ASP.NET application there:
+changes to its files are not watched, and should it unload itself, the host stops. The host's folder is its `bin`, so one
+`net48` project can be both, with the code of the pages compiled into the executable and the site's folder holding only
+pages, static files and `web.config`. The repository's README has the details.
+
 ## Requirements
 
 - Windows, with .NET Framework 4.8.

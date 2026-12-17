@@ -67,6 +67,71 @@ canonical; ASP.NET gets the raw URL as sent. Middleware that runs before `MapSys
 it, not in canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply
 to the canonical path.
 
+## External and integrated
+
+There are two ways to host an application, each with a method of its own:
+
+| | External: `MapSystemWeb` | Integrated: `MapIntegratedSystemWeb` |
+| --- | --- | --- |
+| Host | .NET 10 or .NET Framework | .NET Framework only |
+| AppDomain | one ASP.NET creates for the application, apart from the host's | the host's own, so the process has one |
+| A change to `web.config` or `bin` | recycles it: ASP.NET unloads the AppDomain, and the next request starts another | takes a new process: nothing is watched, and nothing recycles |
+| Assemblies | the application's own `bin` | the host's folder |
+| Applications in a process | any number | one, and no external ones beside it |
+
+```csharp
+app.MapIntegratedSystemWeb("/", Path.Combine(AppContext.BaseDirectory, "site"));
+```
+
+An integrated application lives as long as the process. Its assemblies aren't shadow-copied, so they stay locked while it
+runs. When the host stops, the application ends as it would in an AppDomain that unloads: its requests finish,
+registered objects stop, `Application_End` runs, and so do its handlers of `AppDomain.DomainUnload`. But its threads
+aren't aborted.
+
+If it ends itself, the host stops, as nothing could start it again in that process: by calling
+`HttpRuntime.UnloadAppDomain()`, by an `idleTimeout` in its `web.config`, or by failing to start on its first request.
+That is an ordinary stop, with a critical entry in the log, and the exit code is the host's: what runs the process must
+start it again after that too.
+
+Partial trust and a custom default cache provider (`<cache defaultProvider="…">`) are refused, as only an AppDomain made
+for the application can have them. "Integrated" is about the host, not IIS's integrated pipeline: the application runs in
+the classic pipeline either way.
+
+### One project
+
+An integrated application can be its own host, in one SDK-style `net48` project. The code of its pages
+is compiled into the executable with `Program.cs`, its libraries are the project's references, and `site` has only
+content: pages, controls, static files and `web.config`.
+
+```xml
+<PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+</PropertyGroup>
+
+<ItemGroup>
+    <Reference Include="System.Web" />
+    <Content Include="site\**\*" Exclude="site\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+```
+
+`src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject` is one. ASP.NET compiles the pages against the executable and every
+assembly beside it, finds types that `web.config` and `Inherits` name without an assembly there, runs their
+`PreApplicationStartMethod`s, and compiles the pages again when one of them changes. What differs from an application with
+a `bin`:
+
+- **The host's folder has the only assemblies.** A `bin` in the site isn't looked in, though ASP.NET still reads the names
+  in it: an assembly the host has too is the host's, and one it hasn't fails the application.
+- **Binding redirects are the host's**, in its `.exe.config`, where the build writes them. Those in `web.config` do nothing.
+- **`AppDomain.BaseDirectory` is the host's folder.** `HttpRuntime.BinDirectory` still says the site's `bin`.
+- **`ConfigurationManager` reads the application's `web.config`** once it is mapped, for the host too. What the host made
+  .NET Framework read before that, `system.net` settings say, stays as the host's file has it.
+- **The site needs a folder of its own.** `MapSystemWeb` refuses one that has the host's folder in it, as ASP.NET would
+  serve the host's assemblies and settings, unless that is below a hidden segment, such as `bin`.
+- Map the application before the host uses anything in System.Web itself.
+
+On .NET 10 the two stay apart: the application's code runs on .NET Framework, so it can't be compiled into the host.
+
 ## Requirements
 
 - **Windows**, with .NET Framework 4.8: System.Web exists nowhere else.
@@ -106,7 +171,8 @@ dotnet msbuild -p:Configuration=Release Alethic.AspNetCore.SystemWeb.dist.msbuil
 
 Packages land in `dist/nuget`, test suites in `dist/tests`. Each suite is an executable:
 `dist/tests/Alethic.AspNetCore.SystemWeb.Tests/net48/Alethic.AspNetCore.SystemWeb.Tests.exe` and `dist/tests/Alethic.AspNetCore.SystemWeb.Tests/net10.0/Alethic.AspNetCore.SystemWeb.Tests.exe`.
-`src/Alethic.AspNetCore.SystemWeb.Sample` serves a small Web Forms site on both targets.
+`src/Alethic.AspNetCore.SystemWeb.Sample` serves a small Web Forms site on both targets, and
+`src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject` is one that is its own host.
 
 ## License
 

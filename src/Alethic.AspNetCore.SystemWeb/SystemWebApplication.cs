@@ -15,7 +15,8 @@ namespace Alethic.AspNetCore.SystemWeb;
 /// <summary>
 /// One classic ASP.NET application: its folder, its virtual path, its app ID, and the AppDomain currently serving it.
 /// Creates the AppDomain, at start if asked and otherwise for the first request, and after ASP.NET unloads one (a
-/// <c>web.config</c> edit, say), another for the next request, under the same app ID.
+/// <c>web.config</c> edit, say), another for the next request, under the same app ID. An integrated application it starts
+/// in the host's own AppDomain instead, once, and stops the host if the application ends before it.
 /// </summary>
 sealed class SystemWebApplication
 {
@@ -50,6 +51,7 @@ sealed class SystemWebApplication
     static readonly TimeSpan PreviousPoll = TimeSpan.FromMilliseconds(20);
 
     readonly ILogger logger;
+    readonly Action stopHost;
 
     // one creation at a time, held across it; taken before stateLock, never after
     readonly object createLock = new object();
@@ -64,19 +66,49 @@ sealed class SystemWebApplication
     bool stopped;
     Stopwatch? sinceFailure;
 
-    public SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, ILogger logger)
+    // whether the one start in the host's AppDomain has been made, whatever came of it
+    bool startedIntegrated;
+
+    public SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, bool integrated, ILogger logger, Action stopHost)
     {
         if (string.IsNullOrEmpty(options.PhysicalPath))
             throw new ArgumentException("The application's physical path is required.", nameof(options));
 
         VirtualPath = virtualPath;
         Options = options;
+        Integrated = integrated;
         PhysicalPath = Path.GetFullPath(options.PhysicalPath).TrimEnd('\\') + '\\';
         this.logger = logger;
+        this.stopHost = stopHost;
 
         if (!Directory.Exists(PhysicalPath))
             throw new DirectoryNotFoundException($"The application's folder {PhysicalPath} does not exist.");
+
+#if !NET
+        if (Integrated)
+            RefuseToServeHost();
+#endif
     }
+
+#if !NET
+
+    /// <summary>
+    /// Throws if the application's folder has the host's in it, where ASP.NET would serve the host's assemblies and
+    /// settings as files. A host that has the application's code and its pages in one project, and copies the pages beside
+    /// its executable, would. Below a hidden segment, as a project's <c>bin</c> is, it isn't served.
+    /// </summary>
+    void RefuseToServeHost()
+    {
+        var host = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\') + '\\';
+        if (!host.StartsWith(PhysicalPath, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var below = host.Substring(PhysicalPath.Length).Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        if (!below.Any(s => Options.HiddenSegments.Contains(s, StringComparer.OrdinalIgnoreCase)))
+            throw new ArgumentException($"The application's folder {PhysicalPath} has the host's own folder {host} in it, whose assemblies and settings would be served. Give the application a folder of its own, such as Path.Combine(AppContext.BaseDirectory, \"site\").");
+    }
+
+#endif
 
     /// <summary>
     /// The application's virtual path, for example <c>/</c> or <c>/legacy</c>.
@@ -91,6 +123,12 @@ sealed class SystemWebApplication
     public SystemWebApplicationOptions Options { get; }
 
     /// <summary>
+    /// Whether the application runs in the host's own AppDomain, rather than in external ones, which ASP.NET creates.
+    /// Only a .NET Framework host maps one that does.
+    /// </summary>
+    public bool Integrated { get; }
+
+    /// <summary>
     /// The app ID every AppDomain of the application runs under, from <see cref="Start"/> on.
     /// </summary>
     public string AppId { get; private set; } = "";
@@ -101,16 +139,34 @@ sealed class SystemWebApplication
     /// </summary>
     public void Start()
     {
+#if !NET
+        AppDomainUse.Claim(Integrated);
+
+#endif
+
         AppId = AppIds.Take(PhysicalPath, VirtualPath);
         logger.LogInformation("{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.", VirtualPath, PhysicalPath, AppId);
 
         try
         {
-            if (Options.StartImmediately && GetHost(starting: true) is { InitializationFailed: true } slot)
+            if (!Options.StartImmediately)
+                return;
+
+            var slot = GetHost(starting: true);
+            if (slot is { InitializationFailed: true })
             {
                 // an application that cannot start fails now, not on its first request
                 HostBridge.StopHost(slot);
                 throw new InvalidOperationException($"ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.");
+            }
+
+            if (Integrated && slot != null)
+            {
+                // nothing can start it again, as the next request would start one ASP.NET created
+                if (slot.IsRetired)
+                    throw new InvalidOperationException($"The ASP.NET application for {VirtualPath} at {PhysicalPath} ended as it started. Does its start-up unload its AppDomain?");
+
+                StopHostWith(slot);
             }
         }
         catch
@@ -156,6 +212,12 @@ sealed class SystemWebApplication
                 // attempt, get 503 instead
                 if (sinceFailure != null && sinceFailure.Elapsed < RetryDelay)
                     return null;
+
+                // ended, or never started: the host is stopping
+                if (startedIntegrated)
+                    return null;
+
+                startedIntegrated = Integrated;
             }
 
             var started = DateTime.UtcNow;
@@ -168,7 +230,15 @@ sealed class SystemWebApplication
                 lock (stateLock)
                     sinceFailure = Stopwatch.StartNew();
 
-                if (starting)
+                if (Integrated)
+                {
+                    logger.LogError(e, "Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} in the host's AppDomain failed.", VirtualPath, PhysicalPath);
+
+                    // at start, the failure fails MapSystemWeb
+                    if (!starting)
+                        StopHost();
+                }
+                else if (starting)
                     logger.LogError(e, "Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed.", VirtualPath, PhysicalPath);
                 else
                     logger.LogError(e, "Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the next {Seconds} s.", VirtualPath, PhysicalPath, RetryDelay.TotalSeconds);
@@ -206,6 +276,21 @@ sealed class SystemWebApplication
                 return null;
             }
 
+            if (Integrated)
+            {
+                logger.LogInformation("ASP.NET application for {VirtualPath} at {PhysicalPath} started in the host's AppDomain in {Elapsed} ms.", VirtualPath, PhysicalPath, (int)(DateTime.UtcNow - started).TotalMilliseconds);
+
+                if (!starting)
+                {
+                    if (slot.InitializationFailed)
+                        logger.LogWarning("ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it ends the application, which stops the host.", VirtualPath, PhysicalPath);
+
+                    StopHostWith(slot);
+                }
+
+                return slot;
+            }
+
             logger.LogInformation("ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} created in {Elapsed} ms.", VirtualPath, PhysicalPath, (int)(DateTime.UtcNow - started).TotalMilliseconds);
 
             // at start, Start unloads it and fails instead
@@ -229,6 +314,9 @@ sealed class SystemWebApplication
     /// </summary>
     HostSlot? CreateHost()
     {
+        if (Integrated)
+            return HostBridge.StartIntegrated(PhysicalPath, VirtualPath, AppId);
+
         var waited = false;
         var abandoned = 0;
         while (true)
@@ -277,6 +365,31 @@ sealed class SystemWebApplication
 
             waited = true;
             Thread.Sleep(PreviousPoll);
+        }
+    }
+
+    /// <summary>
+    /// Stops the host once the integrated application begins to end, unless the host is what ends it. No
+    /// other can start in the process, which would answer 503 from then on.
+    /// </summary>
+    void StopHostWith(HostSlot slot) => slot.Retired.ContinueWith(_ =>
+    {
+        if (IsStopped)
+            return;
+
+        logger.LogCritical("The ASP.NET application for {VirtualPath} at {PhysicalPath} is ending, and can't start again in this process, so the host is stopping. The log has ASP.NET's reason.", VirtualPath, PhysicalPath);
+        StopHost();
+    }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+
+    void StopHost()
+    {
+        try
+        {
+            stopHost();
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Stopping the host failed.");
         }
     }
 

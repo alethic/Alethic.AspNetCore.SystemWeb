@@ -18,6 +18,7 @@ sealed unsafe class HostSlot
 
     const int RetiredFlag = 1 << 30;
 
+    readonly TaskCompletionSource<bool> retired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource<bool> unloaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     int state;
     int released;
@@ -52,7 +53,13 @@ sealed unsafe class HostSlot
     public bool HostingInitFailed { get; set; }
 
     /// <summary>
-    /// Completes when the AppDomain has unloaded.
+    /// Completes when ASP.NET has said the AppDomain is going.
+    /// </summary>
+    public Task Retired => retired.Task;
+
+    /// <summary>
+    /// Completes when the AppDomain has unloaded; for an integrated application, whose AppDomain stays, when the
+    /// application has ended.
     /// </summary>
     public Task Unloaded => unloaded.Task;
 
@@ -88,6 +95,7 @@ sealed unsafe class HostSlot
     public int Retire()
     {
         var active = InterlockedOr(ref state, RetiredFlag) & ~RetiredFlag;
+        retired.TrySetResult(true);
 
         // none running; but if a refused request retired the slot first, the last call out may have claimed the Release
         // and not made it yet, and ASP.NET must wait for that as for a running call
@@ -109,6 +117,7 @@ sealed unsafe class HostSlot
     public void OnUnloaded()
     {
         InterlockedOr(ref state, RetiredFlag);
+        retired.TrySetResult(true);
         unloaded.TrySetResult(true);
     }
 

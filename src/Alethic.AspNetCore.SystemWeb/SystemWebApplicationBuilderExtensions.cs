@@ -43,7 +43,34 @@ public static class SystemWebApplicationBuilderExtensions
     /// </param>
     /// <param name="configure">Further options, if any.</param>
     /// <returns><paramref name="app"/>.</returns>
-    public static IApplicationBuilder MapSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null)
+    public static IApplicationBuilder MapSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, virtualPath, physicalPath, configure, integrated: false);
+
+#if !NET
+
+    /// <summary>
+    /// Serves a classic ASP.NET application at <paramref name="virtualPath"/> as <see cref="MapSystemWeb"/> does, but in
+    /// the host's own AppDomain, rather than in an external one that ASP.NET creates for it: the process has one
+    /// AppDomain, and never recycles. The host's folder is the application's <c>bin</c>, so its code may be compiled into
+    /// the host, and <paramref name="physicalPath"/> has only its pages, files and <c>web.config</c>, which
+    /// <c>ConfigurationManager</c> reads from then on. ASP.NET doesn't watch those: a change to them takes a new process.
+    /// The application must be the only classic ASP.NET application of its process, and starts in it once. Should it end
+    /// all the same, by calling <c>HttpRuntime.UnloadAppDomain()</c> say, or fail to start on its first request, the host
+    /// is stopped, as nothing could start it again.
+    /// </summary>
+    /// <param name="app">The pipeline. <c>AddSystemWeb</c> must have been called on its services.</param>
+    /// <param name="virtualPath">The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>.</param>
+    /// <param name="physicalPath">
+    /// The folder of the application's pages and <c>web.config</c>, as an absolute path, such as
+    /// <c>Path.Combine(AppContext.BaseDirectory, "site")</c>. Not one with the host's own folder in it, which would be
+    /// served.
+    /// </param>
+    /// <param name="configure">Further options, if any.</param>
+    /// <returns><paramref name="app"/>.</returns>
+    public static IApplicationBuilder MapIntegratedSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, virtualPath, physicalPath, configure, integrated: true);
+
+#endif
+
+    static IApplicationBuilder Map(IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure, bool integrated)
     {
         if (app == null)
             throw new ArgumentNullException(nameof(app));
@@ -74,7 +101,7 @@ public static class SystemWebApplicationBuilderExtensions
         if (string.IsNullOrWhiteSpace(options.PhysicalPath))
             throw new ArgumentException("The application's physical path is required.", nameof(physicalPath));
 
-        var application = runtime.AddApplication(path, options);
+        var application = runtime.AddApplication(path, options, integrated);
         var middleware = new SystemWebMiddleware(application, app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger("Alethic.AspNetCore.SystemWeb"));
 
         if (path == "/")
