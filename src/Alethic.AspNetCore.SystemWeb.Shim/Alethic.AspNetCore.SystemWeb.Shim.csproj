@@ -27,7 +27,8 @@
     </ItemGroup>
 
     <ItemGroup>
-        <!-- the bridge's two tables, shared with Alethic.AspNetCore.SystemWeb so both sides compile one layout -->
+        <!-- what crosses the bridge, its two tables among it, shared with Alethic.AspNetCore.SystemWeb so both sides compile one layout -->
+        <Compile Include="..\Alethic.AspNetCore.SystemWeb\Interop\HostingMode.cs" Link="Interop\HostingMode.cs" />
         <Compile Include="..\Alethic.AspNetCore.SystemWeb\Interop\NativeBridgeTable.cs" Link="Interop\NativeBridgeTable.cs" />
         <Compile Include="..\Alethic.AspNetCore.SystemWeb\Interop\NativeHostTable.cs" Link="Interop\NativeHostTable.cs" />
     </ItemGroup>

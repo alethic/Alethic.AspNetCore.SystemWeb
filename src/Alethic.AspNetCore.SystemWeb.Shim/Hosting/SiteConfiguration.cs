@@ -6,7 +6,7 @@ using System.Linq;
 using System.Runtime.Versioning;
 using System.Xml;
 
-namespace Alethic.AspNetCore.SystemWeb.Shim;
+namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 
 /// <summary>
 /// What an AppDomain is made with and <c>web.config</c> says, for an application integrated into its host, whose

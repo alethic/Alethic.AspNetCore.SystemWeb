@@ -5,6 +5,7 @@ using System.Web;
 using System.Web.Hosting;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
+using Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 using Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
 namespace Alethic.AspNetCore.SystemWeb.Shim;
@@ -18,7 +19,7 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// object, as it unloads the AppDomain, <see cref="IRegisteredObject.Stop"/> tells the host, which makes no new calls;
 /// and the AppDomain is released (unregistered) only once the calls already under way have returned. Until then the
 /// AppDomain serves, as under IIS. ASP.NET stops only registered objects, and this one registers only once
-/// <see cref="Attach"/> has wired it to the host. <see cref="IntegratedApplication"/> puts one in the default AppDomain, which
+/// <see cref="Attach"/> has wired it to the host. <see cref="IntegratedHosting"/> puts one in the default AppDomain, which
 /// never unloads; the rest is the same there, as ASP.NET ends the application the same way.
 /// </remarks>
 public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
@@ -34,6 +35,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     ProcessRequestEntry? processRequest;
     ReleaseEntry? release;
 
+    bool ignoresFileChanges;
     long token;
     volatile bool stopping;
     int unregistered;
@@ -77,6 +79,18 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     public bool HasLeftTable() => HostingInternals.HasLeftAppManagerTable() == true;
 
     /// <summary>
+    /// Leaves it to ASP.NET what a change to the application's files does: see <see cref="FileChanges"/>. Called before
+    /// <see cref="Attach"/>, after which requests may come.
+    /// </summary>
+    public void HeedFileChanges() => FileChanges.Heed();
+
+    /// <summary>
+    /// Has ASP.NET ignore changes to the application's files from now on, unless it has decided to unload the AppDomain
+    /// already: see <see cref="FileChanges"/>. Called before <see cref="Attach"/>, after which requests may come.
+    /// </summary>
+    public void IgnoreFileChanges() => ignoresFileChanges = FileChanges.Ignore();
+
+    /// <summary>
     /// Publishes this AppDomain's entry points into the host table. Called once, from the default AppDomain, right
     /// after the AppDomain is created. Returns <see cref="NativeBridgeTable.Created"/>; or, if ASP.NET could not
     /// initialize the application, <see cref="NativeBridgeTable.NotInitialized"/> or
@@ -89,7 +103,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     /// <param name="hostTableAddress">The address of the host table.</param>
     /// <param name="unloads">
     /// Whether this AppDomain unloads when the application ends, which tells the host it has. The default AppDomain
-    /// doesn't: <see cref="IntegratedApplication"/> tells the host then.
+    /// doesn't: <see cref="IntegratedHosting"/> tells the host then.
     /// </param>
     public int Attach(long bridgeAddress, long hostTableAddress, bool unloads)
     {
@@ -119,7 +133,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             };
         }
 
-        HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token})");
+        HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token}){(ignoresFileChanges ? "; it ignores changes to its files" : "")}");
 
         // a configuration error, App_Code that doesn't compile, a start-up method that throws. What comes of it the host
         // says: only it knows whether the start or a request asked for this AppDomain

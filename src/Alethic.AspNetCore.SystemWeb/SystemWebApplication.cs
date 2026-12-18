@@ -14,50 +14,21 @@ namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
 /// One classic ASP.NET application: its folder, its virtual path, its app ID, and the AppDomain currently serving it.
-/// Creates the AppDomain, at start if asked and otherwise for the first request, and after ASP.NET unloads one (a
-/// <c>web.config</c> edit, say), another for the next request, under the same app ID. An integrated application it starts
-/// in the host's own AppDomain instead, once, and stops the host if the application ends before it.
+/// Starts it, as the host does or for its first request; finds each request its AppDomain; and stops it. Where that
+/// AppDomain comes from, and what follows when it goes, is for the ways to host an application that derive from this.
 /// </summary>
-sealed class SystemWebApplication
+abstract class SystemWebApplication
 {
 
     /// <summary>
-    /// How long after a failed attempt to create an AppDomain, or after creating one in which ASP.NET could not
-    /// initialize hosting, which it unloads after a request, requests get 503 instead of another attempt. Each attempt
-    /// costs an AppDomain, and one that failed fails again until someone fixes the site.
+    /// How long after a failed attempt to start the application in an AppDomain, or after starting it in one in which
+    /// ASP.NET could not initialize hosting, which it unloads after a request, requests get 503 instead of another attempt.
+    /// Each attempt costs an AppDomain, and one that failed fails again until someone fixes the site.
     /// </summary>
-    static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
-
-    /// <summary>
-    /// How many new AppDomains in a row may begin to unload as they are created, each let go and the next created at
-    /// once, before the request that wanted one gets 503, and the application's requests get 503 for
-    /// <see cref="RetryDelay"/>. One is a change made while it was created, a deployment's say; start-up code that
-    /// changes what ASP.NET watches, or unloads the AppDomain itself, has every one go, and each costs an AppDomain.
-    /// </summary>
-    const int MaxAbandoned = 3;
-
-    /// <summary>
-    /// How long the application waits for its last AppDomain, still registered under the app ID they share, to leave
-    /// ASP.NET's table, from the first attempt that found it there, before requests get 503 until it has left. The host
-    /// asks for a new AppDomain once ASP.NET has stopped the last, which it does only after taking it out, so this is
-    /// rare: one a host before this one left, say, which ASP.NET keeps there while it waits out file changes, as long as
-    /// httpRuntime's <c>waitChangeNotification</c> and <c>maxWaitChangeNotification</c> say.
-    /// </summary>
-    static readonly TimeSpan PreviousTimeout = TimeSpan.FromSeconds(10);
-
-    /// <summary>
-    /// How often, meanwhile, it looks again.
-    /// </summary>
-    static readonly TimeSpan PreviousPoll = TimeSpan.FromMilliseconds(20);
-
-    readonly ILogger logger;
-    readonly Action stopHost;
+    protected static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
     // one creation at a time, held across it; taken before stateLock, never after
     readonly object createLock = new object();
-
-    // since the first attempt found the last AppDomain still registered, while every attempt since has; under createLock
-    Stopwatch? previousSince;
 
     // guards the fields below it; never held across a call into ASP.NET, so Stop always gets it at once
     readonly object stateLock = new object();
@@ -66,49 +37,19 @@ sealed class SystemWebApplication
     bool stopped;
     Stopwatch? sinceFailure;
 
-    // whether the one start in the host's AppDomain has been made, whatever came of it
-    bool startedIntegrated;
-
-    public SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, bool integrated, ILogger logger, Action stopHost)
+    protected SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, ILogger logger)
     {
         if (string.IsNullOrEmpty(options.PhysicalPath))
             throw new ArgumentException("The application's physical path is required.", nameof(options));
 
         VirtualPath = virtualPath;
         Options = options;
-        Integrated = integrated;
         PhysicalPath = Path.GetFullPath(options.PhysicalPath).TrimEnd('\\') + '\\';
-        this.logger = logger;
-        this.stopHost = stopHost;
+        Logger = logger;
 
         if (!Directory.Exists(PhysicalPath))
             throw new DirectoryNotFoundException($"The application's folder {PhysicalPath} does not exist.");
-
-#if !NET
-        if (Integrated)
-            RefuseToServeHost();
-#endif
     }
-
-#if !NET
-
-    /// <summary>
-    /// Throws if the application's folder has the host's in it, where ASP.NET would serve the host's assemblies and
-    /// settings as files. A host that has the application's code and its pages in one project, and copies the pages beside
-    /// its executable, would. Below a hidden segment, as a project's <c>bin</c> is, it isn't served.
-    /// </summary>
-    void RefuseToServeHost()
-    {
-        var host = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\') + '\\';
-        if (!host.StartsWith(PhysicalPath, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        var below = host.Substring(PhysicalPath.Length).Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
-        if (!below.Any(s => Options.HiddenSegments.Contains(s, StringComparer.OrdinalIgnoreCase)))
-            throw new ArgumentException($"The application's folder {PhysicalPath} has the host's own folder {host} in it, whose assemblies and settings would be served. Give the application a folder of its own, such as Path.Combine(AppContext.BaseDirectory, \"site\").");
-    }
-
-#endif
 
     /// <summary>
     /// The application's virtual path, for example <c>/</c> or <c>/legacy</c>.
@@ -123,29 +64,22 @@ sealed class SystemWebApplication
     public SystemWebApplicationOptions Options { get; }
 
     /// <summary>
-    /// Whether the application runs in the host's own AppDomain, rather than in external ones, which ASP.NET creates.
-    /// Only a .NET Framework host maps one that does.
-    /// </summary>
-    public bool Integrated { get; }
-
-    /// <summary>
     /// The app ID every AppDomain of the application runs under, from <see cref="Start"/> on.
     /// </summary>
     public string AppId { get; private set; } = "";
 
+    protected ILogger Logger { get; }
+
     /// <summary>
-    /// Takes the application's app ID and, if asked, creates the AppDomain, failing if ASP.NET cannot initialize the
-    /// application.
+    /// Takes the application's app ID and, if asked, starts the application in an AppDomain, failing if ASP.NET cannot
+    /// initialize it.
     /// </summary>
     public void Start()
     {
-#if !NET
-        AppDomainUse.Claim(Integrated);
-
-#endif
+        ClaimProcess();
 
         AppId = AppIds.Take(PhysicalPath, VirtualPath);
-        logger.LogInformation("{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.", VirtualPath, PhysicalPath, AppId);
+        Logger.LogInformation("{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.", VirtualPath, PhysicalPath, AppId);
 
         try
         {
@@ -160,14 +94,8 @@ sealed class SystemWebApplication
                 throw new InvalidOperationException($"ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.");
             }
 
-            if (Integrated && slot != null)
-            {
-                // nothing can start it again, as the next request would start one ASP.NET created
-                if (slot.IsRetired)
-                    throw new InvalidOperationException($"The ASP.NET application for {VirtualPath} at {PhysicalPath} ended as it started. Does its start-up unload its AppDomain?");
-
-                StopHostWith(slot);
-            }
+            if (slot != null)
+                OnStarted(slot);
         }
         catch
         {
@@ -178,11 +106,10 @@ sealed class SystemWebApplication
     }
 
     /// <summary>
-    /// Gets the AppDomain serving the application for a request, creating one if there is none or the last is going,
-    /// and throwing if that fails. Returns <c>null</c> once the application has stopped; for a while after a failed
-    /// attempt, after new AppDomains kept unloading as they were created, or after one in which ASP.NET could not
-    /// initialize hosting has answered a request and gone; and while the last AppDomain is still registered under the
-    /// app ID once it has been waited for.
+    /// Gets the AppDomain serving the application for a request, starting the application in one if there is none or the
+    /// last is going, and throwing if that fails. Returns <c>null</c> once the application has stopped; for a while after a
+    /// failed attempt, or after an AppDomain in which ASP.NET could not initialize hosting has answered a request and gone;
+    /// and when there is none to call yet for a reason of the application's way of hosting.
     /// </summary>
     public HostSlot? GetHost() => GetHost(starting: false);
 
@@ -212,12 +139,6 @@ sealed class SystemWebApplication
                 // attempt, get 503 instead
                 if (sinceFailure != null && sinceFailure.Elapsed < RetryDelay)
                     return null;
-
-                // ended, or never started: the host is stopping
-                if (startedIntegrated)
-                    return null;
-
-                startedIntegrated = Integrated;
             }
 
             var started = DateTime.UtcNow;
@@ -227,22 +148,8 @@ sealed class SystemWebApplication
             }
             catch (Exception e)
             {
-                lock (stateLock)
-                    sinceFailure = Stopwatch.StartNew();
-
-                if (Integrated)
-                {
-                    logger.LogError(e, "Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} in the host's AppDomain failed.", VirtualPath, PhysicalPath);
-
-                    // at start, the failure fails MapSystemWeb
-                    if (!starting)
-                        StopHost();
-                }
-                else if (starting)
-                    logger.LogError(e, "Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed.", VirtualPath, PhysicalPath);
-                else
-                    logger.LogError(e, "Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the next {Seconds} s.", VirtualPath, PhysicalPath, RetryDelay.TotalSeconds);
-
+                BackOff();
+                OnCreateFailed(e, starting);
                 throw;
             }
 
@@ -276,130 +183,63 @@ sealed class SystemWebApplication
                 return null;
             }
 
-            if (Integrated)
-            {
-                logger.LogInformation("ASP.NET application for {VirtualPath} at {PhysicalPath} started in the host's AppDomain in {Elapsed} ms.", VirtualPath, PhysicalPath, (int)(DateTime.UtcNow - started).TotalMilliseconds);
-
-                if (!starting)
-                {
-                    if (slot.InitializationFailed)
-                        logger.LogWarning("ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it ends the application, which stops the host.", VirtualPath, PhysicalPath);
-
-                    StopHostWith(slot);
-                }
-
-                return slot;
-            }
-
-            logger.LogInformation("ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} created in {Elapsed} ms.", VirtualPath, PhysicalPath, (int)(DateTime.UtcNow - started).TotalMilliseconds);
-
-            // at start, Start unloads it and fails instead
-            if (slot.HostingInitFailed && !starting)
-                logger.LogWarning("ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it unloads the AppDomain, which it does after the first; then requests get 503 until {Seconds} s after this attempt, rather than each creating another AppDomain.", VirtualPath, PhysicalPath, RetryDelay.TotalSeconds);
-            else if (slot.InitializationFailed && !starting)
-                logger.LogWarning("ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it unloads the AppDomain.", VirtualPath, PhysicalPath);
-
+            OnCreated(slot, starting, DateTime.UtcNow - started);
             return slot;
         }
     }
 
     /// <summary>
-    /// Creates an AppDomain, or returns <c>null</c> if there is none to call yet; nothing has failed then. While the last
-    /// one is still registered under the app ID, waits for it to leave ASP.NET's table, up to
-    /// <see cref="PreviousTimeout"/> from the first attempt that found it there, whichever request made it: so the
-    /// requests queued behind the one that waited get 503 at once, rather than each waiting as long again, until it has
-    /// left. The application never moves to another app ID, which would cost it its compiled output. A new AppDomain that
-    /// begins to unload as it is created is let go, and another created at once, up to <see cref="MaxAbandoned"/> in a
-    /// row. Once the application has stopped, no other attempt follows the one under way, which is all Stop waits for.
+    /// Has requests that find no AppDomain get 503, for <see cref="RetryDelay"/> from now, instead of starting another
+    /// attempt.
     /// </summary>
-    HostSlot? CreateHost()
+    protected void BackOff()
     {
-        if (Integrated)
-            return HostBridge.StartIntegrated(PhysicalPath, VirtualPath, AppId);
-
-        var waited = false;
-        var abandoned = 0;
-        while (true)
-        {
-            var slot = HostBridge.CreateHost(PhysicalPath, VirtualPath, AppId, out var letGo);
-            if (slot != null || letGo)
-            {
-                // the last AppDomain, if there was one, had left the table
-                previousSince = null;
-                if (slot != null)
-                    return slot;
-            }
-
-            // none to call yet; and once the application has stopped, no other attempt, which could only create an
-            // AppDomain for Stop to wait out and unload
-            if (IsStopped)
-                return null;
-
-            if (letGo)
-            {
-                if (++abandoned < MaxAbandoned)
-                    continue;
-
-                // not an error ASP.NET reported, but the next attempt would most likely cost another AppDomain for nothing
-                lock (stateLock)
-                    sinceFailure = Stopwatch.StartNew();
-
-                logger.LogWarning("The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was created {Count} times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?", VirtualPath, PhysicalPath, abandoned, RetryDelay.TotalSeconds);
-                return null;
-            }
-
-            if (previousSince == null)
-            {
-                previousSince = Stopwatch.StartNew();
-                logger.LogInformation("The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still registered under app ID {AppId}; waiting up to {Seconds} s for it to go.", VirtualPath, PhysicalPath, AppId, PreviousTimeout.TotalSeconds);
-            }
-
-            if (previousSince.Elapsed >= PreviousTimeout)
-            {
-                // said once, by the request that waited
-                if (waited)
-                    logger.LogWarning("The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered under app ID {AppId} after {Seconds} s, so no new one was created; requests get 503 until it goes.", VirtualPath, PhysicalPath, AppId, PreviousTimeout.TotalSeconds);
-
-                return null;
-            }
-
-            waited = true;
-            Thread.Sleep(PreviousPoll);
-        }
+        lock (stateLock)
+            sinceFailure = Stopwatch.StartNew();
     }
 
-    /// <summary>
-    /// Stops the host once the integrated application begins to end, unless the host is what ends it. No
-    /// other can start in the process, which would answer 503 from then on.
-    /// </summary>
-    void StopHostWith(HostSlot slot) => slot.Retired.ContinueWith(_ =>
-    {
-        if (IsStopped)
-            return;
-
-        logger.LogCritical("The ASP.NET application for {VirtualPath} at {PhysicalPath} is ending, and can't start again in this process, so the host is stopping. The log has ASP.NET's reason.", VirtualPath, PhysicalPath);
-        StopHost();
-    }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-
-    void StopHost()
-    {
-        try
-        {
-            stopHost();
-        }
-        catch (Exception e)
-        {
-            logger.LogError(e, "Stopping the host failed.");
-        }
-    }
-
-    bool IsStopped
+    protected bool IsStopped
     {
         get
         {
             lock (stateLock)
                 return stopped;
         }
+    }
+
+    /// <summary>
+    /// Says that the application is about to start, throwing if it can't beside what the process has run before.
+    /// </summary>
+    protected virtual void ClaimProcess()
+    {
+
+    }
+
+    /// <summary>
+    /// Starts the application in an AppDomain, or returns <c>null</c> if there is none to call, having logged why unless the
+    /// application has stopped; nothing has failed then. Throws if it fails. One call at a time.
+    /// </summary>
+    protected abstract HostSlot? CreateHost();
+
+    /// <summary>
+    /// <see cref="CreateHost"/> threw, for a request or, if <paramref name="starting"/>, for <see cref="Start"/>, which fails
+    /// with it too.
+    /// </summary>
+    protected abstract void OnCreateFailed(Exception exception, bool starting);
+
+    /// <summary>
+    /// The application is served by a new AppDomain, started for a request or, if <paramref name="starting"/>, for
+    /// <see cref="Start"/>, which unloads it and fails instead if ASP.NET could not initialize the application.
+    /// </summary>
+    protected abstract void OnCreated(HostSlot slot, bool starting, TimeSpan elapsed);
+
+    /// <summary>
+    /// <see cref="Start"/> has started the application in an AppDomain, and ASP.NET could initialize it. Throws if the
+    /// application can't go on with it all the same.
+    /// </summary>
+    protected virtual void OnStarted(HostSlot slot)
+    {
+
     }
 
     /// <summary>
@@ -436,11 +276,11 @@ sealed class SystemWebApplication
                 waiting = slots.Where(s => !s.Unloaded.IsCompleted).ToArray();
 
             if (!created)
-                logger.LogWarning("An ASP.NET AppDomain for {VirtualPath} was still being created after {Timeout}; it will unload once created.", VirtualPath, Options.ShutdownTimeout);
+                Logger.LogWarning("An ASP.NET AppDomain for {VirtualPath} was still being created after {Timeout}; it will unload once created.", VirtualPath, Options.ShutdownTimeout);
             else if (!Task.WaitAll(waiting.Select(s => s.Unloaded).ToArray(), Remaining(stopwatch)))
-                logger.LogWarning("ASP.NET for {VirtualPath} did not unload within {Timeout}.", VirtualPath, Options.ShutdownTimeout);
+                Logger.LogWarning("ASP.NET for {VirtualPath} did not unload within {Timeout}.", VirtualPath, Options.ShutdownTimeout);
             else
-                logger.LogInformation("ASP.NET for {VirtualPath} stopped.", VirtualPath);
+                Logger.LogInformation("ASP.NET for {VirtualPath} stopped.", VirtualPath);
         }
         finally
         {

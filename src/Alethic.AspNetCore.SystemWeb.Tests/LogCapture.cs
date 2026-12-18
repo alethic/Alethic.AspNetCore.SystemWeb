@@ -13,6 +13,11 @@ namespace Alethic.AspNetCore.SystemWeb.Tests;
 public sealed class LogCapture : ILoggerProvider
 {
 
+    /// <summary>
+    /// What every host of the process has logged.
+    /// </summary>
+    static readonly ConcurrentQueue<string> everyHosts = new ConcurrentQueue<string>();
+
     readonly ConcurrentQueue<string> entries = new ConcurrentQueue<string>();
 
     /// <summary>
@@ -34,11 +39,11 @@ public sealed class LogCapture : ILoggerProvider
     }
 
     /// <summary>
-    /// The entries about the AppDomains of the application with <paramref name="appId"/>, which are named after it. The
-    /// .NET Framework side logs through the host started last, which, with tests running in parallel, need not be the
-    /// host of the application an entry is about.
+    /// The entries about the AppDomains of the application with <paramref name="appId"/>, which are named after it. From
+    /// every host's log: the .NET Framework side logs through the host started last, which, with tests running in parallel,
+    /// need not be the host of the application an entry is about.
     /// </summary>
-    public string[] EntriesFor(string appId) => Entries.Where(entry => entry.Contains(appId + "-")).ToArray();
+    public static string[] EntriesFor(string appId) => everyHosts.Where(entry => entry.Contains(appId + "-")).ToArray();
 
     public ILogger CreateLogger(string categoryName) => new Logger(entries, categoryName);
 
@@ -63,8 +68,12 @@ public sealed class LogCapture : ILoggerProvider
 
         public bool IsEnabled(LogLevel logLevel) => true;
 
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            entries.Enqueue($"{logLevel} {category}: {formatter(state, exception)}");
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var entry = $"{logLevel} {category}: {formatter(state, exception)}";
+            entries.Enqueue(entry);
+            everyHosts.Enqueue(entry);
+        }
 
     }
 

@@ -43,7 +43,7 @@ sealed class SystemWebRuntime
     public SystemWebApplication AddApplication(string virtualPath, SystemWebApplicationOptions options, bool integrated)
     {
         // first, as it checks the folder: the .NET Framework side, once started, stays for the life of the process
-        var application = new SystemWebApplication(virtualPath, options, integrated, logger, lifetime.StopApplication);
+        var application = Create(virtualPath, options, integrated);
 
         HostBridge.EnsureStarted(loggerFactory);
         application.Start();
@@ -52,6 +52,16 @@ sealed class SystemWebRuntime
             applications.Add(application);
 
         return application;
+    }
+
+    SystemWebApplication Create(string virtualPath, SystemWebApplicationOptions options, bool integrated)
+    {
+#if !NET
+        if (integrated)
+            return new IntegratedApplication(virtualPath, options, logger, lifetime.StopApplication);
+
+#endif
+        return new ExternalApplication(virtualPath, options, logger);
     }
 
     void Stop()

@@ -18,108 +18,63 @@ public sealed class CreationTests
 
     /// <summary>
     /// App_Code whose <c>AppInitialize</c>, which ASP.NET calls while it creates the AppDomain and before the library's
-    /// <c>NativeHost</c> is created there, starts a thread that watches ASP.NET's registered objects. When the
-    /// <c>NativeHost</c> appears among them, the thread writes to <c>App_Data\watched</c> whether the callback its
-    /// <c>Stop</c> calls into the host was wired by then: <c>wired</c>, <c>not wired</c>, or what went wrong.
+    /// <c>NativeHost</c> is created there, puts a table of its own in place of ASP.NET's table of registered objects. It
+    /// sees the <c>NativeHost</c> as ASP.NET registers it, and writes to <c>App_Data\watched</c> whether the callback its
+    /// <c>Stop</c> calls into the host is wired by then: <c>wired</c>, <c>not wired</c>, or what went wrong.
     /// </summary>
     const string WatchingAppInitialize = @"
 using System;
 using System.Collections;
 using System.IO;
 using System.Reflection;
-using System.Threading;
 using System.Web;
 using System.Web.Hosting;
 
 public static class Watch
 {
-    static volatile FieldInfo hostStopping;
-    static volatile string failed;
+    const BindingFlags Flags = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
 
     public static void AppInitialize()
     {
-        string data = Path.Combine(HttpRuntime.AppDomainAppPath, ""App_Data"");
-        try
+        object environment = typeof(HostingEnvironment).GetField(""_theHostingEnvironment"", Flags).GetValue(null);
+        FieldInfo registered = typeof(HostingEnvironment).GetField(""_registeredObjects"", Flags);
+        lock (environment)
+            registered.SetValue(environment, new Registered((Hashtable)registered.GetValue(environment)));
+    }
+
+    sealed class Registered : Hashtable
+    {
+        public Registered(Hashtable objects) : base(objects)
         {
-            BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
-            object environment = typeof(HostingEnvironment).GetField(""_theHostingEnvironment"", flags).GetValue(null);
-            FieldInfo registered = typeof(HostingEnvironment).GetField(""_registeredObjects"", flags);
-
-            // the library loads into this AppDomain only once it exists, from outside the site: the field is found as the
-            // assembly loads, before the NativeHost exists, and read once then, so that the read that counts takes no time
-            // to set up
-            AppDomain.CurrentDomain.AssemblyLoad += delegate (object sender, AssemblyLoadEventArgs e)
-            {
-                try
-                {
-                    if (e.LoadedAssembly.GetName().Name != ""Alethic.AspNetCore.SystemWeb.Shim"")
-                        return;
-
-                    FieldInfo field = e.LoadedAssembly.GetType(""Alethic.AspNetCore.SystemWeb.Shim.Interop.HostCallbacks"", true).GetField(""hostStopping"", flags);
-                    field.GetValue(null);
-                    hostStopping = field;
-                }
-                catch (Exception f)
-                {
-                    failed = f.ToString();
-                }
-            };
-
-            Thread watcher = new Thread(delegate ()
-            {
-                string outcome = ""timed out"";
-                try
-                {
-                    int seen = 0;
-                    DateTime until = DateTime.UtcNow.AddSeconds(30);
-                    while (DateTime.UtcNow < until)
-                    {
-                        // without the lock until the count changes, so as not to hold up ASP.NET
-                        Hashtable objects = (Hashtable)registered.GetValue(environment);
-                        if (objects.Count != seen)
-                        {
-                            bool found = false;
-                            lock (environment)
-                            {
-                                seen = objects.Count;
-                                foreach (object o in objects.Keys)
-                                    found |= o.GetType().FullName == ""Alethic.AspNetCore.SystemWeb.Shim.NativeHost"";
-                            }
-
-                            if (found)
-                            {
-                                FieldInfo field = hostStopping;
-                                if (field == null)
-                                    outcome = failed ?? ""the library loaded unseen"";
-                                else
-                                    outcome = (IntPtr)field.GetValue(null) != IntPtr.Zero ? ""wired"" : ""not wired"";
-                                break;
-                            }
-                        }
-
-                        Thread.Yield();
-                    }
-                }
-                catch (Exception e)
-                {
-                    outcome = e.ToString();
-                }
-
-                Write(data, outcome);
-            });
-            watcher.IsBackground = true;
-            watcher.Start();
         }
-        catch (Exception e)
+
+        public override object this[object key]
         {
-            Write(data, e.ToString());
+            get { return base[key]; }
+            set
+            {
+                if (!ContainsKey(key) && key.GetType().FullName == ""Alethic.AspNetCore.SystemWeb.Shim.NativeHost"")
+                    Write(key.GetType().Assembly);
+
+                base[key] = value;
+            }
         }
     }
 
-    static void Write(string data, string outcome)
+    static void Write(Assembly library)
     {
-        File.WriteAllText(Path.Combine(data, ""watched.tmp""), outcome);
-        File.Move(Path.Combine(data, ""watched.tmp""), Path.Combine(data, ""watched""));
+        string outcome;
+        try
+        {
+            FieldInfo hostStopping = library.GetType(""Alethic.AspNetCore.SystemWeb.Shim.Interop.HostCallbacks"", true).GetField(""hostStopping"", Flags);
+            outcome = (IntPtr)hostStopping.GetValue(null) != IntPtr.Zero ? ""wired"" : ""not wired"";
+        }
+        catch (Exception e)
+        {
+            outcome = e.ToString();
+        }
+
+        File.WriteAllText(Path.Combine(HttpRuntime.AppDomainAppPath, ""App_Data"", ""watched""), outcome);
     }
 }
 ";
@@ -334,9 +289,7 @@ public static class Leave
 
         // ASP.NET stops every registered object as soon as a shutdown starts, a deployment's say; a Stop that called
         // the host through a callback not yet wired would end the process
-        var watched = Path.Combine(host.SitePath, "App_Data", "watched");
-        Assert.True(await WaitUntilAsync(() => File.Exists(watched), TimeSpan.FromSeconds(60)), "The watcher wrote nothing within 60 seconds.");
-        Assert.Equal("wired", File.ReadAllText(watched));
+        Assert.Equal("wired", File.ReadAllText(Path.Combine(host.SitePath, "App_Data", "watched")));
     }
 
     [Fact]
@@ -448,7 +401,7 @@ public static class Leave
         // nor with one ASP.NET stops only as the AppDomain unloads
         var unloaded = Path.Combine(host.SitePath, "App_Data", "unloaded");
         Assert.True(await WaitUntilAsync(() => File.Exists(unloaded), TimeSpan.FromSeconds(15)), "The AppDomain did not unload within 15 seconds.");
-        Assert.DoesNotContain(host.Log.EntriesFor(host.Log.AppId), entry => entry.Contains(", immediately"));
+        Assert.DoesNotContain(LogCapture.EntriesFor(host.Log.AppId), entry => entry.Contains(", immediately"));
         Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("requests get 503"));
     }
 
@@ -493,7 +446,7 @@ public static class Leave
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Client.GetAsync("/static.html")).StatusCode);
         Assert.Equal(3, File.ReadAllLines(created).Length);
         Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning", StringComparison.Ordinal) && entry.Contains("began to unload as it was created 3 times in a row"));
-        Assert.DoesNotContain(host.Log.EntriesFor(host.Log.AppId), entry => entry.Contains(" up for "));
+        Assert.DoesNotContain(LogCapture.EntriesFor(host.Log.AppId), entry => entry.Contains(" up for "));
 
         // and for a while the next requests get 503 at once
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Client.GetAsync("/static.html")).StatusCode);

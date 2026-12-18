@@ -43,7 +43,8 @@ new WebHostBuilder()
 
 `MapSystemWeb` takes a virtual path (`/`, or `/legacy` to mount the application under a path) and the application's
 folder, and optionally further options: default documents, hidden path segments, whether to start the AppDomain at
-once, and how long to wait for it to unload when the host stops.
+once, whether a change to the application's files [recycles](#recycling) it, and how long to wait for it to unload when
+the host stops.
 
 Give the folder as an absolute path, such as `Path.Combine(AppContext.BaseDirectory, "site")`: a relative one is
 resolved against the process's current directory, not the content root, and a Windows service's is
@@ -75,7 +76,7 @@ There are two ways to host an application, each with a method of its own:
 | --- | --- | --- |
 | Host | .NET 10 or .NET Framework | .NET Framework only |
 | AppDomain | one ASP.NET creates for the application, apart from the host's | the host's own, so the process has one |
-| A change to `web.config` or `bin` | recycles it: ASP.NET unloads the AppDomain, and the next request starts another | takes a new process: nothing is watched, and nothing recycles |
+| A change to `web.config` or `bin` | recycles it: ASP.NET unloads the AppDomain, and the next request starts another; or does nothing, [if you choose](#recycling) | takes a new process: nothing is watched, and nothing recycles |
 | Assemblies | the application's own `bin` | the host's folder |
 | Applications in a process | any number | one, and no external ones beside it |
 
@@ -89,9 +90,9 @@ registered objects stop, `Application_End` runs, and so do its handlers of `AppD
 aren't aborted.
 
 If it ends itself, the host stops, as nothing could start it again in that process: by calling
-`HttpRuntime.UnloadAppDomain()`, by an `idleTimeout` in its `web.config`, or by failing to start on its first request.
-That is an ordinary stop, with a critical entry in the log, and the exit code is the host's: what runs the process must
-start it again after that too.
+`HttpRuntime.UnloadAppDomain()`, by an `idleTimeout` in its `web.config`, or because ASP.NET finds at its first request
+that it can't initialize it. That is an ordinary stop, with a critical entry in the log, and the exit code is the
+host's: what runs the process must start it again after that too.
 
 Partial trust and a custom default cache provider (`<cache defaultProvider="…">`) are refused, as only an AppDomain made
 for the application can have them. "Integrated" is about the host, not IIS's integrated pipeline: the application runs in
@@ -126,11 +127,41 @@ a `bin`:
 - **`AppDomain.BaseDirectory` is the host's folder.** `HttpRuntime.BinDirectory` still says the site's `bin`.
 - **`ConfigurationManager` reads the application's `web.config`** once it is mapped, for the host too. What the host made
   .NET Framework read before that, `system.net` settings say, stays as the host's file has it.
-- **The site needs a folder of its own.** `MapSystemWeb` refuses one that has the host's folder in it, as ASP.NET would
-  serve the host's assemblies and settings, unless that is below a hidden segment, such as `bin`.
+- **The site needs a folder of its own.** `MapIntegratedSystemWeb` refuses one that has the host's folder in it, as
+  ASP.NET would serve the host's assemblies and settings, unless that is below a hidden segment, such as `bin`.
 - Map the application before the host uses anything in System.Web itself.
 
 On .NET 10 the two stay apart: the application's code runs on .NET Framework, so it can't be compiled into the host.
+
+## Recycling
+
+An external application recycles as under IIS, unless you choose otherwise. ASP.NET watches its files, and after a
+change to what it runs on, `web.config`, `Global.asax`, `bin` or `App_Code` say, it unloads the AppDomain once its
+requests have finished; the next request waits while another starts. One whose files only ever change while the process
+is stopped, as when a deployment replaces the whole service, can do without:
+
+```csharp
+app.MapSystemWeb("/", @"C:\sites\legacy", options => options.Recycling = SystemWebRecycling.Never);
+```
+
+ASP.NET then watches none of its files once it has started, whatever `fcnMode` its `web.config` sets. An integrated
+application never has them watched. Either way:
+
+- **What ASP.NET has read or compiled stays as it was** until the process restarts: the application's `web.config`,
+  `bin`, pages. So does what the application keeps until a file changes, in ASP.NET's cache or in a `MemoryCache` with a
+  `HostFileChangeMonitor`; a `FileSystemWatcher` of its own still works. What it first needs later, the pages of a folder
+  nobody has asked for yet say, it reads as it is by then, and so it does a folder's own `web.config` once nobody has
+  asked for anything in that folder for a minute. So a deployment over a running application leaves it half old and half
+  new: stop the process, replace the files, and start it again.
+- **Static files are served as they are.**
+- **An `App_Offline.htm` doesn't take it offline**, unless it is there at the application's first request. ASP.NET then
+  answers with it, and ends the application 10 seconds later.
+- **The application can still end**: because ASP.NET can't initialize it, on its `web.config` or `App_Code` say, by
+  calling `HttpRuntime.UnloadAppDomain()`, or by an `idleTimeout` in its `web.config`. An external one starts again at
+  its next request, on the files as they are by then; an integrated one stops the host.
+- **An `Application_Start` that throws doesn't end it.** ASP.NET's classic pipeline runs it once, answers that request
+  with the error, and the next ones from the application as far as it got; with files watched, until a change recycles
+  it. One that can't do without what failed can call `HttpRuntime.UnloadAppDomain()` there.
 
 ## Requirements
 
@@ -141,7 +172,8 @@ On .NET 10 the two stay apart: the application's code runs on .NET Framework, so
   it sets it itself, and the library refuses to start, with that advice, if shadow stacks are on.
 - **The `systemweb` folder beside the host**, which building or publishing the host puts there. ASP.NET loads the
   library's own .NET Framework assembly, `Alethic.AspNetCore.SystemWeb.Shim.dll`, from it. Earlier versions of the library copied
-  that assembly and its `.pdb` into the application's `bin`; they are no longer used, and can be deleted.
+  that assembly and its `.pdb` into the application's `bin`. Delete them: nothing uses them any more, and an integrated
+  application whose host is in that `bin` can't compile its pages beside them.
 - **Full trust.** An application set to partial trust (`<trust level="Medium" />`, say) fails to start: ASP.NET then
   lets no assembly from outside the application's folder load.
 - The application runs in the host process's bitness.

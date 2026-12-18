@@ -95,6 +95,33 @@ public sealed class IntegratedTests : IDisposable
         Assert.DoesNotContain("unloading", process.Output);
     }
 
+    /// <summary>
+    /// ASP.NET's output cache has a file's length and path, not its bytes, and counts on being told when the file changes.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Static_files_are_served_as_they_are(bool requestAtStart)
+    {
+        if (requestAtStart)
+            StaticFileChanges.RequestAtStart(site);
+
+        await using var process = await IntegratedSiteProcess.StartAsync(site);
+        if (requestAtStart)
+            StaticFileChanges.AssertRequestedAtStart(site);
+
+        await StaticFileChanges.AreServedAsync(process.Client, "/", site);
+    }
+
+    [Fact]
+    public async Task It_may_stop_watching_its_folders_itself()
+    {
+        FolderDeletions.Ignore(site);
+        await using var process = await IntegratedSiteProcess.StartAsync(site);
+
+        Assert.Equal(FolderDeletions.Started, await process.Client.GetStringAsync("/" + FolderDeletions.Page));
+    }
+
     [Fact]
     public async Task Stopping_the_host_ends_the_application_as_an_unload_would()
     {
