@@ -9,6 +9,12 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 
+#if !NET
+using System.Reflection;
+
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
+#endif
+
 namespace Alethic.AspNetCore.SystemWeb.Interop;
 
 /// <summary>
@@ -24,6 +30,12 @@ sealed class RequestState
     /// How many bytes may wait to be written before ASP.NET should wait too, which it does until half of them are left.
     /// </summary>
     const int Full = 256 * 1024;
+
+#if !NET
+    // Kestrel 2.3's own, set once the connection's input or output has completed, or the request is aborted, before its
+    // tokens are cancelled: see ServerTakesNoMore
+    static readonly FieldInfo? ioCompleted = typeof(HttpProtocol).GetField("_ioCompleted", BindingFlags.Instance | BindingFlags.NonPublic);
+#endif
 
     readonly GCHandle handle;
     readonly IHttpRequestLifetimeFeature lifetime;
@@ -78,10 +90,28 @@ sealed class RequestState
 
     /// <summary>
     /// False once <see cref="Aborted"/> is cancelled, and as soon as ASP.NET has closed the connection or its response has
-    /// failed, whatever there still is to write. Once a response is as long as its <c>Content-Length</c> says, Kestrel cancels
-    /// nothing any more, though ASP.NET may be at work for the client still: so the connection counts as well.
+    /// failed, or the server takes no more of it, whatever there still is to write. Once a response is as long as its
+    /// <c>Content-Length</c> says, Kestrel cancels nothing any more, though ASP.NET may be at work for the client still: so
+    /// the connection counts as well.
     /// </summary>
-    public bool IsClientConnected => !closed && !failed && !aborted.IsCancellationRequested && !disconnected.IsCancellationRequested;
+    public bool IsClientConnected =>
+        !closed && !failed && !aborted.IsCancellationRequested && !disconnected.IsCancellationRequested && !ServerTakesNoMore;
+
+#if NET
+    /// <summary>
+    /// Whether the server takes no more of the response, though its tokens may not say so yet: on .NET 10 a flush of Kestrel's
+    /// writer tells the <see cref="ResponseWriter"/> instead.
+    /// </summary>
+    public bool ServerTakesNoMore => false;
+#else
+    /// <summary>
+    /// Whether the server takes no more of the response, though its tokens may not say so yet. Kestrel 2.3 takes without a word
+    /// what is written once the client has gone, and cancels its tokens only later, on the thread pool, in turn with all else
+    /// that waits there: meanwhile only a field of its own says so. Without that field, on another server or another version
+    /// of Kestrel, only the tokens tell. Throws nothing.
+    /// </summary>
+    public bool ServerTakesNoMore => lifetime is HttpProtocol protocol && ioCompleted?.GetValue(protocol) is 1;
+#endif
 
     /// <summary>
     /// Writing the response has failed, or the server takes no more of it: ASP.NET takes the client for gone from here on.

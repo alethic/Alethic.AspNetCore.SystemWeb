@@ -192,10 +192,13 @@ delete the file once the flush has returned. Until it has been read nobody can w
 with the length it had; but it may be deleted, or replaced by another. A flush that finds the client gone throws the
 `HttpException` IIS's does (`0x800704CD`), by which an application that sends for as long as there is someone to send to
 knows when to stop. Kestrel takes without a word what is written once the client has gone, and cancels its tokens only
-later, on the thread pool; a flush of its writer says so at once. So the host asks after each piece, before ASP.NET is
-given room again, which would otherwise go on as if all had gone out. Not once a response is as long as its
-`Content-Length` says: its client may well leave then. The last flush of a request never waits: what is left is the
-host's, and a slow client holds no thread for it.
+later, on the thread pool, in turn with all else that waits there. So the host asks after each piece, before ASP.NET is
+given room again, which would otherwise go on as if all had gone out. A flush of Kestrel 10's writer says so at once,
+where middleware has left that writer in place. Kestrel 2.3's says nothing, but a private field of its own does,
+`_ioCompleted`, which the host also reads whenever ASP.NET asks whether the client is connected. With another server, or
+a version of Kestrel without that field, only the tokens tell. Not once a response is as long as its `Content-Length`
+says: its client may well leave then. The last flush of a request never waits: what is left is the host's, and a slow
+client holds no thread for it.
 
 Over HTTP/2 the requests of a connection share a window, which is how much the client may send before anybody has read
 it: 1 MB by default with Kestrel, of which each request may take 768 KB. ASP.NET runs the requests of a session one at a

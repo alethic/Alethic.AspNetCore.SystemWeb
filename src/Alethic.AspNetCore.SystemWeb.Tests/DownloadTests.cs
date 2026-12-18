@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 
 #if NET
@@ -264,6 +265,41 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         Assert.Equal("ended by 0x800704CD", await WaitForEndAsync(host, token));
     }
 
+    [Theory]
+    [InlineData("sync")]
+    [InlineData("async")]
+    public async Task SoDoesItBeforeTheServerCancelsItsTokens(string how)
+    {
+        // Kestrel takes no more of the response at once, but cancels its tokens only later, on the thread pool: when that is
+        // busy, after ASP.NET has asked. Here, not before the test ends
+        using var late = new CancellationTokenSource();
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use((context, next) =>
+            {
+                if (context.Request.Query.ContainsKey("file"))
+                {
+                    var server = context.Features.Get<IConnectionLifetimeFeature>()!;
+                    context.Features.Set<IConnectionLifetimeFeature>(new LateConnection(server, late.Token));
+                    context.RequestAborted = late.Token;
+                }
+
+                return next();
+            });
+            app.MapSystemWeb("/", site);
+        });
+
+        var token = Guid.NewGuid().ToString("N");
+        CreateFile(host, $"App_Data/{token}.bin", 30_000_000);
+        using var connection = await RawConnection.OpenAsync(host.Address, slow: true);
+        await connection.SendAsync($"GET /Flood.ashx?how={how}&file={token}.bin&count=1&token={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 200 ", await connection.ReadSomeAsync());
+        await Task.Delay(200);
+        Assert.Equal("", await GetOutcomeAsync(host, token));
+        connection.Leave(reset: true);
+        Assert.Equal("ended by 0x800704CD", await WaitForEndAsync(host, token));
+    }
+
     /// <summary>
     /// A handler that sends a file while it impersonates someone who may read none, and says what came of it.
     /// </summary>
@@ -435,5 +471,17 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
     }
 
 #endif
+
+    /// <summary>
+    /// A connection that is said to have closed only once the given token is cancelled.
+    /// </summary>
+    sealed class LateConnection(IConnectionLifetimeFeature connection, CancellationToken closed) : IConnectionLifetimeFeature
+    {
+
+        public CancellationToken ConnectionClosed { get => closed; set => throw new NotSupportedException(); }
+
+        public void Abort() => connection.Abort();
+
+    }
 
 }
