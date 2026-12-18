@@ -74,7 +74,7 @@ public static class SystemWebApplicationBuilderExtensions
     /// </param>
     /// <param name="name">The name the application is registered under.</param>
     /// <returns><paramref name="app"/>.</returns>
-    public static IApplicationBuilder MapSystemWebApplication(this IApplicationBuilder app, PathString path, string name) => Map(app, SystemWebRegistration.ToVirtualPath(path, nameof(path)), runtime => runtime.GetApplication(name));
+    public static IApplicationBuilder MapSystemWebApplication(this IApplicationBuilder app, PathString path, string name) => Map(app, SystemWebRegistration.ToVirtualPath(path, nameof(path)), _ => GetApplication(app.ApplicationServices, name));
 
 #if !NET
 
@@ -106,6 +106,17 @@ public static class SystemWebApplicationBuilderExtensions
     /// Adds an application, and maps it at its own root.
     /// </summary>
     static IApplicationBuilder Map(IApplicationBuilder app, SystemWebRegistration registration) => Map(app, registration.VirtualPath, runtime => runtime.AddApplication(registration));
+
+    /// <summary>
+    /// The application registered as <paramref name="name"/>, which the host's services start the first time a mapping
+    /// asks for it, and give every mapping after that.
+    /// </summary>
+    static SystemWebApplication GetApplication(IServiceProvider services, string name)
+    {
+        // a null key would ask for a service without one
+        var application = name == null ? null : services.GetKeyedService<SystemWebApplication>(name);
+        return application ?? throw new InvalidOperationException($"No classic ASP.NET application is registered as \"{name}\". Call services.AddSystemWebApplication before mapping it.");
+    }
 
     /// <summary>
     /// Maps the application that <paramref name="getApplication"/> returns, which it calls only for a mapping that requests

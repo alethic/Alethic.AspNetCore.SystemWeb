@@ -26,14 +26,12 @@ sealed class SystemWebRuntime
     readonly ILoggerFactory loggerFactory;
     readonly ILogger logger;
     readonly ApplicationLifetime lifetime;
-    readonly IEnumerable<SystemWebRegistration> registrations;
     readonly List<SystemWebApplication> applications = new List<SystemWebApplication>();
 
-    public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime, IEnumerable<SystemWebRegistration> registrations)
+    public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime)
     {
         this.loggerFactory = loggerFactory;
         this.lifetime = lifetime;
-        this.registrations = registrations;
         logger = loggerFactory.CreateLogger("Alethic.AspNetCore.SystemWeb");
 
         // after the server has stopped, so no new request arrives while ASP.NET unloads
@@ -46,22 +44,8 @@ sealed class SystemWebRuntime
     public CancellationToken Stopping => lifetime.ApplicationStopping;
 
     /// <summary>
-    /// The application registered as <paramref name="name"/>: added for its first mapping, and the same one for every other.
-    /// </summary>
-    public SystemWebApplication GetApplication(string name)
-    {
-        var registration = registrations.FirstOrDefault(r => r.Name == name)
-            ?? throw new InvalidOperationException($"No classic ASP.NET application is registered as \"{name}\". Call services.AddSystemWebApplication before mapping it.");
-
-        lock (applications)
-            if (applications.Find(a => a.Name == registration.Name) is { } application)
-                return application;
-
-        return AddApplication(registration);
-    }
-
-    /// <summary>
-    /// Adds an application, starting the .NET Framework side if this is the first in the process.
+    /// Adds an application, starting the .NET Framework side if this is the first in the process: one for each
+    /// <c>MapSystemWeb</c>, and for a registered application, the one its keyed service makes.
     /// </summary>
     public SystemWebApplication AddApplication(SystemWebRegistration registration)
     {

@@ -56,10 +56,15 @@ name, say, can each map `/`. Under `MapWhen` and `UseWhen` a branch's paths are 
 which it is under: one that maps a path its parent mapped before it goes unnoticed, as does a `Map` branch under such a
 path, though the parent's mapping takes all their requests.
 
-What `AddSystemWebApplication` registers is a description of an application, a `SystemWebRegistration` among the host's
-services. The first `MapSystemWebApplication` with its name makes the application and starts it, and the next ones get
-the same one from `SystemWebRuntime`: one `SystemWebApplication`, with one app ID and one AppDomain at a time, however
-many mappings there are. `MapSystemWeb` makes such a description too, with no name, and an application for each.
+What `AddSystemWebApplication` registers is the application itself: a `SystemWebApplication`, as a keyed singleton
+under its name, whose factory makes it from a description of the application, a `SystemWebRegistration`, and starts it
+through `SystemWebRuntime`. The first `MapSystemWebApplication` with its name asks the host's services for it, which
+starts it, and the next ones get the same one: one `SystemWebApplication`, with one app ID and one AppDomain at a time,
+however many mappings there are. ASP.NET Core's service provider makes a singleton once, even when two ask for it at the
+same moment, and an application that nothing maps never starts. Two applications under one name are refused, as the provider
+would otherwise take the last without a word; the check looks only at keyed `SystemWebApplication` services, so the
+host's own keyed services may have the same names. `MapSystemWeb` makes such a description too, with no name, and an
+application for each.
 
 `HostBridge.EnsureStarted` runs once per process. It allocates the bridge table (`Interop/NativeBridgeTable.cs`) in
 native memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bootstrap` with the table's address:

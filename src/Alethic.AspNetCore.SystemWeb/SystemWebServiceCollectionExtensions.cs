@@ -34,7 +34,8 @@ public static class SystemWebServiceCollectionExtensions
     /// <summary>
     /// Registers the classic ASP.NET application in <paramref name="physicalPath"/> as <paramref name="name"/>, for
     /// <c>MapSystemWebApplication</c> to map, at one path or at several. Nothing starts until it does. Adds what
-    /// <c>AddSystemWeb</c> does too.
+    /// <c>AddSystemWeb</c> does too. The application is a keyed service of the host's, under <paramref name="name"/>, so
+    /// a host that has replaced the service provider needs one that supports keyed services.
     /// </summary>
     /// <param name="services">The host's services.</param>
     /// <param name="name">The name to map the application by, its own among the host's applications.</param>
@@ -81,10 +82,12 @@ public static class SystemWebServiceCollectionExtensions
         if (string.IsNullOrEmpty(name))
             throw new ArgumentException("The application's name is required.", nameof(name));
 
-        if (services.Any(s => s.ServiceType == typeof(SystemWebRegistration) && ((SystemWebRegistration)s.ImplementationInstance!).Name == name))
+        // the service provider would take the last of two under one name without a word
+        if (services.Any(s => s.IsKeyedService && s.ServiceType == typeof(SystemWebApplication) && Equals(s.ServiceKey, name)))
             throw new ArgumentException($"A classic ASP.NET application is registered as {name} already.", nameof(name));
 
-        return services.AddSystemWeb().AddSingleton(registration);
+        // made and started the first time a mapping asks for it, and the same one for every mapping after that
+        return services.AddSystemWeb().AddKeyedSingleton<SystemWebApplication>(name, (provider, _) => provider.GetRequiredService<SystemWebRuntime>().AddApplication(registration));
     }
 
 }
