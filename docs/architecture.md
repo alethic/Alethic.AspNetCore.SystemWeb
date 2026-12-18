@@ -654,9 +654,11 @@ and the next attempt follows after a second; but three of those in a row count a
 be what changes the files. The host asks the new AppDomain for that decision (`IsGoing` in the host table) rather than
 wait to be asked itself (`HostLeaving`): ASP.NET may wait for more changes in between, for as long as
 `waitChangeNotification` says, and what it has by then is half a deployment. Nor does one that is to go have to wait
-that out, and keep the app ID meanwhile: `Shutdown` ends the wait. An `App_Offline.htm` that turns up ends the recycle,
-as does stopping the host: the old AppDomain unloads, and the next request, if there is one, creates another, or gets
-the one that is being created.
+that out, and keep the app ID meanwhile: `Shutdown` ends the wait, and goes on ending it until ASP.NET has taken the
+AppDomain out of the table, or could be waiting no longer (`maxWaitChangeNotification`). A change ASP.NET is being told
+of as `Shutdown` runs, the `App_Offline.htm` the host stops it for say, may only then count as the last, and have it wait
+as long again, on whichever thread starts the shutdown, the host's own included. An `App_Offline.htm` that turns up ends the recycle, as does stopping the host: the old AppDomain
+unloads, and the next request, if there is one, creates another, or gets the one that is being created.
 
 **When it never settles.** The old AppDomain's `Application_End` comes once the new one has taken over, and watches the
 files. If it changes one of those, or deletes a folder, ASP.NET is to unload the new one too, whose own

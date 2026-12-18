@@ -1,7 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Reflection;
+using System.Threading;
 using System.Web;
 using System.Web.Caching;
+using System.Web.Configuration;
 using System.Web.Hosting;
 
 namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
@@ -17,6 +20,17 @@ static class FileChanges
     /// </summary>
     const int Disabled = 1;
 
+    /// <summary>
+    /// How often <see cref="EndWait"/> ends the wait again.
+    /// </summary>
+    static readonly TimeSpan EndWaitInterval = TimeSpan.FromMilliseconds(50);
+
+    /// <summary>
+    /// How much longer than ASP.NET waits at most <see cref="EndWait"/> goes on ending the wait: ASP.NET counts from when it
+    /// starts to wait, on the thread that starts unloading the AppDomain, which may be a moment after.
+    /// </summary>
+    static readonly TimeSpan EndWaitSlack = TimeSpan.FromSeconds(5);
+
     static volatile bool unwatched;
 
     /// <summary>
@@ -31,10 +45,74 @@ static class FileChanges
     public static bool IsGoing => (bool)Internals.Property(typeof(HostingEnvironment), "ShutdownInitiated").GetValue(null);
 
     /// <summary>
-    /// Ends that wait, if there is one: ASP.NET looks every quarter of a second at how long ago the last change was. Throws
+    /// Ends that wait, if there is one, and any other until ASP.NET has taken the AppDomain out of ApplicationManager's table,
+    /// which it does once it has waited, or until it could be waiting no longer: ASP.NET looks every quarter of a second at
+    /// how long ago the last change was. A change it is being told of at this moment may only now get to say so, and have it
+    /// wait as long again, on whichever thread starts unloading the AppDomain: the caller's, or the change's own. Throws
     /// nothing.
     /// </summary>
     public static void EndWait()
+    {
+        TryEndWait();
+
+        // nothing to go on ending if ASP.NET waits for no changes, as by default, or is done with the AppDomain
+        var longest = LongestWait();
+        if (longest == TimeSpan.Zero || HostingInternals.HasLeftAppManagerTable() != false)
+            return;
+
+        try
+        {
+            new Thread(() => EndWaitUntilLeft(longest + EndWaitSlack)) { IsBackground = true, Name = "Ending ASP.NET's wait for file changes" }.Start();
+        }
+        catch
+        {
+            // a change ASP.NET is being told of at this moment is waited out, as it would have been
+        }
+    }
+
+    /// <summary>
+    /// Ends the wait every <see cref="EndWaitInterval"/>, until the AppDomain has left ApplicationManager's table, or unloads,
+    /// or for <paramref name="limit"/>: past that, ASP.NET has stopped waiting by itself, and the AppDomain stays for some
+    /// other reason. Throws nothing, as it runs on a thread of its own, which an exception would end the process from.
+    /// </summary>
+    static void EndWaitUntilLeft(TimeSpan limit)
+    {
+        try
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (HostingInternals.HasLeftAppManagerTable() == false && stopwatch.Elapsed < limit)
+            {
+                Thread.Sleep(EndWaitInterval);
+                TryEndWait();
+            }
+        }
+        catch
+        {
+            // the AppDomain unloading
+        }
+    }
+
+    /// <summary>
+    /// The longest ASP.NET waits for changes, counted from when it starts to: <c>httpRuntime</c>'s
+    /// <c>maxWaitChangeNotification</c>, or nothing if that or <c>waitChangeNotification</c> is 0, as by default. Read as
+    /// ASP.NET reads them, from the last of the application's configuration that could be read; if even that can't be, ASP.NET
+    /// doesn't wait.
+    /// </summary>
+    static TimeSpan LongestWait()
+    {
+        try
+        {
+            var config = Internals.Type("System.Web.Configuration.RuntimeConfig");
+            var runtime = (HttpRuntimeSection)Internals.Property(config, "HttpRuntime").GetValue(Internals.Invoke(Internals.Method(config, "GetAppLKGConfig"), null));
+            return runtime.WaitChangeNotification == 0 || runtime.MaxWaitChangeNotification == 0 ? TimeSpan.Zero : TimeSpan.FromSeconds(runtime.MaxWaitChangeNotification);
+        }
+        catch
+        {
+            return TimeSpan.Zero;
+        }
+    }
+
+    static void TryEndWait()
     {
         try
         {
