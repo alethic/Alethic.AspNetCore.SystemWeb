@@ -156,19 +156,7 @@ AppDomain take over before the last goes.
 The library supplies what IIS would otherwise:
 
 - `Content-Length`, which ASP.NET reports through `SendCalculatedContentLength`, a method the base class ignores.
-- A canonical path, as HTTP.sys makes one. Kestrel decodes `%5C` to a backslash and resolves dot segments only
-  between slashes, so the middleware turns backslashes into slashes, drops empty and `.` segments and resolves `..`,
-  refusing with 400 a path that would climb above the application, and serves the request at the canonical path, as
-  IIS serves the URL HTTP.sys made canonical. It does this in its own branch of the pipeline, on the path below the
-  branch's `PathBase`, and rewrites no path for the rest of the application. HTTP.sys makes the path canonical before
-  IIS picks an application or applies a rule, but ASP.NET Core has routed the request by then, `Map` and any
-  middleware before `MapSystemWeb` alike, on the path as Kestrel decoded it: `Map("/legacy")` takes neither
-  `/legacy%5CDefault.aspx` nor `//legacy/Default.aspx`, and with `/` mapped too, the root application serves both as
-  its own `/legacy/Default.aspx`. IIS too serves the second from the root application, as HTTP.sys leaves an empty
-  segment, which ASP.NET drops. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded it, not in
-  canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply to the
-  canonical path. ASP.NET only ever gets a canonical path, in `Path`, `FilePath`, `PathInfo` and the server variables
-  made from them (`PATH_INFO`, `SCRIPT_NAME`, `URL`); the raw URL, `RawUrl`, stays as sent.
+- A canonical path, as HTTP.sys makes one, described after this list.
 - Default documents.
 - A redirect from a folder's URL to its canonical URL with a trailing slash, the application's own URL included.
 - Hiding `bin` and the other special folders, which the classic pipeline would otherwise serve. The segments of the
@@ -180,6 +168,41 @@ The library supplies what IIS would otherwise:
 - An IPv4 client's address, and the server's own, in IPv4 form, as IIS reports them. For `*`, `+` or a host name other
   than `localhost`, Kestrel listens on a dual-mode socket, which sees an IPv4 client as `::ffff:10.0.0.5`; ASP.NET gets
   `10.0.0.5`.
+
+HTTP.sys makes a URL's path canonical before IIS sees it: a backslash and an escaped slash are slashes, empty segments
+go, and dot segments are resolved. Kestrel decodes `%5C` to a backslash, leaves `%2F` as it is, and resolves dot
+segments only between slashes. So the middleware does the rest, and serves the request at the canonical path, in place.
+ASP.NET gets that path in `Path`, `FilePath`, `PathInfo` and the server variables made from them (`PATH_INFO`,
+`SCRIPT_NAME`, `URL`).
+
+`RawUrl` is the canonical URL too, as under IIS. A page's relative redirects start from it, and a page may redirect to
+it: as sent, `//example.com/..%5CPage.aspx` would take the client to another host. The links and the form ASP.NET writes
+into a page start from it as well, though the browser resolves them from the URL it sent, so a form at a `%5C` URL may
+post to another page, as it does under IIS. `RawUrl` is made from the URL as sent, in the same steps as the path. So the
+two name the same page, and an application may check either, unless middleware has rewritten the request's path, which
+doesn't change `RawUrl`. What else the path has escaped stays so there, where IIS gives it decoded.
+
+Not every path is served so:
+
+- A path that would climb above the application gets 400. So does a URL that climbs above the root, which HTTP.sys
+  refuses with 403 and Kestrel would serve without its `..`, and one with more than 256 slashes, which HTTP.sys refuses
+  with 400: ASP.NET looks for the configuration of every folder on a path, and takes minutes over a few thousand.
+- A path with an escaped percent sign, or one that begins no escape, goes to ASP.NET with any `%2F` left in it, as
+  Kestrel makes `%2F` of `%252F` and `%%32F` too, which are no slash. ASP.NET refuses a percent sign in a path, unless
+  `requestPathInvalidCharacters` lets one through.
+- What Kestrel has resolved stays so, in `RawUrl` too. It has a `..` take whatever stands between the two slashes before
+  it, so `/a//../b` comes as `/a/b` and `/a%5Cx/../b` as `/b`, where HTTP.sys makes them `/b` and `/a/b`. Of a whole
+  URL, which a client may send as it does to a proxy, it takes the path that .NET's `Uri` finds: that has lost a `..` at
+  the root, which isn't refused then, and `RawUrl` has it escaped anew.
+
+The middleware makes the path canonical in its own branch of the pipeline, on the path below the branch's `PathBase`,
+and rewrites no path for the rest of the application. HTTP.sys does it before IIS picks an application or applies a
+rule, but ASP.NET Core has routed the request by then, `Map` and any middleware before `MapSystemWeb` alike, on the path
+as Kestrel decoded it. So `Map("/legacy")` takes neither `/legacy%5CDefault.aspx` nor `//legacy/Default.aspx`, and with
+`/` mapped too, the root application serves both as its own `/legacy/Default.aspx`, where IIS serves both from the
+application at `/legacy`. Middleware that runs before `MapSystemWeb` sees the path as Kestrel decoded it, not in
+canonical form, so a check on paths there must allow for that; rules in the application's `web.config` apply to the
+canonical path.
 
 Default documents and the folder redirect look only inside the application's folder. A path that names nothing there,
 one with a `:` say, goes to ASP.NET as it is, and ASP.NET answers it.

@@ -29,7 +29,8 @@ static class RequestWriter
     /// </summary>
     /// <param name="context">The request.</param>
     /// <param name="path">The path to give ASP.NET: the application's virtual path and the rest, decoded and canonical.</param>
-    public static async Task<(byte[] Buffer, int Length)> WriteAsync(HttpContext context, string path)
+    /// <param name="rawUrl">The raw URL to give it, or <c>null</c> for the path and the query.</param>
+    public static async Task<(byte[] Buffer, int Length)> WriteAsync(HttpContext context, string path, string? rawUrl = null)
     {
         var request = context.Request;
         var chunked = request.Headers.ContainsKey("Transfer-Encoding");
@@ -50,13 +51,12 @@ static class RequestWriter
             body = stream.ToArray();
         }
 
-        var target = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
         var strings = new List<string>(7 + request.Headers.Count * 2 + 2)
         {
             request.Method,
             path,
             request.QueryString.HasValue ? request.QueryString.Value!.Substring(1) : "",
-            string.IsNullOrEmpty(target) ? path + request.QueryString.Value : target!,
+            rawUrl ?? path + request.QueryString.Value,
             request.Protocol,
             FormatAddress(context.Connection.LocalIpAddress),
             FormatAddress(context.Connection.RemoteIpAddress),

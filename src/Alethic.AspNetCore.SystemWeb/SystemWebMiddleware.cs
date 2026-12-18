@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -26,6 +27,18 @@ sealed class SystemWebMiddleware
 {
 
     const int MaxAttempts = 3;
+
+    /// <summary>
+    /// The most slashes HTTP.sys takes in a path it has made canonical: it refuses one with more with 400. ASP.NET looks
+    /// for the configuration of every folder on a path, and takes minutes over a few thousand.
+    /// </summary>
+    const int MaxSlashes = 256;
+
+    /// <summary>
+    /// A percent sign in a raw path that Kestrel keeps as one, so that a <c>2F</c> decoded after it makes a <c>%2F</c>: an
+    /// escaped one, or one that begins no escape.
+    /// </summary>
+    static readonly Regex PercentSign = new Regex("%(25|(?![0-9A-Fa-f]{2}))", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The characters a Windows file name can't hold; the same on .NET Framework and .NET 10.
@@ -56,20 +69,22 @@ sealed class SystemWebMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
+        // the path within the application in the form IIS would hand ASP.NET, as HTTP.sys makes a URL canonical before
+        // IIS serves it. It is served here, in the branch of the pipeline that took the request: Map, and any middleware
+        // before this, saw the path as Kestrel decoded it
+        var target = GetTarget(context);
+        var relative = Canonicalize(DecodeSlashes(context.Request.Path.Value ?? "", target));
+        var rawUrl = GetRawUrl(target);
+        if (relative == null || rawUrl == null)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
         // the application's own URL without its slash: Map has moved all of /legacy into PathBase
         if (!context.Request.Path.HasValue && context.Request.PathBase.HasValue)
         {
             RedirectToFolder(context, context.Request.PathBase);
-            return;
-        }
-
-        // the path within the application in the form IIS would hand ASP.NET, as HTTP.sys makes a URL canonical before
-        // IIS serves it. It is served here, in the branch of the pipeline that took the request: Map, and any middleware
-        // before this, saw the path as Kestrel decoded it
-        var relative = Canonicalize(context.Request.Path.HasValue ? context.Request.Path.Value! : "/");
-        if (relative == null)
-        {
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
 
@@ -89,10 +104,11 @@ sealed class SystemWebMiddleware
 
             // as a client would then ask for it
             relative += "/";
+            rawUrl = rawUrl.Insert(rawUrl.Split('?')[0].Length, "/");
         }
 
         var path = Combine(application.VirtualPath, ApplyDefaultDocument(relative));
-        var (buffer, length) = await RequestWriter.WriteAsync(context, path);
+        var (buffer, length) = await RequestWriter.WriteAsync(context, path, rawUrl);
         try
         {
             var state = new RequestState(context);
@@ -345,32 +361,109 @@ sealed class SystemWebMiddleware
     }
 
     /// <summary>
-    /// Puts a decoded path in the form HTTP.sys hands IIS, and ASP.NET makes of any path it gets. Kestrel decodes
-    /// <c>%5C</c> to a backslash and resolves dot segments only between slashes, so here backslashes become slashes,
-    /// empty and <c>.</c> segments go, and each <c>..</c> takes the segment before it. Returns <c>null</c> when a
-    /// <c>..</c> would climb above the application.
+    /// The URL as the client sent it, with nothing decoded. Kestrel keeps it; for a server that doesn't, and for the host's
+    /// own requests, it is made from the request's path and query.
     /// </summary>
-    static string? Canonicalize(string relative)
+    static string GetTarget(HttpContext context)
+    {
+        var target = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        return string.IsNullOrEmpty(target) ? context.Request.PathBase.Add(context.Request.Path).ToUriComponent() + context.Request.QueryString.Value : target!;
+    }
+
+    /// <summary>
+    /// Decodes one escape in a path, in upper or lower case.
+    /// </summary>
+    static string Decode(string path, string escape, string character) => path.Replace(escape, character).Replace(escape.ToLowerInvariant(), character);
+
+    /// <summary>
+    /// Decodes each <c>%2F</c> in a path to a slash, as HTTP.sys does, where Kestrel leaves it. Kestrel makes <c>%2F</c> of
+    /// <c>%252F</c> and <c>%%32F</c> too, which are no slash, and only the URL as sent tells them apart. So where that has
+    /// such a percent sign, the path stays as it is, and ASP.NET refuses it, unless the application's
+    /// <c>requestPathInvalidCharacters</c> lets one through.
+    /// </summary>
+    static string DecodeSlashes(string path, string target) =>
+        path.IndexOf("%2F", StringComparison.OrdinalIgnoreCase) < 0 || PercentSign.IsMatch(target.Split('?')[0]) ? path : Decode(path, "%2F", "/");
+
+    /// <summary>
+    /// Puts a path in the form HTTP.sys hands IIS. Kestrel decodes <c>%5C</c> to a backslash and resolves dot segments
+    /// only between slashes, so here a backslash separates segments as a slash does, empty and <c>.</c> segments go, and
+    /// each <c>..</c> takes the segment before it. A path that ends in a separator or a dot segment ends in a slash.
+    /// Returns <c>null</c> for a path to refuse: one whose <c>..</c> would climb above its start, or with more than
+    /// <see cref="MaxSlashes"/> slashes.
+    /// </summary>
+    static string? Canonicalize(string path)
     {
         var segments = new List<string>();
-        foreach (var segment in relative.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+        var slash = false;
+        foreach (var segment in path.Split(['/', '\\']))
         {
-            if (segment == "..")
+            slash = segment is "" or "." or "..";
+            if (!slash)
+            {
+                segments.Add(segment);
+            }
+            else if (segment == "..")
             {
                 if (segments.Count == 0)
                     return null;
 
                 segments.RemoveAt(segments.Count - 1);
             }
-            else if (segment != ".")
-            {
-                segments.Add(segment);
-            }
         }
 
+        // one before each segment, and one at the end
+        if (segments.Count + (slash ? 1 : 0) > MaxSlashes)
+            return null;
+
         var canonical = "/" + string.Join("/", segments);
-        var slash = relative.EndsWith("/", StringComparison.Ordinal) || relative.EndsWith("\\", StringComparison.Ordinal);
-        return segments.Count > 0 && slash ? canonical + "/" : canonical;
+        return slash && segments.Count > 0 ? canonical + "/" : canonical;
+    }
+
+    /// <summary>
+    /// The raw URL to give ASP.NET: the URL as sent, with its path made canonical, as under IIS. A page's relative
+    /// redirects start from it, and a page may redirect to it, which would take the client to another host if it were
+    /// <c>//example.com/..%5CPage.aspx</c>, as sent. It comes from the URL alone, as middleware may have rewritten the
+    /// request's path since; where none has, it names the path that is served, so an application may check either.
+    /// Returns <c>null</c> for a URL to refuse, as HTTP.sys does: one that climbs above the root, where Kestrel drops the
+    /// <c>..</c>, or with too many slashes.
+    /// </summary>
+    static string? GetRawUrl(string target)
+    {
+        var path = target.Split('?')[0];
+        var query = target.Substring(path.Length);
+
+        // a client may also send a whole URL, as it does to a proxy: Kestrel takes the path that Uri finds in it, decoded
+        if (target.StartsWith("http", StringComparison.Ordinal) && Uri.TryCreate(target, UriKind.Absolute, out var url))
+            return Canonicalize(url.LocalPath) is { } local ? new PathString(local.Replace("%", "%25")).ToUriComponent() + query : null;
+
+        path = Decode(Decode(path, "%2E", "."), "%5C", "\\");
+        if (Canonicalize(DecodeSlashes(path, target)) == null)
+            return null;
+
+        return Canonicalize(DecodeSlashes(ResolveAsKestrel(path), target)) is { } canonical ? canonical + query : null;
+    }
+
+    /// <summary>
+    /// Resolves a raw path's dot segments as Kestrel has resolved those of the request's path: only between slashes, where
+    /// a <c>..</c> takes whatever stands before it, be it nothing, as in <c>/a//..</c>, or <c>a\b</c>, which HTTP.sys takes
+    /// for two segments. It has no effect at the root.
+    /// </summary>
+    static string ResolveAsKestrel(string path)
+    {
+        var kept = new List<string>();
+        var segments = path.Split('/');
+        for (var i = 1; i < segments.Length; i++)
+        {
+            if (segments[i] == ".." && kept.Count > 0)
+                kept.RemoveAt(kept.Count - 1);
+
+            if (segments[i] is not ("." or ".."))
+                kept.Add(segments[i]);
+            else if (i == segments.Length - 1)
+                kept.Add("");
+        }
+
+        return "/" + string.Join("/", kept);
     }
 
     /// <summary>

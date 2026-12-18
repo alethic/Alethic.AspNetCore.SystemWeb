@@ -47,7 +47,7 @@ public sealed class WarmUpTests : OverlappedTests
             options.WarmUpUrls.Add("http://www.example.com:8080/nowhere.aspx");
 
             // a folder, which a client would be sent to
-            options.WarmUpUrls.Add("/start");
+            options.WarmUpUrls.Add("/start?a=b");
         });
 
         Greet("hello from web.config", "edited");
@@ -56,11 +56,11 @@ public sealed class WarmUpTests : OverlappedTests
         var id = Read("started").Last();
         Assert.Equal(new[]
         {
-            $"{id} http://localhost/start/Default.aspx 127.0.0.1",
-            $"{id} http://localhost/state/State.ashx?a=b c 127.0.0.1",
-            $"{id} https://www.example.com/start/Default.aspx 127.0.0.1",
-            $"{id} http://www.example.com:8080/nowhere.aspx 127.0.0.1",
-            $"{id} http://localhost/start/Default.aspx 127.0.0.1",
+            $"{id} http://localhost/start/Default.aspx /start/ 127.0.0.1",
+            $"{id} http://localhost/state/State.ashx?a=b c /state/State.ashx?a=b%20c 127.0.0.1",
+            $"{id} https://www.example.com/start/Default.aspx /start/Default.aspx 127.0.0.1",
+            $"{id} http://www.example.com:8080/nowhere.aspx /nowhere.aspx 127.0.0.1",
+            $"{id} http://localhost/start/Default.aspx?a=b /start/?a=b 127.0.0.1",
         }, Read("warmed"));
     }
 
@@ -77,8 +77,8 @@ public sealed class WarmUpTests : OverlappedTests
         var id = Read("started").Last();
         Assert.Equal(new[]
         {
-            $"{id} http://localhost/legacy/Default.aspx 127.0.0.1",
-            $"{id} http://localhost/legacy/state/State.ashx 127.0.0.1",
+            $"{id} http://localhost/legacy/Default.aspx /legacy/ 127.0.0.1",
+            $"{id} http://localhost/legacy/state/State.ashx /legacy/state/State.ashx 127.0.0.1",
         }, Read("warmed"));
     }
 

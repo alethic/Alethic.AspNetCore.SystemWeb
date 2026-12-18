@@ -1,4 +1,6 @@
 <%@ Page Language="C#" ContentType="text/plain" EnableViewState="false" EnableSessionState="false" %><%@ Import Namespace="System.IO" %><%
+    if (Request.QueryString["redirect"] != null)
+        Response.Redirect(Request.QueryString["redirect"] == "raw" ? Request.RawUrl : "Other.aspx");
     Response.Write("method: " + Request.HttpMethod + "\n");
     Response.Write("path: " + Request.Path + "\n");
     Response.Write("filePath: " + Request.FilePath + "\n");
