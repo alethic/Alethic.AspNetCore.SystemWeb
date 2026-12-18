@@ -207,6 +207,9 @@ public class StartHandler : System.Web.IHttpHandler
         }
 
         Assert.DoesNotContain(log.Entries, entry => entry.Contains("unhandled exception") || entry.Contains("ended abnormally"));
+
+        // a Warning, without the stack, which would show only ASP.NET's own frames: some applications end their responses so
+        Assert.Contains(LogCapture.EntriesFor(log.AppId), entry => entry.StartsWith("Warning ", StringComparison.Ordinal) && entry.Contains("A thread abort ended the request to /Thread.ashx in ASP.NET AppDomain ") && !entry.Contains(" at System."));
     }
 
     /// <summary>
@@ -283,6 +286,10 @@ public class StartHandler : System.Web.IHttpHandler
     public async Task NoRequestIsLostOverAnAbort()
     {
         await using var host = await SiteHost.StartAsync();
+
+        // such an abort may come anywhere in the library's own code too, even between a header's name and its value, so that
+        // handing over the end of that response fails
+        host.Log.Expect(" to /Thread.ashx to the host failed: ");
         await host.Client.GetStringAsync("/Thread.ashx");
         var answered = 0;
         var stopwatch = Stopwatch.StartNew();
@@ -376,6 +383,7 @@ public class StartHandler : System.Web.IHttpHandler
     public async Task RequestsTakeNoThreadWhileTheSiteIsBroken()
     {
         await using var host = await SiteHost.StartAsync();
+        host.Log.Expect("ASP.NET could not initialize the application in AppDomain ");
         var config = Path.Combine(host.SitePath, "web.config");
         File.WriteAllText(config, File.ReadAllText(config).Replace("</system.web>", ""));
 
@@ -652,7 +660,7 @@ public class StartHandler : System.Web.IHttpHandler
         }
 
         await stopping;
-        Assert.Contains(host.Log.Entries, entry => entry.Contains("ASP.NET for / stopped."));
+        Assert.Contains(host.Log.Entries, entry => entry.Contains("ASP.NET for / at ") && entry.Contains(" stopped in "));
         Assert.Equal(inTime ? waiting.Length : Most, pages.Count);
         Assert.Equal(inTime ? waiting.Length : 0, waiting.Count(request => request.Status == TaskStatus.RanToCompletion && request.Result.StatusCode == HttpStatusCode.OK));
     }

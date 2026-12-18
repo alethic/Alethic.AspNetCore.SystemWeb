@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,6 +29,9 @@ sealed unsafe class HostSlot
     int state;
     int released;
 
+    // the Stopwatch timestamp of when ASP.NET first said the AppDomain is going, or 0
+    long retiredAt;
+
     public HostSlot(long token)
     {
         Token = token;
@@ -42,7 +46,34 @@ sealed unsafe class HostSlot
 
     public NativeHostTable* Table { get; }
 
+    /// <summary>
+    /// The application the AppDomain serves, whose log has its lines.
+    /// </summary>
+    public SystemWebApplication? Application { get; set; }
+
+    /// <summary>
+    /// How the application is hosted in the AppDomain.
+    /// </summary>
+    public HostingMode Mode { get; set; }
+
     public bool IsRetired => (Volatile.Read(ref state) & RetiredFlag) != 0;
+
+    /// <summary>
+    /// How many calls into the AppDomain are under way.
+    /// </summary>
+    public int Active => Volatile.Read(ref state) & ~RetiredFlag;
+
+    /// <summary>
+    /// How long ago ASP.NET said the AppDomain is going, or <c>null</c> if it has not.
+    /// </summary>
+    public TimeSpan? SinceRetired
+    {
+        get
+        {
+            var at = Volatile.Read(ref retiredAt);
+            return at == 0 ? null : TimeSpan.FromSeconds((Stopwatch.GetTimestamp() - at) / (double)Stopwatch.Frequency);
+        }
+    }
 
     /// <summary>
     /// Whether ASP.NET could not initialize the application in this AppDomain. It answers the AppDomain's requests
@@ -113,12 +144,13 @@ sealed unsafe class HostSlot
     }
 
     /// <summary>
-    /// ASP.NET says the AppDomain is going. Returns the calls still running, a <c>Release</c> still on its way counting
-    /// as one; if none, ASP.NET lets it go itself.
+    /// ASP.NET says the AppDomain is going, for the first time if <paramref name="first"/>. Returns the calls still running,
+    /// a <c>Release</c> still on its way counting as one; if none, ASP.NET lets it go itself.
     /// </summary>
-    public int Retire()
+    public int Retire(out bool first)
     {
         var active = InterlockedOr(ref state, RetiredFlag) & ~RetiredFlag;
+        first = Interlocked.CompareExchange(ref retiredAt, Stopwatch.GetTimestamp(), 0) == 0;
         retired.TrySetResult(true);
 
         // none running; but if a refused request retired the slot first, the last call out may have claimed the Release

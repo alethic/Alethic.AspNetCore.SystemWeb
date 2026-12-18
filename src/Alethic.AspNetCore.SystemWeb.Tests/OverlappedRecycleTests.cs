@@ -133,6 +133,7 @@ public sealed class OverlappedRecycleTests : OverlappedTests
     [InlineData("start/Default.aspx", "<%@ Page Language=\"C#\" %><% throw new System.Exception(\"no page\"); %>", "no page")]
     public async Task NewAppDomainThatDoesNotWorkNeverServes(string file, string content, string error)
     {
+        Log.Expect(Failed).Expect("ASP.NET could not initialize the application in AppDomain ").Expect("was to warm up with failed");
         // a page that hides errors, as sites in use have, must not make one look as if it worked
         Replace("web.config", "<customErrors mode=\"Off\" />", "<customErrors mode=\"On\" defaultRedirect=\"~/sorry.html\" />");
         await using var host = await StartAsync(options =>
@@ -232,6 +233,7 @@ public sealed class OverlappedRecycleTests : OverlappedTests
     [Fact]
     public async Task AppDomainsThatUndoThemselvesAreAFailureToo()
     {
+        Log.Expect(Failed);
         await using var host = await StartAsync();
         var before = await GetStateAsync(host);
 
@@ -331,6 +333,7 @@ public sealed class OverlappedRecycleTests : OverlappedTests
     [Fact]
     public async Task AppDomainThatCouldNotBeInitializedJustUnloads()
     {
+        Log.Expect("ASP.NET could not initialize the application in AppDomain ");
         Write("App_Code/Broken.cs", "not C#");
         await using var host = await MapAsync(configure: options => options.StartImmediately = false);
         Assert.Equal(HttpStatusCode.InternalServerError, (await host.Client.GetAsync("/state/State.ashx")).StatusCode);
@@ -400,6 +403,7 @@ public sealed class OverlappedRecycleTests : OverlappedTests
     [Fact]
     public async Task AppOfflineDoesNotWaitForTheNextAttempt()
     {
+        Log.Expect(Failed).Expect("was to warm up with failed");
         await using var host = await StartAsync();
         Write("start/Default.aspx", "<%@ Page Language=\"C#\" %><% throw new System.Exception(\"no page\"); %>");
         Write("bin/changed.txt", "");
@@ -419,6 +423,7 @@ public sealed class OverlappedRecycleTests : OverlappedTests
         if (failed)
         {
             // it waits before the next attempt
+            Log.Expect(Failed).Expect("ASP.NET could not initialize the application in AppDomain ");
             Write("App_Code/Broken.cs", "not C#");
             await WaitForAsync(() => CountLogged(Failed) == 1, "the log saying that the new AppDomain could not take over");
         }
@@ -435,7 +440,7 @@ public sealed class OverlappedRecycleTests : OverlappedTests
 
         // every AppDomain has gone, or this would not be in the log, and no other comes, which would be 5 seconds after the
         // failure
-        Assert.Equal(1, CountLogged("ASP.NET for / stopped."));
+        Assert.Equal(1, Log.Entries.Count(entry => entry.Contains("ASP.NET for / at ") && entry.Contains(" stopped in ")));
         await WaitForAsync(() => Unloaded == Started, "every AppDomain unloaded");
         var up = CountLoggedOfAppDomains(" up for / ");
         await Task.Delay(TimeSpan.FromSeconds(failed ? 12 : 2));

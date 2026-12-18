@@ -10,7 +10,6 @@ using Alethic.AspNetCore.SystemWeb.Interop;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 using Xunit;
 
@@ -66,6 +65,9 @@ public sealed class WarmUpTests : OverlappedTests
             $"{id} http://www.example.com:8080/nowhere.aspx /nowhere.aspx 127.0.0.1",
             $"{id} http://localhost/start/Default.aspx?a=b /start/?a=b 127.0.0.1",
         }, Read("warmed"));
+
+        // past a page that isn't there, which the log says, as its URL may be mistyped
+        Assert.Contains(Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb.Applications: The new ASP.NET AppDomain for / at ", StringComparison.Ordinal) && entry.Contains(" answered http://www.example.com:8080/nowhere.aspx with 404 in ") && entry.EndsWith("Is the URL in WarmUpUrls mistyped?", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -161,6 +163,7 @@ public sealed class WarmUpTests : OverlappedTests
     [InlineData("void Application_Error() { Server.ClearError(); Response.Write(\"sorry\"); Response.Flush(); Response.Close(); }", FailingPage, "no page")]
     public async Task ErrorThatDoesNotLookLikeOneKeepsTheNewOneFromServing(string code, string? page, string error)
     {
+        Log.Expect(Failed).Expect("was to warm up with failed");
         await using var host = await StartAsync();
         var before = await GetStateAsync(host);
 
@@ -276,6 +279,10 @@ public sealed class WarmUpTests : OverlappedTests
         Assert.Equal(expected, failure?.Substring(0, expected?.Length ?? 0));
         Assert.Equal(3, threads.Count);
         Assert.Equal(3, threads.Distinct().Count());
+
+        // each attempt that is followed by another is the log's at Debug, and the last that fails an error, with the path
+        Assert.Equal(2, CountLogged("Debug Alethic.AspNetCore.SystemWeb.Requests: Calling into the ASP.NET application for / with the request to / failed before ASP.NET had taken the request; it is tried again."));
+        Assert.Equal(expected == null ? 0 : 1, CountLogged("Error Alethic.AspNetCore.SystemWeb.Requests: The request to / could not be handed to the ASP.NET application for / at "));
     }
 
     /// <summary>
@@ -294,18 +301,20 @@ public sealed class WarmUpTests : OverlappedTests
         }));
 
         Assert.Equal(1, calls);
+        Assert.Equal(1, CountLogged("Debug Alethic.AspNetCore.SystemWeb.Requests: Calling into the ASP.NET application for / with the request to / threw as it returned, after ASP.NET had taken the request, which goes on."));
     }
 
 #endif
 
     /// <summary>
     /// What comes of warming up with one URL in what stands in for an AppDomain: a function that gets the request and its ID.
+    /// What is logged meanwhile goes to <see cref="OverlappedTests.Log"/>.
     /// </summary>
     async Task<string?> WarmUpAsync(Func<IntPtr, long, int> process)
     {
-        var application = new OverlappedApplication("/", new SystemWebApplicationOptions { PhysicalPath = Site }, NullLogger.Instance);
+        var application = new OverlappedApplication("/", new SystemWebApplicationOptions { PhysicalPath = Site }, Log.CreateLogs());
         var (slot, entry) = CreateSlot(process);
-        var failure = await new WarmUp(application, ["/"], NullLogger.Instance).RunAsync(slot);
+        var failure = await new WarmUp(application, ["/"]).RunAsync(slot);
         GC.KeepAlive(entry);
         return failure;
     }

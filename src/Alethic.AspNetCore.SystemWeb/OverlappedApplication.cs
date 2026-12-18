@@ -5,8 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
-
-using Microsoft.Extensions.Logging;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -60,10 +59,10 @@ sealed class OverlappedApplication : ExternalApplication
     Stopwatch? sinceTakeover;
     int unsettled;
 
-    public OverlappedApplication(string virtualPath, SystemWebApplicationOptions options, ILogger logger) :
-        base(virtualPath, options, logger)
+    public OverlappedApplication(string virtualPath, SystemWebApplicationOptions options, SystemWebLogs logs) :
+        base(virtualPath, options, logs)
     {
-        warmUp = new WarmUp(this, options.WarmUpUrls, logger);
+        warmUp = new WarmUp(this, options.WarmUpUrls);
     }
 
     /// <summary>
@@ -136,31 +135,14 @@ sealed class OverlappedApplication : ExternalApplication
     /// </summary>
     static TimeSpan DelayAfter(int attempts) => TimeSpan.FromTicks(Math.Min(RetryDelay.Ticks << Math.Min(attempts, 16), MaxRetryDelay.Ticks));
 
-    void TryLogUnsettled(int unsettled, TimeSpan delay)
-    {
-        try
-        {
-            Logger.LogWarning("The application for {VirtualPath} at {PhysicalPath} recycles over and over: ASP.NET was to unload {Count} AppDomains in a row within {Settled} s of their taking over, so the next starts in {Seconds} s. Does the application's Application_End change its bin, App_Code, App_Browsers or web.config, or delete a folder?", VirtualPath, PhysicalPath, unsettled, Settled.TotalSeconds, delay.TotalSeconds);
-        }
-        catch
-        {
-
-        }
-    }
+    void TryLogUnsettled(int unsettled, TimeSpan delay) => Log.Unsettled(VirtualPath, PhysicalPath, unsettled, Settled.TotalSeconds, delay.TotalSeconds);
 
     void TryLogFailure(Exception e, HostSlot old, TimeSpan delay)
     {
-        try
-        {
-            if (IsServing(old))
-                Logger.LogError(e, "A new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} could not take over, so the last one goes on serving, as it was; another attempt follows in {Seconds} s.", VirtualPath, PhysicalPath, delay.TotalSeconds);
-            else
-                Logger.LogError(e, "A new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} could not take over. The last one no longer serves, so the next request creates another.", VirtualPath, PhysicalPath);
-        }
-        catch
-        {
-
-        }
+        if (IsServing(old))
+            Log.TakeOverFailed(e, VirtualPath, PhysicalPath, delay.TotalSeconds);
+        else
+            Log.TakeOverFailedAlone(e, VirtualPath, PhysicalPath);
     }
 
     /// <summary>
@@ -197,7 +179,7 @@ sealed class OverlappedApplication : ExternalApplication
         return false;
     }
 
-    void LogOffline() => Logger.LogInformation("The application for {VirtualPath} at {PhysicalPath} is to be offline, so its ASP.NET AppDomain unloads before another is there.", VirtualPath, PhysicalPath);
+    void LogOffline() => Log.Offline(VirtualPath, PhysicalPath);
 
     /// <summary>
     /// Creates an AppDomain, warms it up, and has it take over. Returns <c>false</c> if it didn't through no fault of its
@@ -230,9 +212,9 @@ sealed class OverlappedApplication : ExternalApplication
                 sinceTakeover = Stopwatch.StartNew();
                 serves = warm && TryServe(slot);
                 if (serves && alone)
-                    Logger.LogInformation("ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} created in {Elapsed} ms.", VirtualPath, PhysicalPath, stopwatch.ElapsedMilliseconds);
+                    Log.Created(VirtualPath, PhysicalPath, slot.Token, stopwatch.ElapsedMilliseconds);
                 else if (serves)
-                    Logger.LogInformation("ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} created and warmed up in {Elapsed} ms; it takes over from the last, which unloads once its requests have finished.", VirtualPath, PhysicalPath, stopwatch.ElapsedMilliseconds);
+                    Log.TookOver(VirtualPath, PhysicalPath, slot.Token, stopwatch.ElapsedMilliseconds, old.Token);
 
                 return serves;
             }
@@ -266,20 +248,20 @@ sealed class OverlappedApplication : ExternalApplication
                 if (since != waiting && since.Elapsed >= Options.OverlapTimeout)
                 {
                     LetGo(old);
-                    Logger.LogWarning("The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still being created after {Seconds} s, so the last one unloads, as it may hold what the new one waits for. Requests wait until that is there.", VirtualPath, PhysicalPath, Options.OverlapTimeout.TotalSeconds);
+                    Log.CreatingTooLong(VirtualPath, PhysicalPath, Options.OverlapTimeout.TotalSeconds);
                 }
                 else if (since != slow && since.Elapsed >= Slow)
                 {
                     slow = since;
                     if (since == waiting)
-                        Logger.LogWarning("The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} has waited {Seconds} s for its turn, and the last one serves until it is there: ASP.NET creates them one at a time, and is still at another application's.", VirtualPath, PhysicalPath, Slow.TotalSeconds);
+                        Log.WaitingForTurn(VirtualPath, PhysicalPath, Slow.TotalSeconds);
                     else
-                        Logger.LogWarning("The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still being created after {Seconds} s, and the last one serves until it is there, for {Limit} s at most. Does the application's start-up wait for something that one holds?", VirtualPath, PhysicalPath, Slow.TotalSeconds, Options.OverlapTimeout.TotalSeconds);
+                        Log.CreatingSlowly(VirtualPath, PhysicalPath, Slow.TotalSeconds, Options.OverlapTimeout.TotalSeconds);
                 }
             }
             catch
             {
-                // a logger that throws: the AppDomain still comes, and is to be stopped if nothing else
+                // the AppDomain still comes, and is to be stopped if nothing else
             }
         }
 
@@ -340,14 +322,7 @@ sealed class OverlappedApplication : ExternalApplication
             if (!slow && stopwatch.Elapsed >= Slow)
             {
                 slow = true;
-                try
-                {
-                    Logger.LogWarning("The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still warming up after {Seconds} s, and the last one serves until it has. Does it wait for something that one holds?", VirtualPath, PhysicalPath, Slow.TotalSeconds);
-                }
-                catch
-                {
-                    // a logger that throws: what the AppDomain answers decides, and nothing else
-                }
+                Log.WarmingSlowly(VirtualPath, PhysicalPath, Slow.TotalSeconds);
             }
         }
 

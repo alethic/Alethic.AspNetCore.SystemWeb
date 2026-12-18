@@ -27,6 +27,7 @@ sealed class UnloadHold
     const int Released = 2;
 
     readonly Func<ApplicationShutdownReason, bool> holdOff;
+    readonly Func<string> name;
     readonly WaitCallback unload;
     readonly object runtime;
     readonly FieldInfo shutdownReason;
@@ -37,9 +38,11 @@ sealed class UnloadHold
     /// Asked once ASP.NET has decided to unload the AppDomain, for the reason given, unless <see cref="Release"/> came
     /// first: whether to hold it off, until <see cref="Release"/>.
     /// </param>
-    public UnloadHold(Func<ApplicationShutdownReason, bool> holdOff)
+    /// <param name="name">The AppDomain as the log names it, which it does by the host's token too once it has one.</param>
+    public UnloadHold(Func<ApplicationShutdownReason, bool> holdOff, Func<string> name)
     {
         this.holdOff = holdOff;
+        this.name = name;
         runtime = Internals.Field(typeof(HttpRuntime), "_theRuntime").GetValue(null);
         shutdownReason = Internals.Field(typeof(HttpRuntime), "_shutdownReason");
 
@@ -85,8 +88,17 @@ sealed class UnloadHold
         }
         catch (Exception e)
         {
-            // this is a thread of its own, which an exception would end the process from
-            HostCallbacks.TryLog(HostCallbacks.Error, "Holding off the unloading of an ASP.NET AppDomain failed, so it unloads: ", e);
+            // this is ASP.NET's work item, on the thread pool, which an exception would end the process from: the message
+            // is built inside the guard
+            try
+            {
+                HostCallbacks.Log(HostCallbacks.Error, $"Holding off the unloading of {name()} failed, so it unloads: {e}");
+            }
+            catch
+            {
+
+            }
+
             return false;
         }
     }

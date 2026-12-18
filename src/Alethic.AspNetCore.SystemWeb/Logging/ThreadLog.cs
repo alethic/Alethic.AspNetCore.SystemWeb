@@ -1,0 +1,32 @@
+using System;
+
+using Microsoft.Extensions.Logging;
+
+namespace Alethic.AspNetCore.SystemWeb.Logging;
+
+/// <summary>
+/// The host's messages about the threads that run applications. Event IDs 300 to 399. None throws.
+/// </summary>
+sealed partial class ThreadLog
+{
+
+    public const string Category = "Alethic.AspNetCore.SystemWeb.Threads";
+
+    readonly ILogger logger;
+
+    /// <param name="logger">The logger of <see cref="Category"/>, or one of the tests'.</param>
+    public ThreadLog(ILogger logger)
+    {
+        this.logger = new GuardedLogger(logger);
+    }
+
+    [LoggerMessage(301, LogLevel.Warning, "Requests to the ASP.NET application for {VirtualPath} at {PhysicalPath} wait, as it has all {Count} threads it may have at once: see MaxConcurrentThreads. Do its pages wait for something that doesn't come?")]
+    public partial void ThreadsTaken(string virtualPath, string physicalPath, int count);
+
+    [LoggerMessage(302, LogLevel.Warning, "Requests to the ASP.NET application for {VirtualPath} at {PhysicalPath} get 503, as {Count} wait for a thread already, as many as its appRequestQueueLimit lets wait. Do its pages wait for something that doesn't come?")]
+    public partial void QueueFull(string virtualPath, string physicalPath, int count);
+
+    [LoggerMessage(303, LogLevel.Error, "No thread could be started to start the ASP.NET application for {VirtualPath} at {PhysicalPath} on, so requests that find no AppDomain of it are answered with 500: {Count} since the last of these lines.")]
+    public partial void NoThread(Exception exception, string virtualPath, string physicalPath, int count);
+
+}

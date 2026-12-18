@@ -7,8 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
-
-using Microsoft.Extensions.Logging;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -43,12 +42,14 @@ abstract class SystemWebApplication
     bool stopped;
     Stopwatch? sinceThreadsTaken;
     Stopwatch? sinceQueueFull;
+    Stopwatch? sinceNoThread;
+    int noThreads;
 
     // when, by the clock, a request that finds no AppDomain may have the application start in another
     readonly Stopwatch clock = Stopwatch.StartNew();
     TimeSpan nextAttempt;
 
-    protected SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, ILogger logger)
+    protected SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, SystemWebLogs logs)
     {
         if (string.IsNullOrEmpty(options.PhysicalPath))
             throw new ArgumentException("The application's physical path is required.", nameof(options));
@@ -58,7 +59,7 @@ abstract class SystemWebApplication
         VirtualPath = virtualPath;
         Options = options;
         PhysicalPath = Path.GetFullPath(options.PhysicalPath).TrimEnd('\\') + '\\';
-        Logger = logger;
+        Logs = logs;
 
         if (!Directory.Exists(PhysicalPath))
             throw new DirectoryNotFoundException($"The application's folder {PhysicalPath} does not exist.");
@@ -87,7 +88,12 @@ abstract class SystemWebApplication
     /// </summary>
     public string AppId { get; private set; } = "";
 
-    protected ILogger Logger { get; }
+    /// <summary>
+    /// The host's logs, which have the application's lines, and its requests'.
+    /// </summary>
+    public SystemWebLogs Logs { get; }
+
+    protected ApplicationLog Log => Logs.Applications;
 
     /// <summary>
     /// Held across each creation of an AppDomain, and what follows before that serves: one at a time, for which a request
@@ -104,7 +110,7 @@ abstract class SystemWebApplication
         ClaimProcess();
 
         AppId = AppIds.Take(PhysicalPath, VirtualPath);
-        Logger.LogInformation("{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.", VirtualPath, PhysicalPath, AppId);
+        Log.Started(VirtualPath, PhysicalPath, AppId);
 
         try
         {
@@ -153,12 +159,46 @@ abstract class SystemWebApplication
             if (current is { IsRetired: false } started)
                 return started;
 
-            return MayStart ? await ApplicationThreads.StartAsync(() => GetHost(starting: false)) : null;
+            if (!MayStart)
+                return null;
+
+            Task<HostSlot?> start;
+            try
+            {
+                start = ApplicationThreads.StartAsync(() => GetHost(starting: false));
+            }
+            catch (Exception e)
+            {
+                OnNoThread(e);
+                throw;
+            }
+
+            return await start;
         }
         finally
         {
             finding.Release();
         }
+    }
+
+    /// <summary>
+    /// Says in the log, once a minute at most, that no thread could be started to start the application on, and how often that
+    /// was since: nothing backs off, as nothing has failed to start, so each request that finds no AppDomain tries again.
+    /// </summary>
+    void OnNoThread(Exception e)
+    {
+        int count;
+        lock (stateLock)
+        {
+            count = ++noThreads;
+            if (sinceNoThread != null && sinceNoThread.Elapsed < TimeSpan.FromMinutes(1))
+                return;
+
+            sinceNoThread = Stopwatch.StartNew();
+            noThreads = 0;
+        }
+
+        Logs.Threads.NoThread(e, VirtualPath, PhysicalPath, count);
     }
 
     /// <summary>
@@ -287,17 +327,8 @@ abstract class SystemWebApplication
     /// </summary>
     public void OnThreadsTaken()
     {
-        if (!IsMinuteSince(ref sinceThreadsTaken))
-            return;
-
-        try
-        {
-            Logger.LogWarning("Requests to the ASP.NET application for {VirtualPath} at {PhysicalPath} wait, as it has all {Count} threads it may have at once: see MaxConcurrentThreads. Do its pages wait for something that doesn't come?", VirtualPath, PhysicalPath, Options.MaxConcurrentThreads);
-        }
-        catch
-        {
-            // a logger that throws: the request waits for its turn all the same
-        }
+        if (IsMinuteSince(ref sinceThreadsTaken))
+            Logs.Threads.ThreadsTaken(VirtualPath, PhysicalPath, Options.MaxConcurrentThreads);
     }
 
     /// <summary>
@@ -305,17 +336,8 @@ abstract class SystemWebApplication
     /// </summary>
     public void OnQueueFull(int limit)
     {
-        if (!IsMinuteSince(ref sinceQueueFull))
-            return;
-
-        try
-        {
-            Logger.LogWarning("Requests to the ASP.NET application for {VirtualPath} at {PhysicalPath} get 503, as {Count} wait for a thread already, as many as its appRequestQueueLimit lets wait. Do its pages wait for something that doesn't come?", VirtualPath, PhysicalPath, limit);
-        }
-        catch
-        {
-            // a logger that throws: the request gets its 503 all the same
-        }
+        if (IsMinuteSince(ref sinceQueueFull))
+            Logs.Threads.QueueFull(VirtualPath, PhysicalPath, limit);
     }
 
     /// <summary>
@@ -431,6 +453,7 @@ abstract class SystemWebApplication
     {
         var stopwatch = Stopwatch.StartNew();
         HostSlot? last;
+        int running;
         lock (stateLock)
         {
             if (stopped)
@@ -438,10 +461,14 @@ abstract class SystemWebApplication
 
             stopped = true;
             last = current;
+            running = slots.Where(s => !s.Unloaded.IsCompleted).Sum(s => s.Active);
         }
 
         try
         {
+            if (running > 0)
+                Log.Stopping(VirtualPath, PhysicalPath, running, Options.ShutdownTimeout);
+
             if (last is { IsRetired: false })
                 HostBridge.StopHost(last);
 
@@ -456,16 +483,37 @@ abstract class SystemWebApplication
                 waiting = slots.Where(s => !s.Unloaded.IsCompleted).ToArray();
 
             if (!created)
-                Logger.LogWarning("An ASP.NET AppDomain for {VirtualPath} was still being created after {Timeout}; it will unload once created.", VirtualPath, Options.ShutdownTimeout);
+                Log.StillCreating(VirtualPath, PhysicalPath, Options.ShutdownTimeout);
             else if (!Task.WaitAll(waiting.Select(s => s.Unloaded).ToArray(), Remaining(stopwatch)))
-                Logger.LogWarning("ASP.NET for {VirtualPath} did not unload within {Timeout}.", VirtualPath, Options.ShutdownTimeout);
+                LogNotUnloaded(waiting);
             else
-                Logger.LogInformation("ASP.NET for {VirtualPath} stopped.", VirtualPath);
+                Log.Stopped(VirtualPath, PhysicalPath, stopwatch.ElapsedMilliseconds);
         }
         finally
         {
             // one that takes it while an AppDomain of this one is still registered waits for it to go
             AppIds.Release(AppId);
+        }
+    }
+
+    /// <summary>
+    /// Says of each AppDomain that is still there what keeps it, as far as the host can see: calls into it, of the requests
+    /// that run in ASP.NET; or, when there are none, ASP.NET's own wait for its requests. It still goes once that ends, if the
+    /// process lives on.
+    /// </summary>
+    void LogNotUnloaded(HostSlot[] waiting)
+    {
+        foreach (var slot in waiting)
+        {
+            if (slot.Unloaded.IsCompleted)
+                continue;
+
+            if (slot.SinceRetired is not { } since)
+                Log.NotUnloadedNotBegun(VirtualPath, PhysicalPath, slot.Token, Options.ShutdownTimeout);
+            else if (slot.Active is var active and > 0)
+                Log.NotUnloadedCalls(VirtualPath, PhysicalPath, slot.Token, Options.ShutdownTimeout, Math.Round(since.TotalSeconds, 1), active);
+            else
+                Log.NotUnloadedWaiting(VirtualPath, PhysicalPath, slot.Token, Options.ShutdownTimeout, Math.Round(since.TotalSeconds, 1));
         }
     }
 

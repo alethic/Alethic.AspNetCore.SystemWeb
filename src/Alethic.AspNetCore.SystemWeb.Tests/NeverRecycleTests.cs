@@ -444,6 +444,7 @@ public sealed class NeverRecycleTests : IDisposable
         var config = File.ReadAllText(Path.Combine(site, "web.config"));
         Write(site, file, content);
         await using var host = await StartAsync(options => options.StartImmediately = false);
+        host.Log.Expect("ASP.NET could not initialize the application in AppDomain ");
 
         // ASP.NET's own error, not the host's, which has no body
         var failed = await host.Client.GetAsync("/never/state/State.ashx");

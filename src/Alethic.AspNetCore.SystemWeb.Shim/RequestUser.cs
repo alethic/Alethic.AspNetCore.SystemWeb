@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Web;
 
 using Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
@@ -42,7 +43,16 @@ sealed class RequestUser : IDisposable
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Warning, "ASP.NET gets no account for requests without a signed-in user: ", e);
+            // the message built inside the guard, out of memory included
+            try
+            {
+                HostCallbacks.Log(HostCallbacks.Warning, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} gets no account for requests without a signed-in user: {e}");
+            }
+            catch
+            {
+
+            }
+
             return null;
         }
     }

@@ -1,14 +1,18 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 #if !NET
 using System.Reflection;
@@ -34,6 +38,8 @@ public sealed unsafe class RequestStateTests : IDisposable
     /// </summary>
     const int Large = 300 * 1024;
 
+    static readonly RequestLog Log = new RequestLog(NullLogger.Instance);
+
     readonly RequestState state;
     readonly CountedFeatures features = new CountedFeatures();
     readonly Lifetime lifetime = new Lifetime();
@@ -50,7 +56,7 @@ public sealed unsafe class RequestStateTests : IDisposable
         var context = features.CreateContext();
         context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
         context.Features.Set<IConnectionLifetimeFeature>(connection);
-        return new RequestState(context);
+        return new RequestState(context, Log);
     }
 
     public void Dispose()
@@ -124,6 +130,32 @@ public sealed unsafe class RequestStateTests : IDisposable
         state.Close();
         EndThatCannotBeQueuedStillEndsTheRequest();
         Assert.Equal(uses, features.Uses);
+    }
+
+    [Fact]
+    public void FailedCallbackIsLoggedWithTheRequestsIdAndPath()
+    {
+        var logger = new ScopeRecorder();
+        var context = new DefaultHttpContext { TraceIdentifier = "request-1" };
+        context.Request.PathBase = "/app";
+        context.Request.Path = "/Upload.ashx";
+        var failing = new RequestState(context, new RequestLog(logger));
+        try
+        {
+            // a request without a body, which ASP.NET asks to read all the same: on a thread of its own, which ASP.NET
+            // Core's scope for the request doesn't reach
+            Assert.Equal(-500, HostBridge.OnReadBody(failing.Id, null, 0, IntPtr.Zero));
+        }
+        finally
+        {
+            failing.Free();
+        }
+
+        var (message, scope) = Assert.Single(logger.Entries);
+        Assert.StartsWith("Reading the body of the request to /app/Upload.ashx for ASP.NET failed;", message);
+        Assert.Contains(new KeyValuePair<string, object>("RequestId", "request-1"), scope);
+        Assert.Contains(new KeyValuePair<string, object>("RequestPath", "/app/Upload.ashx"), scope);
+        Assert.Equal(0, logger.Open);
     }
 
     [Fact]
@@ -253,7 +285,7 @@ public sealed unsafe class RequestStateTests : IDisposable
         // its HTTP layer's, as once the client has closed its side
         var context = new DefaultHttpContext();
         context.Features.Set<IHttpRequestLifetimeFeature>(protocol);
-        var http = new RequestState(context);
+        var http = new RequestState(context, Log);
         try
         {
             Assert.False(http.ServerTakesNoMore);
@@ -269,7 +301,7 @@ public sealed unsafe class RequestStateTests : IDisposable
         context = new DefaultHttpContext();
         context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
         context.Features.Set(transport);
-        var shut = new RequestState(context);
+        var shut = new RequestState(context, Log);
         try
         {
             Assert.False(shut.ServerTakesNoMore);
@@ -315,6 +347,48 @@ public sealed unsafe class RequestStateTests : IDisposable
         /// As the client goes.
         /// </summary>
         public void Leave() => source.Cancel();
+
+    }
+
+    /// <summary>
+    /// A logger that keeps each message with the properties of the scopes it was logged in, on one thread.
+    /// </summary>
+    sealed class ScopeRecorder : ILogger
+    {
+
+        readonly Stack<object> scopes = new Stack<object>();
+
+        public List<(string Message, KeyValuePair<string, object>[] Scope)> Entries { get; } = new List<(string, KeyValuePair<string, object>[])>();
+
+        /// <summary>
+        /// How many scopes are open.
+        /// </summary>
+        public int Open => scopes.Count;
+
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull
+        {
+            scopes.Push(state);
+            return new Scope(scopes);
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((formatter(state, exception), scopes.OfType<IEnumerable<KeyValuePair<string, object>>>().SelectMany(scope => scope).ToArray()));
+
+        sealed class Scope : IDisposable
+        {
+
+            readonly Stack<object> scopes;
+
+            public Scope(Stack<object> scopes)
+            {
+                this.scopes = scopes;
+            }
+
+            public void Dispose() => scopes.Pop();
+
+        }
 
     }
 

@@ -3,8 +3,7 @@ using System.Diagnostics;
 using System.Threading;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
-
-using Microsoft.Extensions.Logging;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -46,8 +45,8 @@ class ExternalApplication : SystemWebApplication
     // creation at a time
     Stopwatch? previousSince;
 
-    public ExternalApplication(string virtualPath, SystemWebApplicationOptions options, ILogger logger) :
-        base(virtualPath, options, logger)
+    public ExternalApplication(string virtualPath, SystemWebApplicationOptions options, SystemWebLogs logs) :
+        base(virtualPath, options, logs)
     {
         mode = options.Recycling switch
         {
@@ -101,21 +100,21 @@ class ExternalApplication : SystemWebApplication
                 // not an error ASP.NET reported, but the next attempt would most likely cost another AppDomain for nothing
                 BackOff(RetryDelay);
 
-                Logger.LogWarning("The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was created {Count} times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?", VirtualPath, PhysicalPath, abandoned, RetryDelay.TotalSeconds);
+                Log.AbandonedInARow(VirtualPath, PhysicalPath, abandoned, RetryDelay.TotalSeconds);
                 return null;
             }
 
             if (previousSince == null)
             {
                 previousSince = Stopwatch.StartNew();
-                Logger.LogInformation("The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still registered under app ID {AppId}; waiting up to {Seconds} s for it to go.", VirtualPath, PhysicalPath, AppId, PreviousTimeout.TotalSeconds);
+                Log.PreviousRegistered(VirtualPath, PhysicalPath, AppId, PreviousTimeout.TotalSeconds);
             }
 
             if (previousSince.Elapsed >= PreviousTimeout)
             {
                 // said once, by the request that waited
                 if (waited)
-                    Logger.LogWarning("The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered under app ID {AppId} after {Seconds} s, so no new one was created; requests get 503 until it goes.", VirtualPath, PhysicalPath, AppId, PreviousTimeout.TotalSeconds);
+                    Log.PreviousStillRegistered(VirtualPath, PhysicalPath, AppId, PreviousTimeout.TotalSeconds);
 
                 return null;
             }
@@ -129,7 +128,7 @@ class ExternalApplication : SystemWebApplication
     /// Creates an AppDomain, if it can: see <see cref="HostBridge.CreateHost"/>. That may have to wait for other
     /// applications' first; <paramref name="creating"/> is called, on this thread, as ASP.NET begins.
     /// </summary>
-    protected HostSlot? TryCreateHost(out bool letGo, Action? creating = null) => HostBridge.CreateHost(mode, PhysicalPath, VirtualPath, AppId, creating, OnLeaving, out letGo);
+    protected HostSlot? TryCreateHost(out bool letGo, Action? creating = null) => HostBridge.CreateHost(mode, PhysicalPath, VirtualPath, AppId, this, creating, OnLeaving, out letGo);
 
     /// <summary>
     /// ASP.NET has decided to unload an AppDomain of an application hosted with <see cref="HostingMode.ExternalOverlapped"/>,
@@ -141,20 +140,20 @@ class ExternalApplication : SystemWebApplication
     protected override void OnCreateFailed(Exception exception, bool starting)
     {
         if (starting)
-            Logger.LogError(exception, "Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed.", VirtualPath, PhysicalPath);
+            Log.CreateFailedAtStart(exception, VirtualPath, PhysicalPath);
         else
-            Logger.LogError(exception, "Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the next {Seconds} s.", VirtualPath, PhysicalPath, RetryDelay.TotalSeconds);
+            Log.CreateFailed(exception, VirtualPath, PhysicalPath, RetryDelay.TotalSeconds);
     }
 
     protected override void OnCreated(HostSlot slot, bool starting, TimeSpan elapsed)
     {
-        Logger.LogInformation("ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} created in {Elapsed} ms.", VirtualPath, PhysicalPath, (int)elapsed.TotalMilliseconds);
+        Log.Created(VirtualPath, PhysicalPath, slot.Token, (long)elapsed.TotalMilliseconds);
 
         // at start, Start unloads it and fails instead
         if (slot.HostingInitFailed && !starting)
-            Logger.LogWarning("ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it unloads the AppDomain, which it does after the first; then requests get 503 until {Seconds} s after this attempt, rather than each creating another AppDomain.", VirtualPath, PhysicalPath, RetryDelay.TotalSeconds);
+            Log.HostingInitFailed(VirtualPath, PhysicalPath, RetryDelay.TotalSeconds);
         else if (slot.InitializationFailed && !starting)
-            Logger.LogWarning("ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it unloads the AppDomain.", VirtualPath, PhysicalPath);
+            Log.InitializationFailed(VirtualPath, PhysicalPath);
     }
 
 }

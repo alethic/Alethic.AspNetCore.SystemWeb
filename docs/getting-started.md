@@ -273,20 +273,23 @@ Classic ASP.NET on .NET Framework 4.0.30319.42000
 `4.0.30319.42000` is what .NET Framework 4.8 gives as `Environment.Version`. The page runs on .NET Framework, whichever
 target the host has.
 
-The log has four messages from the library at Information, in this order:
+The log has five messages from the library at Information, in this order:
 
 | Category | Message |
 | --- | --- |
 | `Alethic.AspNetCore.SystemWeb.Shim` | `.NET Framework {version} ready in the default AppDomain, from {path}` |
-| `Alethic.AspNetCore.SystemWeb` | `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.` |
+| `Alethic.AspNetCore.SystemWeb.Applications` | `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.` |
 | `Alethic.AspNetCore.SystemWeb.Shim` | `ASP.NET AppDomain {id} up for {vpath} (host {token})` |
-| `Alethic.AspNetCore.SystemWeb` | `ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} created in {Elapsed} ms.` |
+| `Alethic.AspNetCore.SystemWeb.Shim` | `The .NET Framework thread pool starts {min} worker threads and {minIo} for I/O without delay, and has at most {max} and {maxIo}, as it stands once ASP.NET has come up for {vp} at {pp}.` |
+| `Alethic.AspNetCore.SystemWeb.Applications` | `ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) created in {Elapsed} ms.` |
 
 - **The first** comes once per process, as the .NET Framework side starts.
 - **The second** gives the application's app ID, such as `SystemWeb/6a342f46`. It stays the same through every recycle
   and every restart of the host.
-- **The third and fourth** say that the application's first AppDomain is up, and how long it took to create.
-- **All four come before the server listens**, as `StartImmediately`, on by default, creates the first AppDomain as the
+- **The third and fifth** say that the application's first AppDomain is up, and how long it took to create.
+- **The fourth** comes once per process too: [threads](threads.md#the-net-framework-thread-pool) has what the limits
+  mean.
+- **All five come before the server listens**, as `StartImmediately`, on by default, creates the first AppDomain as the
   application is mapped.
 - **Then the server says where it listens:** `Now listening on: http://localhost:5000`. On .NET 10 that line is in the
   log, under `Microsoft.Hosting.Lifetime`. On .NET Framework, ASP.NET Core 2.3 writes it to the console itself.

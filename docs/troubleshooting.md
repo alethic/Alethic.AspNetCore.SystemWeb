@@ -188,9 +188,10 @@ another is there.`
   MaxConcurrentThreads. Do its pages wait for something that doesn't come?`, at most once a minute. Find what the pages
   wait for, or raise `MaxConcurrentThreads`. See [threads](threads.md#maxconcurrentthreads).
 - **.NET Framework's thread pool is short of threads.** What follows an `await`, and the tasks that pages start, run on
-  that pool, which adds threads slowly. An application whose pages wait for such tasks can raise the pool's minimum with
-  `ThreadPool.SetMinThreads` in its `Application_Start`. That holds for the whole process, for every application in it.
-  See [threads](threads.md#the-net-framework-thread-pool).
+  that pool, which adds threads slowly. The log has the Warning `What is queued to the .NET Framework thread pool has
+  waited over a second for a thread: ...`, at most once a minute. An application whose pages wait for such tasks can
+  raise the pool's minimum with `ThreadPool.SetMinThreads` in its `Application_Start`. That holds for the whole
+  process, for every application in it. See [threads](threads.md#the-net-framework-thread-pool).
 - **The application is being created.** With `StartImmediately` off, or after a recycle under `OnChange`, requests wait
   for the new AppDomain. A process creates one AppDomain at a time, for all its applications, so one application's
   slow start-up delays another's. Under `Overlapped` the last AppDomain serves meanwhile, and after 60 seconds the log
@@ -204,14 +205,14 @@ ASP.NET's own 500s have its error page. One with no body is the library's:
 
 - **An AppDomain could not be created.** The request that tried gets 500, and the next ones 503 for 5 seconds. See
   [Requests get 503](#requests-get-503).
-- **The request could not be handed to ASP.NET.** The log has the Error `A request could not be handed to the ASP.NET
-  application for {VirtualPath}.`, with the exception.
+- **The request could not be handed to ASP.NET.** The log has the Error `The request to {Path} could not be handed to
+  the ASP.NET application for {VirtualPath} at {PhysicalPath}; it is answered with 500.`, with the exception.
 - **ASP.NET's response could not be written**, before any of it had gone out. The log has the Error `Writing ASP.NET's
   response to {Path} failed; it is answered with 500.`, with the exception.
 - **The first part of the request's body could not be read**, for a reason other than the client or the server's
-  limits: a stream that middleware put in place of the body failed, say. ASP.NET never got the request, and the server
-  answers 500. Kestrel logs an Error that ends `An unhandled exception was thrown by the application.` See
-  [request bodies](request-bodies.md#when-reading-fails).
+  limits: a stream that middleware put in place of the body failed, say. ASP.NET never got the request. The log has the
+  Error `Reading the body of the request to {Path} before ASP.NET got the request failed, so it is answered with 500.`,
+  with the exception. See [request bodies](request-bodies.md#when-reading-fails).
 
 ## An endpoint gets ASP.NET's 404
 
@@ -326,7 +327,8 @@ with an empty body.
   sent something malformed, before the end of the request's body.`
 - **500**, with `The server could not read the request's body. Its log has the details.`: reading failed for another
   reason, such as a stream that middleware put in place of the body. The log has the Error `Reading the body of the
-  request to {Path} failed.`, or `Reading a request's body for ASP.NET failed.`
+  request to {Path} failed.`, or `Reading the body of the request to {Path} for ASP.NET failed; the application's read
+  throws HttpException 500.`
 
 Both size limits apply: raise both for larger uploads, as [request bodies](request-bodies.md#size-limits) shows. On
 HTTP.sys, its own `MaxRequestBodySize`, in the options of `UseHttpSys`, takes the place of Kestrel's; what a client

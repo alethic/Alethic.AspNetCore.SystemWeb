@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Server.HttpSys;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Console;
 
 #if NET
 using Microsoft.AspNetCore.Hosting.Server;
@@ -33,6 +34,22 @@ public sealed class SiteHost : IAsyncDisposable
     /// Set <c>SYSTEMWEB_TEST_LOG=1</c> to see the library's log, the .NET Framework side's included, on the console.
     /// </summary>
     static readonly bool LogToConsole = Environment.GetEnvironmentVariable("SYSTEMWEB_TEST_LOG") == "1";
+
+    /// <summary>
+    /// Has the host keep the library's lines from Debug up, and ASP.NET Core's from Information; and write to the console, if
+    /// it is to, the library's from Information, and ASP.NET Core's from Warning, which leaves out its two lines a request.
+    /// </summary>
+    static void AddLogging(ILoggingBuilder logging, LogCapture log)
+    {
+        logging.AddProvider(log);
+        logging.AddFilter<LogCapture>("Alethic.AspNetCore.SystemWeb", LogLevel.Debug);
+        if (LogToConsole)
+        {
+            logging.AddConsole();
+            logging.AddFilter<ConsoleLoggerProvider>("Alethic.AspNetCore.SystemWeb", LogLevel.Information);
+            logging.AddFilter<ConsoleLoggerProvider>("Microsoft.AspNetCore", LogLevel.Warning);
+        }
+    }
 
     /// <summary>
     /// Copies the test site and serves it at <paramref name="virtualPath"/>, with the application's options as
@@ -71,9 +88,7 @@ public sealed class SiteHost : IAsyncDisposable
 #if NET
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
-        builder.Logging.AddProvider(log);
-        if (LogToConsole)
-            builder.Logging.AddConsole();
+        AddLogging(builder.Logging, log);
         if (http2)
             listen = options => options.Protocols = HttpProtocols.Http2;
         if (httpSys == null)
@@ -107,12 +122,7 @@ public sealed class SiteHost : IAsyncDisposable
         return new SiteHost(site, new Uri(address), log, () => app.StopAsync(), () => app.DisposeAsync());
 #else
         var builder = new WebHostBuilder()
-            .ConfigureLogging(logging =>
-            {
-                logging.AddProvider(log);
-                if (LogToConsole)
-                    logging.AddConsole();
-            })
+            .ConfigureLogging(logging => AddLogging(logging, log))
             .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true") // the log has a failed start; the console needn't
             .ConfigureServices(services => register(services, site))
             .Configure(app => map(app, site));
@@ -267,12 +277,25 @@ public sealed class SiteHost : IAsyncDisposable
     /// </summary>
     public Task StopAsync() => stop();
 
+    /// <summary>
+    /// Stops the host, and has the test fail, once it has ended, if the host logged an error that the test did not
+    /// <see cref="LogCapture.Expect"/>. What the host logged goes to the test's output, which a failed test shows.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
-        await stop();
-        await dispose();
-        Delete(SitePath);
+        try
+        {
+            await stop();
+            await dispose();
+        }
+        finally
+        {
+            Delete(SitePath);
+            Log.WriteToOutput();
+        }
+
+        FailOnUnexpectedErrorsAttribute.Report(Log.Unexpected);
     }
 
     /// <summary>

@@ -220,8 +220,8 @@ A request for `/App_Config/settings.xml` then gets 404, as one for `/bin/...` do
 - **None of them has a body**, and none has a `Retry-After`.
 - **An AppDomain that couldn't be created** is logged, at Error: `Creating the ASP.NET AppDomain for {VirtualPath} at
   {PhysicalPath} failed; requests get 503 for the next {Seconds} s.` After that time, a request tries again.
-- **A request that couldn't be handed over** is logged, at Error:
-  `A request could not be handed to the ASP.NET application for {VirtualPath}.`
+- **A request that couldn't be handed over** is logged, at Error: `The request to {Path} could not be handed to the
+  ASP.NET application for {VirtualPath} at {PhysicalPath}; it is answered with 500.`
 - **408 and 413 come from the server**, not the mapping. See [request bodies](request-bodies.md#size-limits).
 
 [Troubleshooting](troubleshooting.md#requests-get-503) says what to look for when requests get 503, or

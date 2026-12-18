@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -25,7 +26,7 @@ public sealed class SystemWebApplicationTests
         readonly Func<Application, HostSlot?> createHost;
 
         public Application(Func<Application, HostSlot?> createHost) :
-            base("/", new SystemWebApplicationOptions() { PhysicalPath = AppContext.BaseDirectory }, NullLogger.Instance)
+            base("/", new SystemWebApplicationOptions() { PhysicalPath = AppContext.BaseDirectory }, new SystemWebLogs(NullLoggerFactory.Instance))
         {
             this.createHost = createHost;
         }

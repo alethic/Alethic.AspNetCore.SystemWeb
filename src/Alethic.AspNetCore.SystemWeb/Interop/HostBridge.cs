@@ -1,7 +1,12 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 using Microsoft.Extensions.Logging;
 
@@ -31,20 +36,35 @@ static unsafe class HostBridge
     // holds a slot puts it back
     static readonly ConcurrentStack<HostSlot> spares = new ConcurrentStack<HostSlot>();
 
+    /// <summary>
+    /// How long after ASP.NET began to unload an AppDomain the log says that it is still loaded, if it is, while no call
+    /// into it runs.
+    /// </summary>
+    internal static TimeSpan StillLoadedAfter { get; set; } = TimeSpan.FromMinutes(1);
+
+    // the loggers of the hosts that run, the latest last. The bridge outlives any one of them: what can't be told apart by
+    // host, what the .NET Framework side logs and a callback's lines for what it can't find, goes to the latest. One that
+    // stops is forgotten, unless no other runs
+    static readonly List<SystemWebLogs> hosts = new List<SystemWebLogs>();
+
     static NativeBridgeTable* table;
     static long nextToken;
-    static volatile ILogger? logger;
-    static volatile ILogger? frameworkLogger;
+    static volatile SystemWebLogs? logs;
 
     /// <summary>
     /// Starts the bridge, once per process: on .NET Framework by loading the .NET Framework half into this
-    /// process's default AppDomain, on .NET 10 by first starting the .NET Framework runtime beside .NET 10.
+    /// process's default AppDomain, on .NET 10 by first starting the .NET Framework runtime beside .NET 10. From now
+    /// on, what it logs that can't be told apart by host goes to <paramref name="hostLogs"/>, until another host starts, or
+    /// this one is forgotten.
     /// </summary>
-    public static void EnsureStarted(ILoggerFactory loggerFactory)
+    public static void EnsureStarted(SystemWebLogs hostLogs)
     {
-        // the latest host's loggers; the bridge outlives any one of them
-        logger = loggerFactory.CreateLogger("Alethic.AspNetCore.SystemWeb");
-        frameworkLogger = loggerFactory.CreateLogger("Alethic.AspNetCore.SystemWeb.Shim");
+        lock (hosts)
+        {
+            hosts.Remove(hostLogs);
+            hosts.Add(hostLogs);
+            logs = hostLogs;
+        }
 
         if (table != null)
             return;
@@ -78,6 +98,19 @@ static unsafe class HostBridge
     }
 
     /// <summary>
+    /// Forgets a host that has stopped, whose loggers may be disposed of: what <see cref="EnsureStarted"/> said goes to
+    /// it goes to the latest of those that still run, if any does.
+    /// </summary>
+    public static void Forget(SystemWebLogs hostLogs)
+    {
+        lock (hosts)
+        {
+            if (hosts.Remove(hostLogs) && hosts.Count > 0)
+                logs = hosts[hosts.Count - 1];
+        }
+    }
+
+    /// <summary>
     /// Starts an application under its app ID, in an ASP.NET AppDomain created for it, or, once per process, in the host's
     /// own, as <paramref name="mode"/> says. One that ASP.NET could not initialize is there all the same, and
     /// <see cref="HostSlot.InitializationFailed"/> says so, and <see cref="HostSlot.HostingInitFailed"/> whether ASP.NET
@@ -86,13 +119,15 @@ static unsafe class HostBridge
     /// the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created, before its host could
     /// be put in it, when it is let go and <paramref name="abandoned"/> says so. <paramref name="creating"/> and
     /// <paramref name="leaving"/> become the slot's <see cref="HostSlot.Creating"/> and <see cref="HostSlot.Leaving"/>, which
-    /// may both be called before this returns.
+    /// may both be called before this returns. The AppDomain's lines go to <paramref name="application"/>'s log, if given.
     /// </summary>
-    public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, Action? creating, Func<HostSlot, bool, bool>? leaving, out bool abandoned)
+    public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, SystemWebApplication? application, Action? creating, Func<HostSlot, bool, bool>? leaving, out bool abandoned)
     {
         if (!spares.TryPop(out var slot))
-            slot = new HostSlot(System.Threading.Interlocked.Increment(ref nextToken));
+            slot = new HostSlot(Interlocked.Increment(ref nextToken));
 
+        slot.Application = application;
+        slot.Mode = mode;
         slot.Creating = creating;
         slot.Leaving = leaving;
         slots[slot.Token] = slot;
@@ -108,6 +143,7 @@ static unsafe class HostBridge
         {
             // nothing knows the slot's token, and nothing used its table
             slots.TryRemove(slot.Token, out _);
+            slot.Application = null;
             slot.Creating = null;
             slot.Leaving = null;
             spares.Push(slot);
@@ -134,25 +170,25 @@ static unsafe class HostBridge
     #region Callbacks
 
     // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code, their
-    // logging included.
+    // logging included: the loggers throw nothing, and what a line names is looked up where a failure is caught.
 
     /// <summary>
-    /// Logs from a callback, throwing nothing: Microsoft.Extensions.Logging rethrows what a provider throws, as an
-    /// <see cref="AggregateException"/>.
+    /// The request an ID names, or <c>null</c>, having logged it, if none can be found.
     /// </summary>
-    static void TryLog(LogLevel level, Exception? exception, string message, params object?[] args)
+    static RequestState? FindRequest(long request, Exception failure, string callback)
     {
         try
         {
-            logger?.Log(level, exception, message, args);
+            return RequestState.FromId(request);
         }
         catch
         {
-
+            logs?.Requests.UnknownRequest(failure, callback);
+            return null;
         }
     }
 
-    static int OnReadBody(long request, byte* buffer, int size, IntPtr ready)
+    internal static int OnReadBody(long request, byte* buffer, int size, IntPtr ready)
     {
         try
         {
@@ -160,12 +196,17 @@ static unsafe class HostBridge
         }
         catch (Exception e)
         {
-            TryLog(LogLevel.Error, e, "Reading a request's body for ASP.NET failed.");
+            if (FindRequest(request, e, "ReadBody") is { } state)
+            {
+                using (state.Log.BeginRequestScope(state.RequestId, state.Path))
+                    state.Log.ReadForAspNetFailed(e, state.Path);
+            }
+
             return -500;
         }
     }
 
-    static int OnFlush(long request, NativeFlush* flush)
+    internal static int OnFlush(long request, NativeFlush* flush)
     {
         try
         {
@@ -173,7 +214,12 @@ static unsafe class HostBridge
         }
         catch (Exception e)
         {
-            TryLog(LogLevel.Error, e, "Receiving a response from ASP.NET failed.");
+            if (FindRequest(request, e, "Flush") is { } state)
+            {
+                using (state.Log.BeginRequestScope(state.RequestId, state.Path))
+                    state.Log.ReceiveFailed(e, state.Path);
+            }
+
             return NativeBridgeTable.ClientGone;
         }
     }
@@ -190,7 +236,7 @@ static unsafe class HostBridge
         }
     }
 
-    static int OnCloseConnection(long request)
+    internal static int OnCloseConnection(long request)
     {
         try
         {
@@ -198,7 +244,11 @@ static unsafe class HostBridge
         }
         catch (Exception e)
         {
-            TryLog(LogLevel.Error, e, "Closing the connection for ASP.NET failed.");
+            if (FindRequest(request, e, "CloseConnection") is { } state)
+            {
+                using (state.Log.BeginRequestScope(state.RequestId, state.Path))
+                    state.Log.CloseFailed(e, state.Path);
+            }
         }
 
         return 0;
@@ -219,13 +269,16 @@ static unsafe class HostBridge
 
     static int OnHostLeaving(long token, int canServe)
     {
+        HostSlot? slot = null;
         try
         {
-            return slots.TryGetValue(token, out var slot) && slot.Leaving?.Invoke(slot, canServe != 0) == true ? 1 : 0;
+            return slots.TryGetValue(token, out slot) && slot.Leaving?.Invoke(slot, canServe != 0) == true ? 1 : 0;
         }
         catch (Exception e)
         {
-            TryLog(LogLevel.Error, e, "Having an ASP.NET AppDomain serve until another has taken over failed, so it unloads.");
+            if (slot?.Application is { } application)
+                application.Logs.Applications.LeavingFailed(e, application.VirtualPath, application.PhysicalPath, token);
+
             return 0;
         }
     }
@@ -235,30 +288,51 @@ static unsafe class HostBridge
         var active = 0;
         try
         {
-            if (slots.TryGetValue(token, out var slot))
+            if (!slots.TryGetValue(token, out var slot))
+                return 0;
+
+            active = slot.Retire(out var first);
+            if (slot.Application is { } application)
             {
-                active = slot.Retire();
-                TryLog(LogLevel.Debug, null, "ASP.NET AppDomain for host {Token} retired with {Active} call(s) into it still running.", token, active);
+                application.Logs.Applications.Retired(application.VirtualPath, application.PhysicalPath, token, active);
+                if (first && slot.Mode != HostingMode.Integrated)
+                    WatchUnloading(slot, application);
             }
         }
         catch
         {
-            // the count stands whatever the logging does, the boxing of its arguments included: a 0 for calls still
-            // running would let ASP.NET unload under them
+            // the count stands whatever follows it: a 0 for calls still running would let ASP.NET unload under them
         }
 
         return active;
     }
 
+    /// <summary>
+    /// Says in the log, once <see cref="StillLoadedAfter"/> has passed, if the AppDomain that ASP.NET has begun to unload is
+    /// still there, though no call into it runs: ASP.NET waits for requests of its own, which the host can't see. While calls
+    /// run, the .NET Framework side says so, once ASP.NET's <c>shutdownTimeout</c> has run out.
+    /// </summary>
+    static void WatchUnloading(HostSlot slot, SystemWebApplication application) => Task.Delay(StillLoadedAfter).ContinueWith(_ =>
+    {
+        if (!slot.Unloaded.IsCompleted && slot.Active == 0 && slot.SinceRetired is { } since)
+            application.Logs.Applications.StillLoaded(application.VirtualPath, application.PhysicalPath, slot.Token, Math.Round(since.TotalSeconds));
+    }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+
     static void OnHostUnloaded(long token)
     {
         try
         {
-            if (slots.TryRemove(token, out var slot))
-            {
-                slot.OnUnloaded();
-                TryLog(LogLevel.Debug, null, "ASP.NET AppDomain for host {Token} unloaded.", token);
-            }
+            if (!slots.TryRemove(token, out var slot))
+                return;
+
+            slot.OnUnloaded();
+            if (slot.Application is not { } application)
+                return;
+
+            if (slot.Mode == HostingMode.Integrated)
+                application.Logs.Applications.IntegratedEnded(application.VirtualPath, application.PhysicalPath);
+            else
+                application.Logs.Applications.Unloaded(application.VirtualPath, application.PhysicalPath, token, Math.Round(slot.SinceRetired?.TotalSeconds ?? 0, 1));
         }
         catch
         {
@@ -270,7 +344,7 @@ static unsafe class HostBridge
     {
         try
         {
-            frameworkLogger?.Log((LogLevel)level, "{Message}", new string(message, 0, length));
+            logs?.Framework.Log((LogLevel)level, "{Message}", new string(message, 0, length));
         }
         catch
         {

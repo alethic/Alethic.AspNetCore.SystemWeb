@@ -22,6 +22,7 @@ public sealed class BrokenSiteTests
     public async Task AppDomainThatCannotLoadTheLibraryGets503sBetweenAttemptsUntilFixed()
     {
         await using var host = await SiteHost.StartAsync();
+        host.Log.Expect("Creating the ASP.NET AppDomain for / at ");
         Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/Ping.ashx")).StatusCode);
 
         // partial trust, in the application's own system.web: the next AppDomain may not load the library from outside
@@ -53,6 +54,7 @@ public sealed class BrokenSiteTests
     public async Task UnreadableWebConfigIsAnsweredByAspNetThenGets503sBetweenAttemptsUntilFixed()
     {
         await using var host = await SiteHost.StartAsync();
+        host.Log.Expect("ASP.NET could not initialize the application in AppDomain ");
         Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/Ping.ashx")).StatusCode);
 
         // an unclosed element: the next AppDomain starts, as the library needs nothing of the site's configuration, but
@@ -89,6 +91,7 @@ public sealed class BrokenSiteTests
     public async Task CompileErrorIsAnsweredByAspNetUntilFixed()
     {
         await using var host = await SiteHost.StartAsync();
+        host.Log.Expect("ASP.NET could not initialize the application in AppDomain ");
         Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/Ping.ashx")).StatusCode);
 
         var code = Path.Combine(host.SitePath, "App_Code");

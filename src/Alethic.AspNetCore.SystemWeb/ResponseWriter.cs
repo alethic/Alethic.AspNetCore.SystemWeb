@@ -9,7 +9,6 @@ using Alethic.AspNetCore.SystemWeb.Interop;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.Extensions.Logging;
 
 #if !NET
 using System.Threading;
@@ -39,7 +38,6 @@ sealed class ResponseWriter
     readonly RequestState state;
     readonly HttpContext context;
     readonly HttpResponse response;
-    readonly ILogger logger;
     bool bodiless;
     bool chunked;
     bool closing;
@@ -49,8 +47,12 @@ sealed class ResponseWriter
     long? left;
     bool overlong;
 
-    // what cut the response short, if something has
+    // what cut the response short, if something has; and whether ASP.NET's side ended the response unfinished
     Exception? cut;
+    bool unfinished;
+
+    // how much of the body has been handed to the server
+    long written;
 
 #if !NET
     static readonly byte[] LineEnd = Encoding.ASCII.GetBytes("\r\n");
@@ -65,10 +67,9 @@ sealed class ResponseWriter
     bool begun;
 #endif
 
-    public ResponseWriter(RequestState state, ILogger logger)
+    public ResponseWriter(RequestState state)
     {
         this.state = state;
-        this.logger = logger;
         context = state.Context;
         response = context.Response;
 #if !NET
@@ -88,11 +89,11 @@ sealed class ResponseWriter
         {
             var version = typeof(HttpProtocol).Assembly.GetName().Version;
             var transport = context.Features.Get<IConnectionTransportFeature>()?.GetType().FullName;
-            logger.LogWarning("Kestrel {Version} over connections of {Transport} lacks fields of Kestrel 2.3's HTTP layer or sockets transport that say at once that the server takes no more of a response: a flush of ASP.NET's that waited for a slow client may go on once that client has gone, as if all of the response had gone out.", version, transport);
+            state.Log.MissingServerState(version, transport);
         }
         catch
         {
-            // a logger that throws: the request goes on all the same
+            // the request goes on all the same
         }
     }
 #endif
@@ -196,7 +197,10 @@ sealed class ResponseWriter
     {
         state.Aborted.ThrowIfCancellationRequested();
         if (chunk.Failed)
+        {
+            unfinished = true;
             throw new InvalidOperationException("ASP.NET could not hand its response over.");
+        }
 
         if (chunk.Close)
         {
@@ -235,7 +239,7 @@ sealed class ResponseWriter
             if (!overlong && chunk.BodyLength + chunk.FileLength > left)
             {
                 overlong = true;
-                logger.LogWarning("ASP.NET's response to {Path} is longer than its Content-Length says, and ends there.", context.Request.Path);
+                state.Log.Overlong(state.Path);
             }
 
             await WriteBodyAsync(chunk);
@@ -366,6 +370,7 @@ sealed class ResponseWriter
         }
 #endif
         await response.Body.WriteAsync(piece, offset, allowed);
+        written += allowed;
 #if !NET
         if (framing)
             await response.Body.WriteAsync(LineEnd, 0, LineEnd.Length);
@@ -431,7 +436,7 @@ sealed class ResponseWriter
             {
                 // Kestrel checks a value before it stores it, so the rest of the response stands. The value, which may be
                 // a secret, stays out of the log: Kestrel's message names only the character, or a bad Content-Length
-                logger.LogWarning("Dropped the {Header} header, which Kestrel refused, from the response to {Path}: {Reason}", name, context.Request.Path, e.Message);
+                state.Log.HeaderDropped(name, state.Path, e.Message);
             }
         }
 
@@ -450,33 +455,44 @@ sealed class ResponseWriter
 
     /// <summary>
     /// Ends a response that cannot be finished, so that nobody takes it for a whole one: as a 500 if nothing has gone out yet,
-    /// otherwise by aborting the connection, which also tells ASP.NET the client has gone. Throws nothing.
+    /// otherwise by aborting the connection, which also tells ASP.NET the client has gone. Throws nothing. Only a failure
+    /// that nothing else reports is an error: not a client's leaving, by which ASP.NET may have ended the response too, as it
+    /// takes the client for gone on more than the server's tokens; nor ASP.NET's ending the response unfinished, which its
+    /// side logs, if it was not for that.
     /// </summary>
     void Fail(Exception e)
     {
         try
         {
-            if (state.Aborted.IsCancellationRequested || e is IOException or OperationCanceledException)
+            if (state.IsClientGone || e is IOException or OperationCanceledException)
             {
                 // the client has gone, most likely
-                logger.LogDebug(e, "The response to {Path} was cut short.", context.Request.Path);
+                state.Log.CutShort(e, state.Path);
             }
             else if (!response.HasStarted)
             {
                 response.Headers.Clear();
                 context.Features.Get<IHttpResponseFeature>()!.ReasonPhrase = null;
                 response.StatusCode = StatusCodes.Status500InternalServerError;
-                logger.LogError(e, "Writing ASP.NET's response to {Path} failed; it is answered with 500.", context.Request.Path);
+                if (unfinished)
+                    state.Log.Unfinished(e, state.Path);
+                else
+                    state.Log.WriteFailed(e, state.Path);
+
                 return;
+            }
+            else if (unfinished)
+            {
+                state.Log.Unfinished(e, state.Path);
             }
             else
             {
-                logger.LogWarning(e, "Writing ASP.NET's response to {Path} failed after it had started; the connection is aborted.", context.Request.Path);
+                state.Log.WriteFailedAfterStart(e, state.Path, written);
             }
         }
         catch
         {
-            // a response that can no longer be reset, or a logger that throws: cut short all the same
+            // a response that can no longer be reset: cut short all the same
         }
 
         cut = e;

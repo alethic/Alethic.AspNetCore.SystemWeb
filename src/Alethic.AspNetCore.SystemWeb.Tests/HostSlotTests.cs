@@ -25,7 +25,7 @@ public sealed unsafe class HostSlotTests
 
         // ASP.NET's Stop arrives after the last call out has claimed the Release, and before that Release is made: here,
         // while it is being made, which is the same to Retire
-        ReleaseEntry release = () => retired = slot.Retire();
+        ReleaseEntry release = () => retired = slot.Retire(out _);
         slot.Table->Release = Marshal.GetFunctionPointerForDelegate(release);
 
         // a request the AppDomain refused, as it does once ASP.NET has begun to stop its NativeHost

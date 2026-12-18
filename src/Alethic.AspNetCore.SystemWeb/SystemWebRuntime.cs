@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 using Microsoft.Extensions.Logging;
 
@@ -23,16 +24,14 @@ namespace Alethic.AspNetCore.SystemWeb;
 sealed class SystemWebRuntime
 {
 
-    readonly ILoggerFactory loggerFactory;
-    readonly ILogger logger;
+    readonly SystemWebLogs logs;
     readonly ApplicationLifetime lifetime;
     readonly List<SystemWebApplication> applications = new List<SystemWebApplication>();
 
     public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime)
     {
-        this.loggerFactory = loggerFactory;
         this.lifetime = lifetime;
-        logger = loggerFactory.CreateLogger("Alethic.AspNetCore.SystemWeb");
+        logs = new SystemWebLogs(loggerFactory);
 
         // after the server has stopped, so no new request arrives while ASP.NET unloads
         lifetime.ApplicationStopped.Register(Stop);
@@ -53,7 +52,7 @@ sealed class SystemWebRuntime
         var application = Create(registration.VirtualPath, registration.CreateOptions(), registration.Integrated);
         application.Name = registration.Name;
 
-        HostBridge.EnsureStarted(loggerFactory);
+        HostBridge.EnsureStarted(logs);
         application.Start();
 
         lock (applications)
@@ -66,10 +65,10 @@ sealed class SystemWebRuntime
     {
 #if !NET
         if (integrated)
-            return new IntegratedApplication(virtualPath, options, logger, lifetime.StopApplication);
+            return new IntegratedApplication(virtualPath, options, logs, lifetime.StopApplication);
 
 #endif
-        return options.Recycling == SystemWebRecycling.Overlapped ? new OverlappedApplication(virtualPath, options, logger) : new ExternalApplication(virtualPath, options, logger);
+        return options.Recycling == SystemWebRecycling.Overlapped ? new OverlappedApplication(virtualPath, options, logs) : new ExternalApplication(virtualPath, options, logs);
     }
 
     void Stop()
@@ -78,7 +77,15 @@ sealed class SystemWebRuntime
         lock (applications)
             stopping = applications.ToArray();
 
-        Task.WaitAll(stopping.Select(a => Task.Run(a.Stop)).ToArray());
+        try
+        {
+            Task.WaitAll(stopping.Select(a => Task.Run(a.Stop)).ToArray());
+        }
+        finally
+        {
+            // the host's loggers go with it: what the bridge logs for no host in particular goes to another, if one runs
+            HostBridge.Forget(logs);
+        }
     }
 
 }

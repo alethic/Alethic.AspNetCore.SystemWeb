@@ -34,8 +34,8 @@ public sealed class ResponseWriterTests : IDisposable
     public ResponseWriterTests()
     {
         context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
-        state = new RequestState(context);
-        writer = new ResponseWriter(state, log.CreateLogger("writer"));
+        state = new RequestState(context, log.Requests);
+        writer = new ResponseWriter(state);
     }
 
     public void Dispose() => state.Free();
@@ -67,10 +67,23 @@ public sealed class ResponseWriterTests : IDisposable
         state.Chunks.Writer.TryComplete();
         await writer.WriteAsync();
 
-        // a status of its own while there can be one
+        // a status of its own while there can be one; why is ASP.NET's side's to say, unless the client had gone
         Assert.Equal(started, lifetime.Aborted);
         Assert.Equal(started ? 200 : 500, context.Response.StatusCode);
-        Assert.Contains(log.Entries, entry => entry.StartsWith(started ? "Warning" : "Error", StringComparison.Ordinal));
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Debug Alethic.AspNetCore.SystemWeb.Requests: ASP.NET could not finish its response to /", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Entries, entry => !entry.StartsWith("Debug ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FailedWriteAfterTheStartSaysHowMuchHadGoneOut()
+    {
+        context.Features.Set<IHttpResponseFeature>(new StartedResponse());
+        context.Response.Body = new ResponseStream() { Writing = write => { if (write == 2) throw new InvalidOperationException(); } };
+        Queue(5);
+        await writer.WriteAsync();
+
+        Assert.True(lifetime.Aborted);
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error Alethic.AspNetCore.SystemWeb.Requests: Writing ASP.NET's response to / failed after 10 bytes of its body had gone out;", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -274,15 +287,15 @@ public sealed class ResponseWriterTests : IDisposable
         context.Request.Method = "POST";
         context.Request.ContentLength = 3;
         context.Request.Headers["Expect"] = "100-continue";
-        var requestBody = await RequestBody.StartAsync(context, 0, log.CreateLogger("body"));
+        var requestBody = await RequestBody.StartAsync(context, 0, log.Requests);
         await requestBody!.Turn!.WaitAsync();
 
         var body = new ResponseStream();
         context.Response.Body = body;
-        var answering = new RequestState(context, requestBody);
+        var answering = new RequestState(context, log.Requests, requestBody);
         answering.Chunks.Writer.TryWrite(flushed ? new ResponseChunk() { StatusCode = 200, Headers = [] } : CreateChunk([], end: true));
         answering.Chunks.Writer.TryComplete();
-        var writing = new ResponseWriter(answering, log.CreateLogger("writer")).WriteAsync();
+        var writing = new ResponseWriter(answering).WriteAsync();
         await Task.Delay(100);
         Assert.Equal((0, 0), (body.Writes, body.Flushes));
 

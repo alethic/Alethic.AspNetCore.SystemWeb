@@ -182,7 +182,7 @@ public sealed class IntegratedTests : IDisposable
         await process.StopAsync();
 
         Assert.Equal(new[] { "Application_Start", "Stop", "Application_End", "DomainUnload" }, ReadEvents());
-        Assert.Contains("ASP.NET for / stopped.", process.Output);
+        Assert.Matches(@"ASP\.NET for / at .* stopped in \d+ ms\.", process.Output);
         Assert.Contains(IntegratedSite.Stopped, process.Output);
         Assert.DoesNotContain("Critical", process.Output);
         Assert.DoesNotContain("Error", process.Output);

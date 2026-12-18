@@ -202,7 +202,7 @@ element too.
   takes their place.
 - **If Windows won't give the library the host process's token**, anonymous requests get no account. The .NET
   Framework side then logs a Warning, under the category `Alethic.AspNetCore.SystemWeb.Shim`:
-  `ASP.NET gets no account for requests without a signed-in user: ` followed by the exception.
+  `ASP.NET AppDomain {id} gets no account for requests without a signed-in user: ` followed by the exception.
 - **ASP.NET checks file permissions** in `Windows` authentication mode. Its `FileAuthorizationModule` serves a file only
   to an account that may read it, a static file too. Methods other than GET, HEAD, POST and OPTIONS need write access
   as well.

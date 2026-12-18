@@ -58,11 +58,16 @@
         <InternalsVisibleTo Include="Alethic.AspNetCore.SystemWeb.Tests" />
     </ItemGroup>
 
-    <!-- WebUtilities is referenced directly to lift Kestrel 2.3.14's 2.3.12, which has a published advisory. -->
+    <!--
+        WebUtilities is referenced directly to lift Kestrel 2.3.14's 2.3.12, which has a published advisory.
+        Logging.Abstractions is referenced directly, at the version Hosting already brings, for its [LoggerMessage]
+        source generator, which a package only referenced through another does not run.
+    -->
     <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
       <PackageReference Include="Microsoft.AspNetCore.Hosting" Version="2.3.14" />
       <PackageReference Include="Microsoft.AspNetCore.Server.Kestrel" Version="2.3.14" />
       <PackageReference Include="Microsoft.AspNetCore.WebUtilities" Version="2.3.14" />
+      <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
       <PackageReference Include="System.Threading.Channels" Version="11.0.0" />
     </ItemGroup>
 

@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using Alethic.AspNetCore.SystemWeb.Interop;
 
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -25,16 +24,14 @@ sealed class WarmUp
     const string UserAgent = "Mozilla/5.0 (compatible; Alethic.AspNetCore.SystemWeb-WarmUp)";
 
     readonly SystemWebApplication application;
-    readonly ILogger logger;
     readonly Uri[] urls;
 
     /// <summary>
     /// Throws if one of <paramref name="urls"/> is no URL of the application's.
     /// </summary>
-    public WarmUp(SystemWebApplication application, IEnumerable<string> urls, ILogger logger)
+    public WarmUp(SystemWebApplication application, IEnumerable<string> urls)
     {
         this.application = application;
-        this.logger = logger;
         this.urls = urls.Select(Parse).ToArray();
     }
 
@@ -47,7 +44,7 @@ sealed class WarmUp
     {
         // a path is one within the application, which its '..' may still leave
         var whole = url != null && url.StartsWith("/", StringComparison.Ordinal) ? "http://localhost" + PathBase.ToUriComponent() + url : url;
-        if (Uri.TryCreate(whole, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.Port > 0 && PathString.FromUriComponent(uri).StartsWithSegments(PathBase, out var path) && !new SystemWebMiddleware(application, logger).IsHidden(path.Value ?? ""))
+        if (Uri.TryCreate(whole, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.Port > 0 && PathString.FromUriComponent(uri).StartsWithSegments(PathBase, out var path) && !new SystemWebMiddleware(application).IsHidden(path.Value ?? ""))
         {
             // the log has the URL each time, and nothing is done with a password, so it has no place in either
             if (uri.UserInfo != "")
@@ -61,11 +58,13 @@ sealed class WarmUp
 
     /// <summary>
     /// Sends the requests to an AppDomain, one after the other, and returns <c>null</c>; or stops at the first that is
-    /// answered with a status of 500 or above, and returns what came of it.
+    /// answered with a status of 500 or above, and returns what came of it. One answered with 404 is most likely a URL
+    /// mistyped, which the log says, and which warms up nothing of the application's own.
     /// </summary>
     public async Task<string?> RunAsync(HostSlot slot)
     {
-        var middleware = new SystemWebMiddleware(application, logger, slot);
+        var middleware = new SystemWebMiddleware(application, slot);
+        var log = application.Logs.Applications;
         foreach (var url in urls)
         {
             var stopwatch = Stopwatch.StartNew();
@@ -73,14 +72,10 @@ sealed class WarmUp
             await middleware.InvokeAsync(context);
 
             var status = context.Response.StatusCode;
-            try
-            {
-                logger.LogInformation("The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} answered {Url} with {Status} in {Elapsed} ms.", application.VirtualPath, application.PhysicalPath, url, status, stopwatch.ElapsedMilliseconds);
-            }
-            catch
-            {
-                // a logger that throws: the status decides, and nothing else
-            }
+            if (status == StatusCodes.Status404NotFound)
+                log.WarmUpNotFound(application.VirtualPath, application.PhysicalPath, slot.Token, url, stopwatch.ElapsedMilliseconds);
+            else
+                log.WarmedUp(application.VirtualPath, application.PhysicalPath, slot.Token, url, status, stopwatch.ElapsedMilliseconds);
 
             if (status >= 500)
                 return $"It answered {url} with {status}. The log has the error, if ASP.NET reported one.";
