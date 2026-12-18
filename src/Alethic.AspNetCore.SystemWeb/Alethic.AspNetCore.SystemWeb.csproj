@@ -3,7 +3,7 @@
     <PropertyGroup>
         <TargetFrameworks>net48;net10.0</TargetFrameworks>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-        <Description>Serves classic ASP.NET (System.Web) applications from Kestrel, in-process, without IIS or HTTP.sys, on .NET Framework 4.8 and on .NET 10. On .NET 10 the .NET Framework runtime is loaded into the same process to run System.Web.</Description>
+        <Description>Serves classic ASP.NET (System.Web) applications from an ASP.NET Core host, on Kestrel or HTTP.sys, in-process and without IIS, on .NET 10 and .NET Framework 4.8. On .NET 10 the .NET Framework runtime is loaded into the same process to run System.Web.</Description>
         <PackageTags>aspnet;system.web;webforms;kestrel;iis;legacy;migration</PackageTags>
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <!--

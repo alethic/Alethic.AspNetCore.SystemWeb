@@ -30,12 +30,16 @@ public static class SystemWebApplicationBuilderExtensions
     /// path below <paramref name="virtualPath"/> is made canonical, as HTTP.sys makes a URL before IIS serves it, and
     /// the request is served at the canonical path: a backslash and <c>%2F</c> separate segments, empty and <c>.</c>
     /// segments go, and <c>..</c> takes the segment before it, or gets 400 above the application, as does a URL with
-    /// more than 256 slashes. <c>RawUrl</c> is the canonical URL too. Middleware that runs before this sees the path as
+    /// more than 256 slashes. Where the path as sent has a <c>%25</c>, or a <c>%</c> that begins no escape, a <c>%2F</c>
+    /// stays as it is, and ASP.NET refuses the path unless the application's <c>requestPathInvalidCharacters</c> lets it
+    /// through. <c>RawUrl</c> is the canonical URL too. Middleware that runs before this sees the path as
     /// Kestrel decoded it, not in canonical form, so a check on paths there must allow for that. On .NET 10, a
     /// <c>WebApplication</c> runs its endpoints after its middleware, so those under the path, and with <c>/</c> all of
     /// them, answer only if <c>UseRouting</c> and <c>UseEndpoints</c> come before this.
     /// </summary>
-    /// <param name="app">The pipeline. <c>AddSystemWeb</c> must have been called on its services.</param>
+    /// <param name="app">
+    /// The pipeline. <c>AddSystemWeb</c> or <c>AddSystemWebApplication</c> must have been called on its services.
+    /// </param>
     /// <param name="virtualPath">
     /// The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>. ASP.NET makes the application's
     /// URLs from it, so it should be all of the path the browser has the application at. Where it isn't, under an outer
@@ -89,7 +93,9 @@ public static class SystemWebApplicationBuilderExtensions
     /// <c>HttpRuntime.UnloadAppDomain()</c> say, or because ASP.NET finds at its first request that it can't initialize it,
     /// the host is stopped, as nothing could start it again.
     /// </summary>
-    /// <param name="app">The pipeline. <c>AddSystemWeb</c> must have been called on its services.</param>
+    /// <param name="app">
+    /// The pipeline. <c>AddSystemWeb</c> or <c>AddSystemWebApplication</c> must have been called on its services.
+    /// </param>
     /// <param name="virtualPath">The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>.</param>
     /// <param name="physicalPath">
     /// The folder of the application's pages and <c>web.config</c>, as an absolute path, such as
