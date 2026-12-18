@@ -10,8 +10,9 @@
             xUnit1051 asks every call with an optional CancellationToken to pass the test's. HttpClient's Timeout bounds a
             request that reads its whole body, and RawHttp bounds its own; a test that streams a body (ResponseHeadersRead)
             sets a Timeout of its own.
+            CA1416: the tests are for Windows only, as the library is.
         -->
-        <NoWarn>$(NoWarn);CS1591;xUnit1051</NoWarn>
+        <NoWarn>$(NoWarn);CS1591;xUnit1051;CA1416</NoWarn>
         <!-- xunit.v3 builds the assembly as its own runner. -->
         <OutputType>Exe</OutputType>
         <!-- Program.cs is the entry point: it runs the tests as the one xunit.v3 would write does, or serves a site in a process of its own. -->

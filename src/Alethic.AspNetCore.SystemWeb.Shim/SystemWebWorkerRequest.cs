@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Web;
 
+using Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 using Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
 using Microsoft.Win32.SafeHandles;
@@ -295,6 +296,39 @@ class SystemWebWorkerRequest : HttpWorkerRequest
             Send(false);
     }
 
+    /// <summary>
+    /// Has ASP.NET process the request, on this thread. The end may come after this returns, on another.
+    /// </summary>
+    /// <remarks>
+    /// Past the queue in which ASP.NET would have it wait while the thread pool has fewer than 88 threads free per processor, as
+    /// it does under IIS's classic pipeline. There requests run on that pool's threads; here the host has threads for them, and
+    /// sees to how many run at once.
+    /// </remarks>
+    public virtual void Process()
+    {
+        if (HostingInternals.ProcessRequestNow is { } process)
+            process(this);
+        else
+            HttpRuntime.ProcessRequest(this);
+    }
+
+    /// <summary>
+    /// Ends the request, if it has not ended, as one whose response is incomplete: ASP.NET could not process it. Throws
+    /// nothing.
+    /// </summary>
+    public void Fail()
+    {
+        ended = true;
+        try
+        {
+            sink.Flush(-1, null, null, null, null, true);
+        }
+        catch
+        {
+            // the host has ended the request all the same
+        }
+    }
+
     public override void EndOfRequest()
     {
         if (ended)
@@ -310,16 +344,8 @@ class SystemWebWorkerRequest : HttpWorkerRequest
             // the host must hear the end all the same, or the request never finishes there: as a failure, the response
             // being incomplete. The sink sends no second end, should the first have reached the host. ASP.NET reports
             // the exception too, to its own health monitoring
-            try
-            {
-                sink.Flush(-1, null, null, null, null, true);
-                HostCallbacks.Log(HostCallbacks.Error, "Handing the end of a response to the host failed: " + e);
-            }
-            catch
-            {
-
-            }
-
+            Fail();
+            HostCallbacks.TryLog(HostCallbacks.Error, "Handing the end of a response to the host failed: ", e);
             throw;
         }
         finally

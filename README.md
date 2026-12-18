@@ -44,7 +44,8 @@ new WebHostBuilder()
 `MapSystemWeb` takes a virtual path (`/`, or `/legacy` to mount the application under a path) and the application's
 folder, and optionally further options: default documents, hidden path segments, whether to start the AppDomain at
 once, whether a change to the application's files [recycles](#recycling) it, what a new AppDomain is asked for before it
-takes over, and how long to wait for one to unload when the host stops.
+takes over, how many [threads](#threads) the requests may hold at once, and how long to wait for an AppDomain to unload
+when the host stops.
 
 Give the folder as an absolute path, such as `Path.Combine(AppContext.BaseDirectory, "site")`: a relative one is
 resolved against the process's current directory, not the content root, and a Windows service's is
@@ -321,6 +322,41 @@ integrated application never has them watched. Either way:
 - **An `Application_Start` that throws doesn't end it.** ASP.NET's classic pipeline runs it once, answers that request
   with the error, and the next ones from the application as far as it got; with files watched, until a change recycles
   it. One that can't do without what failed can call `HttpRuntime.UnloadAppDomain()` there.
+
+## Threads
+
+An application's code runs on threads of the library's own, not on the server's. A page holds one while its code runs or
+waits, for a database say. An asynchronous page, handler or action gives it back at its first `await`. So pages that
+wait hold up neither the server nor the host's own endpoints, though pages that compute share the processors with them.
+
+Up to 100 requests hold one at once per processor the process may run on, though no more than 500 in a 32-bit process.
+Further ones wait until one is free, and the log says so: as many as the application's `appRequestQueueLimit` lets wait,
+5,000 unless its `web.config` says otherwise, and the rest get 503, as from ASP.NET's own queue. One whose client gives
+up stops waiting. IIS's default, integrated pipeline has no such limit, but there the threads come one or two a second,
+where these all come at once. An application that has more requests wait at a time, as with synchronous long polling,
+needs a higher one:
+
+```csharp
+app.MapSystemWeb("/", @"C:\sites\legacy", options => options.MaxConcurrentThreads = 5000);
+```
+
+Each AppDomain has as many. So if an application's pages all hang, a recycle helps: the requests that wait go on to the
+next AppDomain.
+
+Each thread has half a megabyte of stack, as under IIS. On .NET 10 the .NET Framework runtime commits all of it, so that
+is what each page that waits takes there.
+
+What follows an `await` runs on .NET Framework's thread pool, and so do the tasks that pages start. On .NET Framework
+the server has its threads from there too. The pool starts as many threads as there are processors without delay, then
+one or two a second at best. An application that holds many of them there, waiting, can have it start more at once, in
+its `Application_Start` say:
+
+```csharp
+ThreadPool.SetMinThreads(100, 100);
+```
+
+On .NET 10 that has to be in the application's code. In the host's, `ThreadPool` is .NET 10's. It holds for the whole
+process, whichever applications start after it, though not while ASP.NET creates their AppDomains.
 
 ## Requirements
 

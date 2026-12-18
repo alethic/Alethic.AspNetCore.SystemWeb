@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Net;
+using System.Runtime.Remoting.Messaging;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -37,6 +38,13 @@ static class IntegratedSite
 
         void Map(IApplicationBuilder app)
         {
+            // for what runs in this request's context, as IHttpContextAccessor and Activity.Current have theirs
+            app.Use((context, next) =>
+            {
+                CallContext.LogicalSetData("host", context.Request.Path.Value);
+                return next();
+            });
+
             if (args.Contains(Registered))
             {
                 app.MapSystemWebApplication("/shop", "site").MapSystemWebApplication("/tenants/blue", "site");

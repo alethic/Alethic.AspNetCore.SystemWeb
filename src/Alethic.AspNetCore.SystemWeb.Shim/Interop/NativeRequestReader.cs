@@ -4,19 +4,25 @@ using System.Runtime.InteropServices;
 namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
 /// <summary>
-/// Reads a request the host wrote into native memory. Layout, little-endian: <c>int</c> string count; each string as
-/// <c>int</c> length in chars then UTF-16 chars (method, path, query string, raw URL, protocol, local address, remote
-/// address, then header name and value pairs); <c>int</c> local port, remote port and is-HTTPS; <c>int</c> body
-/// length (-1 for none) then the body. The host's <c>RequestWriter</c> writes it.
+/// Reads a request the host wrote into native memory. Layout, little-endian: an <c>int</c>, which <see cref="Take"/> sets;
+/// <c>int</c> string count; each string as <c>int</c> length in chars then UTF-16 chars (method, path, query string, raw URL,
+/// protocol, local address, remote address, then header name and value pairs); <c>int</c> local port, remote port and
+/// is-HTTPS; <c>int</c> body length (-1 for none) then the body. The host's <c>RequestWriter</c> writes it.
 /// </summary>
 static unsafe class NativeRequestReader
 {
 
     const int FixedStrings = 7;
 
+    /// <summary>
+    /// Tells the host that its request has been taken over, and will end, whatever comes of the call that hands it over: an
+    /// application may have the thread aborted at any time, and such an abort could come as the call returns.
+    /// </summary>
+    public static void Take(byte* p) => *(int*)p = 1;
+
     public static SystemWebRequest Read(byte* p, int length)
     {
-        var offset = 0;
+        var offset = 4;
 
         int ReadInt()
         {

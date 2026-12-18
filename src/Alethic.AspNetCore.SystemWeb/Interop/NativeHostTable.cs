@@ -56,4 +56,10 @@ struct NativeHostTable
     /// </summary>
     public IntPtr Release;
 
+    /// <summary>
+    /// How many requests may wait at once for a thread to run on in the AppDomain: as many as ASP.NET's own queue would let
+    /// wait, <c>httpRuntime</c>'s <c>appRequestQueueLimit</c>.
+    /// </summary>
+    public int RequestQueueLimit;
+
 }

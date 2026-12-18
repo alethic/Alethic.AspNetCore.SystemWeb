@@ -92,6 +92,10 @@ changes to its files are not watched, and should it unload itself, the host stop
 `net48` project can be both, with the code of the pages compiled into the executable and the site's folder holding only
 pages, static files and `web.config`. The repository's README has the details.
 
+An application's code runs on threads of the library's own, so pages that wait hold up neither the server nor the host's
+other endpoints. Up to 100 requests hold one at once per processor, and further ones wait until one is free, as many as
+the application's `appRequestQueueLimit` lets wait; the option `MaxConcurrentThreads` sets another limit.
+
 ## Requirements
 
 - Windows, with .NET Framework 4.8.

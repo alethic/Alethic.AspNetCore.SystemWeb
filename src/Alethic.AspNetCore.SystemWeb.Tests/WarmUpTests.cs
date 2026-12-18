@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -240,28 +242,89 @@ public sealed class WarmUpTests : OverlappedTests
     [Fact]
     public async Task RequestThatEndsWithoutAnAnswerIsAFailure()
     {
-        var application = new OverlappedApplication("/", new SystemWebApplicationOptions { PhysicalPath = Site }, NullLogger.Instance);
-        var (slot, entry) = CreateFailingSlot();
-        var failure = await new WarmUp(application, ["/"], NullLogger.Instance).RunAsync(slot);
-        GC.KeepAlive(entry);
+        var failure = await WarmUpAsync((_, id) =>
+        {
+            End(id, -1);
+            return 1;
+        });
+
         Assert.StartsWith("It answered http://localhost/ with 500.", failure);
     }
 
-    /// <summary>
-    /// What stands in for an AppDomain that can't hand a response over, with what has to live as long as it is called.
-    /// </summary>
-    static unsafe (HostSlot Slot, Delegate Entry) CreateFailingSlot()
-    {
-        WarmUpEntry entry = (_, _, id) =>
-        {
-            RequestState.FromId(id).OnFlush(-1, null, 0, null, 0, null, 0, true);
-            return 1;
-        };
+#if !NET
 
+    /// <summary>
+    /// As when an application has aborted the thread, once its last request had ended. On .NET 10 the call throws the same way,
+    /// but no test can have it do so.
+    /// </summary>
+    [Theory]
+    [InlineData(2, null)]
+    [InlineData(3, "It answered http://localhost/ with 500.")]
+    public async Task RequestThatDidNotGetThereIsHandedOverAgainOnANewThread(int exceptions, string? expected)
+    {
+        var threads = new List<int>();
+        var failure = await WarmUpAsync((_, id) =>
+        {
+            threads.Add(Thread.CurrentThread.ManagedThreadId);
+            if (threads.Count <= exceptions)
+                throw new InvalidOperationException("the thread's");
+
+            End(id, 200);
+            return 1;
+        });
+
+        Assert.Equal(expected, failure?.Substring(0, expected?.Length ?? 0));
+        Assert.Equal(3, threads.Count);
+        Assert.Equal(3, threads.Distinct().Count());
+    }
+
+    /// <summary>
+    /// When that comes as the call returns.
+    /// </summary>
+    [Fact]
+    public async Task RequestThatDidGetThereIsNotHandedOverAgain()
+    {
+        var calls = 0;
+        Assert.Null(await WarmUpAsync((request, id) =>
+        {
+            calls++;
+            Marshal.WriteInt32(request, 1);
+            End(id, 200);
+            throw new InvalidOperationException("the thread's");
+        }));
+
+        Assert.Equal(1, calls);
+    }
+
+#endif
+
+    /// <summary>
+    /// What comes of warming up with one URL in what stands in for an AppDomain: a function that gets the request and its ID.
+    /// </summary>
+    async Task<string?> WarmUpAsync(Func<IntPtr, long, int> process)
+    {
+        var application = new OverlappedApplication("/", new SystemWebApplicationOptions { PhysicalPath = Site }, NullLogger.Instance);
+        var (slot, entry) = CreateSlot(process);
+        var failure = await new WarmUp(application, ["/"], NullLogger.Instance).RunAsync(slot);
+        GC.KeepAlive(entry);
+        return failure;
+    }
+
+    /// <summary>
+    /// The slot, with what has to live as long as it is called.
+    /// </summary>
+    static unsafe (HostSlot Slot, Delegate Entry) CreateSlot(Func<IntPtr, long, int> process)
+    {
+        WarmUpEntry entry = (request, _, id) => process((IntPtr)request, id);
         var slot = new HostSlot(0);
         slot.Table->WarmUp = Marshal.GetFunctionPointerForDelegate(entry);
         return (slot, entry);
     }
+
+    /// <summary>
+    /// Ends a request with a status, or -1 for a response that can't be handed over.
+    /// </summary>
+    static unsafe void End(long id, int status) => RequestState.FromId(id).OnFlush(status, null, 0, null, 0, null, 0, true);
 
     async Task TheNewOneTakesOverAsync()
     {

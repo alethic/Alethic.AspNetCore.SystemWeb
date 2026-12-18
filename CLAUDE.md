@@ -34,6 +34,8 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
   one side's layout separately.
 - **A way to host an application is a pipeline of steps**: a class deriving from the .NET Framework side's
   `Hosting/ApplicationHosting.cs`, named by a `HostingMode`. Share a step rather than branch inside one.
+- **An application's code runs on threads of the library's own**, its start-up code included (`ApplicationThreads.cs`):
+  never on one of the server's, nor of a thread pool. What waits for an AppDomain or for one of those threads holds none.
 - **Nothing may throw across the native boundary**, in either direction: it ends the process. Every entry point and
   callback catches everything.
 - **`Alethic.AspNetCore.SystemWeb.Shim` depends on nothing but the framework**, not even `System.Memory`: each ASP.NET AppDomain loads it by

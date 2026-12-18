@@ -38,13 +38,27 @@ sealed unsafe class NativeResponseSink : IResponseSink
             headers = b.ToString();
         }
 
-        // everything allocated, and still before the call: whatever interrupts it, the end may have reached the host
-        ended = endOfRequest;
-
         fixed (char* r = reasonPhrase)
         fixed (char* h = headers)
         fixed (byte* d = body)
-            HostCallbacks.Flush(request, statusCode, r, reasonPhrase?.Length ?? 0, h, headers?.Length ?? 0, d, body?.Length ?? 0, endOfRequest);
+        {
+            if (!endOfRequest)
+            {
+                HostCallbacks.Flush(request, statusCode, r, reasonPhrase?.Length ?? 0, h, headers?.Length ?? 0, d, body?.Length ?? 0, false);
+                return;
+            }
+
+            try
+            {
+
+            }
+            finally
+            {
+                // where no abort of this thread comes between the two: the host must hear of the end, once
+                ended = true;
+                HostCallbacks.Flush(request, statusCode, r, reasonPhrase?.Length ?? 0, h, headers?.Length ?? 0, d, body?.Length ?? 0, true);
+            }
+        }
     }
 
     /// <summary>

@@ -1,0 +1,726 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+
+using Xunit;
+
+namespace Alethic.AspNetCore.SystemWeb.Tests;
+
+/// <summary>
+/// The threads applications run on. Not beside other tests, which would take their time too.
+/// </summary>
+[Collection(typeof(SerialCollection))]
+public sealed class ThreadTests
+{
+
+    [Fact]
+    public async Task ApplicationRunsOnNoThreadOfTheServers()
+    {
+        var threadOfTheHost = 0;
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use((context, next) =>
+            {
+                threadOfTheHost = GetCurrentThreadId();
+                return next();
+            });
+            app.MapSystemWeb("/", site);
+        });
+
+        var text = await host.Client.GetStringAsync("/Thread.ashx");
+        Assert.NotEqual(threadOfTheHost.ToString(CultureInfo.InvariantCulture), Lines.Get(text, "thread"));
+        Assert.Equal("False", Lines.Get(text, "isThreadPoolThread"));
+    }
+
+    /// <summary>
+    /// The thread pool resets its threads, so an application that changes its thread finds the next as new under IIS. A thread
+    /// takes only one name, one in the foreground would keep the process from ending, and one that still impersonates
+    /// somebody would have the next request run as them.
+    /// </summary>
+    [Fact]
+    public async Task ThreadIsAsNewForTheNextRequest()
+    {
+        await using var host = await SiteHost.StartAsync();
+
+        var first = Lines.Get(await host.Client.GetStringAsync("/Thread.ashx?change=1"), "state");
+        Assert.StartsWith("no name, Normal, background, ", first);
+
+        // one after the other, most run on the same thread
+        for (var i = 0; i < 10; i++)
+        {
+            var text = await host.Client.GetStringAsync($"/Thread.ashx?change={i % 2 + 1}");
+            Assert.Equal(first, Lines.Get(text, "state"));
+            Assert.Equal("nothing", Lines.Get(text, "context"));
+        }
+    }
+
+    /// <summary>
+    /// Start-up code changes nothing for good either, on one of those threads or, as the pipeline is built, on the host's own.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ThreadIsAsItWasAfterTheApplicationsStartUpCode(bool immediately)
+    {
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            Directory.CreateDirectory(Path.Combine(site, "App_Code"));
+            File.WriteAllText(Path.Combine(site, "App_Code", "Start.cs"), @"
+using System.Threading;
+
+public static class Start
+{
+    public static readonly Thread Thread = Thread.CurrentThread;
+    public static readonly string Before = GetState();
+    public static readonly bool IsThreadPoolThread = Thread.IsThreadPoolThread;
+
+    public static void AppInitialize()
+    {
+        if (Thread.Name == null)
+            Thread.Name = ""start-up"";
+        Thread.Priority = ThreadPriority.BelowNormal;
+        Thread.IsBackground = !Thread.IsBackground;
+    }
+
+    public static string GetState()
+    {
+        return (Thread.Name ?? ""no name"") + "", "" + Thread.Priority + "", "" + (Thread.IsBackground ? ""background"" : ""foreground"");
+    }
+}");
+            File.WriteAllText(Path.Combine(site, "Start.ashx"), @"<%@ WebHandler Language=""C#"" Class=""StartHandler"" %>
+public class StartHandler : System.Web.IHttpHandler
+{
+    public bool IsReusable { get { return true; } }
+
+    public void ProcessRequest(System.Web.HttpContext context)
+    {
+        context.Response.Write(""before: "" + Start.Before + ""\nnow: "" + Start.GetState() + ""\nisThreadPoolThread: "" + Start.IsThreadPoolThread + ""\n"");
+    }
+}");
+            app.MapSystemWeb("/", site, options => options.StartImmediately = immediately);
+        });
+
+        var text = await host.Client.GetStringAsync("/Start.ashx");
+        Assert.Equal(Lines.Get(text, "before"), Lines.Get(text, "now"));
+        if (!immediately)
+            Assert.Equal("False", Lines.Get(text, "isThreadPoolThread"));
+    }
+
+    /// <summary>
+    /// A host may have pages run as somebody, as its middleware does, the whole request. The application itself starts as the
+    /// host all the same, whoever's request is the first.
+    /// </summary>
+    [Fact]
+    public async Task PageRunsAsWhomTheHostImpersonates()
+    {
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            Directory.CreateDirectory(Path.Combine(site, "App_Code"));
+            File.WriteAllText(Path.Combine(site, "App_Code", "Start.cs"), @"
+public static class Start
+{
+    public static string As;
+
+    public static void AppInitialize()
+    {
+        As = System.Security.Principal.WindowsIdentity.GetCurrent(true) == null ? ""the host"" : ""somebody"";
+    }
+}");
+            File.WriteAllText(Path.Combine(site, "Start.ashx"), @"<%@ WebHandler Language=""C#"" Class=""StartHandler"" %>
+public class StartHandler : System.Web.IHttpHandler
+{
+    public bool IsReusable { get { return true; } }
+
+    public void ProcessRequest(System.Web.HttpContext context)
+    {
+        context.Response.Write(""started as: "" + Start.As + ""\n"");
+    }
+}");
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Query.ContainsKey("as"))
+                {
+                    // itself, as tests have no other to be
+                    using var identity = WindowsIdentity.GetCurrent();
+#if NET
+                    await WindowsIdentity.RunImpersonatedAsync(identity.AccessToken, () => next());
+#else
+                    using (identity.Impersonate())
+                        await next();
+#endif
+                }
+                else
+                {
+                    await next();
+                }
+            });
+            app.MapSystemWeb("/", site, options => options.StartImmediately = false);
+        });
+
+        Assert.EndsWith(", impersonating", Lines.Get(await host.Client.GetStringAsync("/Thread.ashx?as=1"), "state"));
+        Assert.Equal("the host", Lines.Get(await host.Client.GetStringAsync("/Start.ashx"), "started as"));
+
+        // a page that stops it, and one that has others be impersonated, change nothing for the next
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.EndsWith(", impersonating", Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx?as=1&change={i % 2 + 1}"), "state"));
+            Assert.DoesNotContain("impersonating", Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "state"));
+        }
+    }
+
+    /// <summary>
+    /// ASP.NET cancels only the aborts it makes itself, as <c>Response.End()</c> does. Any other would go on through whatever
+    /// called the application: the host, on .NET Framework.
+    /// </summary>
+    [Fact]
+    public async Task AbortOfTheApplicationsOwnEndsWithIt()
+    {
+        LogCapture log;
+        await using (var host = await SiteHost.StartAsync())
+        {
+            log = host.Log;
+
+            // each time the thread has a moment to finish after it has sent the response
+            var before = Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "thread");
+            await Task.Delay(500);
+            using var response = await host.Client.GetAsync("/Thread.ashx?abort=1");
+            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            Assert.Contains("Thread was being aborted", await response.Content.ReadAsStringAsync());
+
+            // the thread too goes on, and serves the next
+            await Task.Delay(500);
+            Assert.Equal(before, Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "thread"));
+        }
+
+        Assert.DoesNotContain(log.Entries, entry => entry.Contains("unhandled exception") || entry.Contains("ended abnormally"));
+    }
+
+    /// <summary>
+    /// One that comes once the request has ended, from a thread that watches over it say, is for no other request. Under IIS
+    /// the thread's next one bears it.
+    /// </summary>
+    [Fact]
+    public async Task AbortThatComesTooLateCostsNoOtherRequest()
+    {
+        LogCapture log;
+        await using (var host = await SiteHost.StartAsync())
+        {
+            log = host.Log;
+            for (var i = 0; i < 3; i++)
+            {
+                await host.Client.GetStringAsync("/Thread.ashx?late=50");
+                await Task.Delay(200);
+                for (var j = 0; j < 3; j++)
+                    Assert.Equal("done", Lines.Get(await SoonAsync(host.Client.GetStringAsync("/Thread.ashx?task=1")), "task"));
+            }
+        }
+
+        Assert.DoesNotContain(log.Entries, entry => entry.StartsWith("Error"));
+    }
+
+    /// <summary>
+    /// And whenever one comes, as a request ends say, or another begins, each gets an answer, or its connection breaks off.
+    /// </summary>
+    [Fact]
+    public async Task NoRequestIsLostOverAnAbort()
+    {
+        await using var host = await SiteHost.StartAsync();
+        await host.Client.GetStringAsync("/Thread.ashx");
+        var answered = 0;
+        var stopwatch = Stopwatch.StartNew();
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(async loop =>
+        {
+            for (var i = 0; stopwatch.Elapsed < TimeSpan.FromSeconds(5); i++)
+            {
+                try
+                {
+                    using var response = await SoonAsync(host.Client.GetAsync(loop % 2 == 0 ? $"/Thread.ashx?late={i % 3}" : "/Thread.ashx?task=1"));
+                    if (response.StatusCode == HttpStatusCode.OK)
+                        Interlocked.Increment(ref answered);
+                }
+                catch (HttpRequestException)
+                {
+
+                }
+            }
+        }));
+
+        Assert.True(answered > 100, $"Only {answered} requests were answered.");
+        await Task.Delay(200);
+        Assert.Equal("done", Lines.Get(await SoonAsync(host.Client.GetStringAsync("/Thread.ashx?task=1")), "task"));
+    }
+
+    /// <summary>
+    /// For each AppDomain it creates, ASP.NET sets how many threads the thread pool starts without delay to one per processor,
+    /// for the whole process, also for the server on .NET Framework.
+    /// </summary>
+    [Fact]
+    public async Task MinimumOfThreadsStaysAsAnotherApplicationStarts()
+    {
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.MapSystemWeb("/other", site, options => options.StartImmediately = false);
+            app.MapSystemWeb("/", site);
+        });
+
+        var minimum = Environment.ProcessorCount * 3;
+        var before = Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx?min={minimum}"), "minThreads");
+        try
+        {
+            await host.Client.GetStringAsync("/other/Ping.ashx");
+            Assert.Equal(minimum.ToString(CultureInfo.InvariantCulture), Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "minThreads"));
+        }
+        finally
+        {
+            await host.Client.GetStringAsync($"/Thread.ashx?min={before}");
+        }
+    }
+
+    [Fact]
+    public async Task RequestsThatWaitForAnAppDomainHoldUpNothingElse()
+    {
+        var arrived = 0;
+        SlowStart start = null!;
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            start = new SlowStart(site);
+            app.Map("/core", core => core.Run(context => context.Response.WriteAsync("core")));
+            app.Use((context, next) =>
+            {
+                Interlocked.Increment(ref arrived);
+                return next();
+            });
+            app.MapSystemWeb("/", site, options => options.StartImmediately = false);
+        });
+
+        // many more than the thread pool has threads without delay
+        var count = Environment.ProcessorCount * 4;
+        var waiting = Enumerable.Range(0, count).Select(_ => host.Client.GetAsync("/Ping.ashx")).ToArray();
+        var core = AskAsync(host.Client.BaseAddress!, "/core", () => Volatile.Read(ref arrived) >= count);
+        try
+        {
+            Assert.EndsWith("core", await core);
+            Assert.Equal(count, Volatile.Read(ref arrived));
+        }
+        finally
+        {
+            await start.GoAsync(waiting);
+        }
+
+        foreach (var request in waiting)
+            Assert.Equal(HttpStatusCode.OK, (await request).StatusCode);
+    }
+
+    /// <summary>
+    /// As every request of a busy one then finds no AppDomain, until it is fixed.
+    /// </summary>
+    [Fact]
+    public async Task RequestsTakeNoThreadWhileTheSiteIsBroken()
+    {
+        await using var host = await SiteHost.StartAsync();
+        var config = Path.Combine(host.SitePath, "web.config");
+        File.WriteAllText(config, File.ReadAllText(config).Replace("</system.web>", ""));
+
+        // ASP.NET answers one request with the error, and unloads that AppDomain; then there is no other for a while
+        for (var stopwatch = Stopwatch.StartNew(); await GetStatusAsync() != HttpStatusCode.ServiceUnavailable; await Task.Delay(50))
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(30), "The site still answers.");
+
+        var before = Process.GetCurrentProcess().Threads.Count;
+        for (var i = 0; i < 300; i++)
+            Assert.True(await GetStatusAsync() is HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError);
+
+        var after = Process.GetCurrentProcess().Threads.Count;
+        Assert.True(after - before < 50, $"The process had {before} threads before 300 requests, and {after} after them.");
+
+        async Task<HttpStatusCode> GetStatusAsync()
+        {
+            using var response = await host.Client.GetAsync("/Ping.ashx");
+            return response.StatusCode;
+        }
+    }
+
+    /// <summary>
+    /// Neither the server, nor pages that wait for a task of their own, which the thread pool runs; and not while ASP.NET sets
+    /// that pool's limits anew for another application.
+    /// </summary>
+    [Fact]
+    public async Task PagesThatWaitHoldUpNothingElse()
+    {
+        var other = SiteHost.CopySite();
+        try
+        {
+            var start = new SlowStart(other);
+            using var pages = new WaitingPages();
+            await using var host = await SiteHost.StartAsync((app, site) =>
+            {
+                app.Map("/core", core => core.Run(context => context.Response.WriteAsync("core")));
+                app.MapSystemWeb("/other", other, options => options.StartImmediately = false);
+                app.MapSystemWeb("/", site);
+            });
+
+            // more than ASP.NET's classic pipeline runs at once by itself: 24 per processor, from the same computer
+            var count = Environment.ProcessorCount * 25;
+            var waiting = Enumerable.Range(0, count).Select(_ => host.Client.GetAsync(pages.Url)).ToList();
+            try
+            {
+                await WaitForAsync(() => pages.Count, count, "pages ran at once");
+                Assert.Equal("core", await SoonAsync(host.Client.GetStringAsync("/core")));
+
+                waiting.Add(host.Client.GetAsync("/other/Ping.ashx"));
+                await WaitForAsync(() => start.HasBegun ? 1 : 0, 1, "applications began to start");
+                var others = Enumerable.Range(0, Environment.ProcessorCount * 4).Select(_ => host.Client.GetStringAsync("/Thread.ashx?task=1")).ToArray();
+                foreach (var request in others)
+                    Assert.Equal("done", Lines.Get(await SoonAsync(request), "task"));
+            }
+            finally
+            {
+                await start.GoAsync();
+                await pages.GoAsync(waiting.ToArray());
+            }
+
+            foreach (var request in waiting)
+                Assert.Equal(HttpStatusCode.OK, (await request).StatusCode);
+        }
+        finally
+        {
+            SiteHost.Delete(other);
+        }
+    }
+
+    /// <summary>
+    /// ASP.NET's own queue has requests wait while the thread pool has few threads left, as they would hold them under IIS.
+    /// Those that run here don't, nor do a new AppDomain's first.
+    /// </summary>
+    [Fact]
+    public async Task RequestsDoNotWaitForTheThreadPool()
+    {
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync(configure: options => options.Recycling = SystemWebRecycling.Overlapped);
+
+        // enough for that queue, and the pool may have more at once, as the server of a .NET Framework host needs some
+        var held = Environment.ProcessorCount * 26;
+        var before = Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx?min={held * 2}"), "minThreads");
+        try
+        {
+            await host.Client.GetStringAsync($"{pages.Url}&hold={held}");
+            await WaitForAsync(() => pages.Count, held, "threads of the pool were held at once");
+
+            var text = await SoonAsync(host.Client.GetStringAsync("/Thread.ashx"));
+            Assert.Equal((held * 2).ToString(CultureInfo.InvariantCulture), Lines.Get(text, "minThreads"));
+
+            var config = Path.Combine(host.SitePath, "web.config");
+            File.WriteAllText(config, File.ReadAllText(config) + "\r\n<!-- changed -->");
+            await WaitForAsync(() => host.Log.Entries.Any(entry => entry.Contains("it takes over from the last")) ? 1 : 0, 1, "new AppDomains took over", 60);
+        }
+        finally
+        {
+            await pages.GoAsync();
+            await host.Client.GetStringAsync($"/Thread.ashx?min={before}");
+        }
+    }
+
+    [Fact]
+    public async Task ApplicationHasOnlySoManyThreadsAtOnce()
+    {
+        const int Most = 3;
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync(configure: options => options.MaxConcurrentThreads = Most);
+        var waiting = Enumerable.Range(0, Most * 2).Select(_ => host.Client.GetAsync(pages.Url)).ToArray();
+        try
+        {
+            await WaitForAsync(() => pages.Count, Most, "pages ran at once");
+
+            // one whose client gives up before its turn never runs
+            using (var client = host.CreateClient())
+            {
+                client.Timeout = TimeSpan.FromSeconds(1);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAsync(pages.Url));
+            }
+
+            Assert.Equal(Most, pages.Count);
+            Assert.Single(host.Log.Entries, entry => entry.Contains($"as it has all {Most} threads it may have at once"));
+        }
+        finally
+        {
+            await pages.GoAsync(waiting);
+        }
+
+        foreach (var request in waiting)
+            Assert.Equal(HttpStatusCode.OK, (await request).StatusCode);
+
+        Assert.Equal(waiting.Length, pages.Count);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void ApplicationHasOneThreadAtLeast(int count)
+    {
+        var options = new SystemWebApplicationOptions();
+        Assert.Equal(Environment.ProcessorCount * 100, options.MaxConcurrentThreads);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.MaxConcurrentThreads = count);
+    }
+
+#if !NET
+    /// <summary>
+    /// As ASP.NET counts them, where .NET Framework's <see cref="Environment.ProcessorCount"/> counts all of the computer's.
+    /// </summary>
+    [Fact]
+    public void ThreadsAreCountedForTheProcessorsTheProcessMayRunOn()
+    {
+        using var process = Process.GetCurrentProcess();
+        var affinity = process.ProcessorAffinity;
+        process.ProcessorAffinity = (IntPtr)1;
+        try
+        {
+            Assert.Equal(100, new SystemWebApplicationOptions().MaxConcurrentThreads);
+        }
+        finally
+        {
+            process.ProcessorAffinity = affinity;
+        }
+    }
+#endif
+
+    /// <summary>
+    /// A recycle is what helps an application whose pages all hang: the next AppDomain has threads of its own.
+    /// </summary>
+    [Theory]
+    [InlineData(SystemWebRecycling.OnChange)]
+    [InlineData(SystemWebRecycling.Overlapped)]
+    public async Task RequestsThatWaitForAThreadGoToTheNextAppDomain(SystemWebRecycling recycling)
+    {
+        const int Most = 2;
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            options.Recycling = recycling;
+            options.MaxConcurrentThreads = Most;
+        });
+
+        var old = Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "appDomain");
+        var waiting = Enumerable.Range(0, Most).Select(_ => host.Client.GetStringAsync(pages.Url)).ToArray();
+        try
+        {
+            await WaitForAsync(() => pages.Count, Most, "pages ran at once");
+            var next = Enumerable.Range(0, 5).Select(_ => host.Client.GetStringAsync("/Thread.ashx")).ToArray();
+            await Task.Delay(500);
+            Assert.All(next, request => Assert.False(request.IsCompleted));
+
+            var config = Path.Combine(host.SitePath, "web.config");
+            File.WriteAllText(config, File.ReadAllText(config) + "\r\n<!-- changed -->");
+            foreach (var request in next)
+            {
+                Assert.Same(request, await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(60))));
+                Assert.NotEqual(old, Lines.Get(await request, "appDomain"));
+            }
+        }
+        finally
+        {
+            await pages.GoAsync(waiting);
+        }
+
+        foreach (var request in waiting)
+            Assert.Equal(old, Lines.Get(await request, "appDomain"));
+    }
+
+    /// <summary>
+    /// And on to the one after it, however often that is.
+    /// </summary>
+    [Fact]
+    public async Task RequestWaitsForAThreadInAsManyAppDomainsAsItTakes()
+    {
+        const int Count = 6;
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync(configure: options => options.MaxConcurrentThreads = 1);
+
+        // each AppDomain runs one of them, which holds its only thread
+        var waiting = Enumerable.Range(0, Count).Select(_ => host.Client.GetStringAsync(pages.Url)).ToArray();
+        try
+        {
+            var config = Path.Combine(host.SitePath, "web.config");
+            for (var i = 1; i < Count; i++)
+            {
+                await WaitForAsync(() => pages.Count, i, "pages ran at once");
+                File.WriteAllText(config, File.ReadAllText(config) + "\r\n<!-- changed -->");
+            }
+
+            await WaitForAsync(() => pages.Count, Count, "pages ran at once");
+        }
+        finally
+        {
+            await pages.GoAsync(waiting);
+        }
+
+        Assert.Equal(Count, (await Task.WhenAll(waiting)).Select(text => Lines.Get(text, "appDomain")).Distinct().Count());
+    }
+
+    /// <summary>
+    /// A host that stops still has them run. Once it has waited as long as it may, and has cut them off, none runs any more, nor
+    /// holds up the AppDomain's end.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HostStopsWhileRequestsWaitForAThread(bool inTime)
+    {
+        const int Most = 2;
+        var arrived = 0;
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use((context, next) =>
+            {
+                Interlocked.Increment(ref arrived);
+                return next();
+            });
+            app.MapSystemWeb("/", site, options => options.MaxConcurrentThreads = Most);
+        }, shutdownTimeout: TimeSpan.FromSeconds(inTime ? 60 : 1));
+
+        var waiting = Enumerable.Range(0, Most * 5).Select(_ => host.Client.GetAsync(pages.Url)).ToArray();
+        var stopping = Task.CompletedTask;
+        try
+        {
+            await WaitForAsync(() => Math.Min(arrived, pages.Count + waiting.Length - Most), waiting.Length, "requests had come");
+            stopping = host.StopAsync();
+            if (inTime)
+                await Task.Delay(500);
+            else
+                await WaitForAsync(() => waiting.Count(request => request.IsCompleted), waiting.Length, "requests were cut off");
+        }
+        finally
+        {
+            await pages.GoAsync(waiting);
+        }
+
+        await stopping;
+        Assert.Contains(host.Log.Entries, entry => entry.Contains("ASP.NET for / stopped."));
+        Assert.Equal(inTime ? waiting.Length : Most, pages.Count);
+        Assert.Equal(inTime ? waiting.Length : 0, waiting.Count(request => request.Status == TaskStatus.RanToCompletion && request.Result.StatusCode == HttpStatusCode.OK));
+    }
+
+    /// <summary>
+    /// As many as ASP.NET's own queue would let wait, not counting those whose clients have gone, which never run.
+    /// </summary>
+    [Fact]
+    public async Task OnlySoManyRequestsWaitForAThread()
+    {
+        const int Limit = 3;
+        var arrived = 0;
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            var config = Path.Combine(site, "web.config");
+            File.WriteAllText(config, File.ReadAllText(config).Replace("<httpRuntime ", $"<httpRuntime appRequestQueueLimit=\"{Limit}\" "));
+            app.Use((context, next) =>
+            {
+                Interlocked.Increment(ref arrived);
+                return next();
+            });
+            app.MapSystemWeb("/", site, options => options.MaxConcurrentThreads = 1);
+        });
+
+        var requests = new List<Task<HttpResponseMessage>>() { host.Client.GetAsync(pages.Url) };
+        try
+        {
+            await WaitForAsync(() => pages.Count, 1, "pages ran");
+
+            // as many as may wait, whose clients give up
+            using (var client = host.CreateClient())
+            {
+                client.Timeout = TimeSpan.FromSeconds(1);
+                await Task.WhenAll(Enumerable.Range(0, Limit)
+                    .Select(_ => Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAsync(pages.Url))));
+            }
+
+            // once the server has seen them go, as many again may wait, and no more
+            await Task.Delay(1000);
+            requests.AddRange(Enumerable.Range(0, Limit).Select(_ => host.Client.GetAsync("/Ping.ashx")));
+            await WaitForAsync(() => arrived, 1 + Limit * 2, "requests came");
+            await Task.Delay(1000);
+            using (var client = host.CreateClient())
+            {
+                // rather than wait for ever, should it
+                client.Timeout = TimeSpan.FromSeconds(10);
+                using var refused = await client.GetAsync("/Ping.ashx");
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+            }
+
+            Assert.Single(host.Log.Entries, entry => entry.Contains($"as {Limit} wait for a thread already"));
+        }
+        finally
+        {
+            await pages.GoAsync(requests.ToArray());
+        }
+
+        foreach (var request in requests)
+            Assert.Equal(HttpStatusCode.OK, (await request).StatusCode);
+
+        Assert.Equal(1, pages.Count);
+    }
+
+    [DllImport("kernel32.dll")]
+    static extern int GetCurrentThreadId();
+
+    static async Task WaitForAsync(Func<int> count, int expected, string what, int seconds = 30)
+    {
+        for (var stopwatch = Stopwatch.StartNew(); ; await Task.Delay(50))
+        {
+            var now = count();
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(seconds), $"Only {now} of {expected} {what} in time.");
+            if (now >= expected)
+                return;
+        }
+    }
+
+    /// <summary>
+    /// What a path is answered with, for which it has 5 seconds. A thread of the test's own asks, once
+    /// <paramref name="ready"/>, or after 3 seconds: on .NET Framework the test goes on on the same thread pool as the server,
+    /// and would notice only late that it is held up.
+    /// </summary>
+    static Task<string> AskAsync(Uri address, string path, Func<bool> ready)
+    {
+        var answer = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        new Thread(() =>
+        {
+            try
+            {
+                SpinWait.SpinUntil(ready, TimeSpan.FromSeconds(3));
+                using var client = new TcpClient(address.Host, address.Port) { ReceiveTimeout = 5000 };
+                var request = Encoding.ASCII.GetBytes($"GET {path} HTTP/1.0\r\nHost: {address.Authority}\r\n\r\n");
+                client.GetStream().Write(request, 0, request.Length);
+                using var reader = new StreamReader(client.GetStream());
+                answer.SetResult(reader.ReadToEnd());
+            }
+            catch (Exception e)
+            {
+                answer.SetException(e);
+            }
+        }) { IsBackground = true }.Start();
+        return answer.Task;
+    }
+
+    /// <summary>
+    /// What a request that nothing holds up is answered with.
+    /// </summary>
+    static async Task<T> SoonAsync<T>(Task<T> request)
+    {
+        Assert.Same(request, await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(5))));
+        return await request;
+    }
+
+}

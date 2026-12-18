@@ -129,7 +129,7 @@ sealed class SystemWebMiddleware
             var state = new RequestState(context);
             var pump = PumpAsync(state);
 
-            var outcome = Dispatch(state, buffer, length);
+            var outcome = await DispatchAsync(state, buffer, length);
             if (outcome != 1)
             {
                 // never accepted, so nothing will call back with this request's ID
@@ -151,23 +151,24 @@ sealed class SystemWebMiddleware
     }
 
     /// <summary>
-    /// Calls into the AppDomain serving the application, or the one that warms up. Returns 1 accepted, 0 refused (the
+    /// Hands the request to the AppDomain serving the application, or the one that warms up, in which ASP.NET runs it on one of
+    /// <see cref="ApplicationThreads"/>, until an asynchronous one first awaits. Returns 1 accepted, 0 refused (the
     /// application has stopped, every AppDomain tried was going, there was none to call yet, or an attempt to create one
-    /// failed moments ago), -1 failed (creating an AppDomain, or the call). ASP.NET runs the synchronous part of the request
-    /// on this thread.
+    /// failed moments ago), -1 failed (creating an AppDomain, or the call).
     /// </summary>
-    unsafe int Dispatch(RequestState state, byte[] buffer, int length)
+    async ValueTask<int> DispatchAsync(RequestState state, byte[] buffer, int length)
     {
-        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+        Exception? failure = null;
+        for (var attempts = 0; attempts < MaxAttempts;)
         {
             HostSlot? slot;
             try
             {
-                slot = warming ?? application.GetHost();
+                slot = warming ?? await application.GetHostAsync();
             }
             catch (Exception e)
             {
-                // GetHost has logged why; no AppDomain has seen this request's ID, so the caller can free it
+                // GetHostAsync has logged why; no AppDomain has seen this request's ID, so the caller can free it
                 logger.LogDebug(e, "No ASP.NET AppDomain for {Path}.", state.Context.Request.Path);
                 return -1;
             }
@@ -175,28 +176,84 @@ sealed class SystemWebMiddleware
             if (slot == null)
                 return 0;
 
-            if (!slot.TryEnter())
-                continue;
+            var thread = slot.TakeThreadAsync(state.Context.RequestAborted);
+            var waits = !thread.IsCompleted;
+            if (waits)
+            {
+                application.OnThreadsTaken();
 
+                // once the AppDomain is going, none would be of use, and there may be another. That was no attempt: the request
+                // never got to this one
+                if (await Task.WhenAny(thread, slot.Retired) != thread)
+                {
+                    if (warming != null)
+                        return 0;
+
+                    continue;
+                }
+            }
+
+            // whoever sent it has given up meanwhile, or so many wait already that ASP.NET's own queue would refuse it
+            if (!await thread)
+            {
+                if (!state.Context.RequestAborted.IsCancellationRequested)
+                    application.OnQueueFull(slot.QueueLimit);
+
+                return 0;
+            }
+
+            attempts++;
             try
             {
-                int result;
-                fixed (byte* p = buffer)
-                    result = warming == null ? slot.ProcessRequest(p, length, state.Id) : slot.WarmUp(p, length, state.Id);
+                // or as its turn came
+                if (waits && state.Context.RequestAborted.IsCancellationRequested)
+                    return 0;
 
-                if (result != 0)
-                    return result;
+                // here rather than on the thread that calls, which an application may abort
+                if (!slot.TryEnter())
+                    continue;
 
-                // ASP.NET is unloading this AppDomain: the next GetHost creates another. Nothing does for one that warms up
-                slot.MarkRetired();
+                try
+                {
+                    var result = await ApplicationThreads.RunAsync(() => Call(slot, buffer, length, state.Id), onNewThread: failure != null);
+                    if (result != 0)
+                        return result;
+
+                    // ASP.NET is unloading this AppDomain: the next GetHostAsync creates another. Nothing does for one that
+                    // warms up
+                    slot.MarkRetired();
+                }
+                finally
+                {
+                    slot.Exit();
+                }
+            }
+            catch (Exception e)
+            {
+                // there was no thread, or an application has aborted the one there was, once its last request had ended, and
+                // this one got nowhere; or else that came as this one's call returned
+                if (RequestWriter.IsTaken(buffer))
+                    return 1;
+
+                failure = e;
             }
             finally
             {
-                slot.Exit();
+                slot.ReturnThread();
             }
         }
 
-        return 0;
+        if (failure == null)
+            return 0;
+
+        logger.LogError(failure, "A request could not be handed to the ASP.NET application for {VirtualPath}.", application.VirtualPath);
+        return -1;
+    }
+
+    unsafe int Call(HostSlot slot, byte[] buffer, int length, long id)
+    {
+        fixed (byte* p = buffer)
+            return warming == null ? slot.ProcessRequest(p, length, id) : slot.WarmUp(p, length, id);
     }
 
     /// <summary>

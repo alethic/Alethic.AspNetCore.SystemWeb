@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
 
@@ -48,6 +49,25 @@ abstract class ApplicationHosting
         }
 
         return run();
+    }
+
+    /// <summary>
+    /// Keeps how many threads .NET Framework's thread pool starts without delay, which ASP.NET sets to one per processor each
+    /// time it comes up in an AppDomain: an application may have raised it, or a host on .NET Framework, which has that pool too.
+    /// </summary>
+    protected static int KeepMinimumOfThreads(HostingContext context, Func<int> next)
+    {
+        ThreadPool.GetMinThreads(out var threads, out var ports);
+        try
+        {
+            return next();
+        }
+        finally
+        {
+            ThreadPool.GetMinThreads(out var threadsNow, out var portsNow);
+            if (threadsNow < threads || portsNow < ports)
+                ThreadPool.SetMinThreads(Math.Max(threads, threadsNow), Math.Max(ports, portsNow));
+        }
     }
 
     /// <summary>

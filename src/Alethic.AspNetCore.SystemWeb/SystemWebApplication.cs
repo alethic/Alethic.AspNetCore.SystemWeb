@@ -27,12 +27,26 @@ abstract class SystemWebApplication
     /// </summary>
     protected static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How long requests get 503 before another has the host look again, when there is no AppDomain to call yet although
+    /// nothing has failed.
+    /// </summary>
+    static readonly TimeSpan LookAgainDelay = TimeSpan.FromSeconds(1);
+
+    // for a request that finds no AppDomain
+    readonly SemaphoreSlim finding = new SemaphoreSlim(1, 1);
+
     // guards the fields below it; never held across a call into ASP.NET, so Stop always gets it at once
     readonly object stateLock = new object();
     readonly List<HostSlot> slots = new List<HostSlot>();
     volatile HostSlot? current;
     bool stopped;
-    Stopwatch? sinceFailure;
+    Stopwatch? sinceThreadsTaken;
+    Stopwatch? sinceQueueFull;
+
+    // when, by the clock, a request that finds no AppDomain may have the application start in another
+    readonly Stopwatch clock = Stopwatch.StartNew();
+    TimeSpan nextAttempt;
 
     protected SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, ILogger logger)
     {
@@ -120,12 +134,48 @@ abstract class SystemWebApplication
     /// failed attempt, or after an AppDomain in which ASP.NET could not initialize hosting has answered a request and gone;
     /// and when there is none to call yet for a reason of the application's way of hosting.
     /// </summary>
-    public HostSlot? GetHost() => GetHost(starting: false);
+    /// <remarks>
+    /// The application starts on one of <see cref="ApplicationThreads"/>, as that may take long, and the requests that come
+    /// meanwhile wait for it without one. Nor do those take one that get <c>null</c>, every one of a busy site's until it is
+    /// fixed.
+    /// </remarks>
+    public async ValueTask<HostSlot?> GetHostAsync()
+    {
+        if (current is { IsRetired: false } slot)
+            return slot;
+
+        await finding.WaitAsync();
+        try
+        {
+            // the one before may have had it start
+            if (current is { IsRetired: false } started)
+                return started;
+
+            return MayStart ? await ApplicationThreads.StartAsync(() => GetHost(starting: false)) : null;
+        }
+        finally
+        {
+            finding.Release();
+        }
+    }
 
     /// <summary>
-    /// <see cref="GetHost()"/>, for a request or, if <paramref name="starting"/>, for <see cref="Start"/>. Only a
-    /// request's attempt logs what comes of it for the application's requests: at start, a failure fails
-    /// <c>MapSystemWeb</c>, and the application never gets a request.
+    /// Whether a request that finds no AppDomain may have the application start in another: not so soon after a failure that
+    /// the attempt would fail too.
+    /// </summary>
+    bool MayStart
+    {
+        get
+        {
+            lock (stateLock)
+                return !stopped && clock.Elapsed >= nextAttempt;
+        }
+    }
+
+    /// <summary>
+    /// Gets the AppDomain for a request, as <see cref="GetHostAsync"/> says, or, if <paramref name="starting"/>, for
+    /// <see cref="Start"/>. Only a request's attempt logs what comes of it for the application's requests: at start, a failure
+    /// fails <c>MapSystemWeb</c>, and the application never gets a request.
     /// </summary>
     HostSlot? GetHost(bool starting)
     {
@@ -143,11 +193,6 @@ abstract class SystemWebApplication
                 slot = current;
                 if (slot != null && !slot.IsRetired)
                     return slot;
-
-                // so soon after a failure another attempt would fail too: this request, and those queued behind that
-                // attempt, get 503 instead
-                if (sinceFailure != null && sinceFailure.Elapsed < RetryDelay)
-                    return null;
             }
 
             var started = DateTime.UtcNow;
@@ -157,14 +202,17 @@ abstract class SystemWebApplication
             }
             catch (Exception e)
             {
-                BackOff();
+                BackOff(RetryDelay);
                 OnCreateFailed(e, starting);
                 throw;
             }
 
             // none to call yet, which CreateHost has said why, or the application stopped
             if (slot == null)
+            {
+                BackOff(LookAgainDelay);
                 return null;
+            }
 
             bool stopping;
             lock (stateLock)
@@ -179,7 +227,7 @@ abstract class SystemWebApplication
                     // ASP.NET unloads an AppDomain whose hosting it could not initialize as soon as it has answered a
                     // request, and the next fails the same way: once it has, requests get 503 until RetryDelay after this
                     // one was created, rather than each costing an AppDomain
-                    sinceFailure = slot.HostingInitFailed ? Stopwatch.StartNew() : null;
+                    nextAttempt = slot.HostingInitFailed ? clock.Elapsed + RetryDelay : default;
                 }
             }
 
@@ -196,13 +244,17 @@ abstract class SystemWebApplication
     }
 
     /// <summary>
-    /// Has requests that find no AppDomain get 503, for <see cref="RetryDelay"/> from now, instead of starting another
-    /// attempt.
+    /// Has requests that find no AppDomain get 503 for some time from now, or longer if it was to be, instead of starting
+    /// another attempt.
     /// </summary>
-    protected void BackOff()
+    protected void BackOff(TimeSpan delay)
     {
         lock (stateLock)
-            sinceFailure = Stopwatch.StartNew();
+        {
+            var next = clock.Elapsed + delay;
+            if (next > nextAttempt)
+                nextAttempt = next;
+        }
     }
 
     protected bool IsStopped
@@ -219,10 +271,63 @@ abstract class SystemWebApplication
     /// </summary>
     protected void Track(HostSlot slot)
     {
+        slot.LimitThreads(Options.MaxConcurrentThreads);
         lock (stateLock)
         {
             slots.RemoveAll(s => s.Unloaded.IsCompleted);
             slots.Add(slot);
+        }
+    }
+
+    /// <summary>
+    /// Says in the log, once a minute at most, that a request has to wait as the application has all the threads it may have at
+    /// once: perhaps all of them wait for something that never comes.
+    /// </summary>
+    public void OnThreadsTaken()
+    {
+        if (!IsMinuteSince(ref sinceThreadsTaken))
+            return;
+
+        try
+        {
+            Logger.LogWarning("Requests to the ASP.NET application for {VirtualPath} at {PhysicalPath} wait, as it has all {Count} threads it may have at once: see MaxConcurrentThreads. Do its pages wait for something that doesn't come?", VirtualPath, PhysicalPath, Options.MaxConcurrentThreads);
+        }
+        catch
+        {
+            // a logger that throws: the request waits for its turn all the same
+        }
+    }
+
+    /// <summary>
+    /// Says in the log, once a minute at most, that a request gets 503 as so many wait for a thread already.
+    /// </summary>
+    public void OnQueueFull(int limit)
+    {
+        if (!IsMinuteSince(ref sinceQueueFull))
+            return;
+
+        try
+        {
+            Logger.LogWarning("Requests to the ASP.NET application for {VirtualPath} at {PhysicalPath} get 503, as {Count} wait for a thread already, as many as its appRequestQueueLimit lets wait. Do its pages wait for something that doesn't come?", VirtualPath, PhysicalPath, limit);
+        }
+        catch
+        {
+            // a logger that throws: the request gets its 503 all the same
+        }
+    }
+
+    /// <summary>
+    /// Whether a minute has passed since <paramref name="since"/>, if it was set, which it is anew then.
+    /// </summary>
+    bool IsMinuteSince(ref Stopwatch? since)
+    {
+        lock (stateLock)
+        {
+            if (since != null && since.Elapsed < TimeSpan.FromMinutes(1))
+                return false;
+
+            since = Stopwatch.StartNew();
+            return true;
         }
     }
 
@@ -247,7 +352,7 @@ abstract class SystemWebApplication
                 return false;
 
             current = slot;
-            sinceFailure = null;
+            nextAttempt = default;
             return true;
         }
     }

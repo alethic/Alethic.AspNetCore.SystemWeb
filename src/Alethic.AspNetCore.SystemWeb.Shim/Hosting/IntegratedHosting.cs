@@ -43,6 +43,7 @@ sealed class IntegratedHosting : ApplicationHosting
         ClaimAppDomain,
         IdentifyApplication,
         ApplyConfiguration,
+        KeepMinimumOfThreads,
         InitializeHosting,
         IgnoreFileChanges,
         Attach,

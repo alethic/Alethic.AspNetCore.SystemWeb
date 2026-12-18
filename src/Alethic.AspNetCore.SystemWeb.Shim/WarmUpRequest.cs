@@ -44,16 +44,13 @@ sealed class WarmUpRequest : SystemWebWorkerRequest
         url = request.RawUrl;
     }
 
-    /// <summary>
-    /// Has ASP.NET process the request. As with any, the end may come after this returns.
-    /// </summary>
-    public void Process()
+    public override void Process()
     {
         thread = Thread.CurrentThread;
         AppDomain.CurrentDomain.FirstChanceException += OnException;
         try
         {
-            HttpRuntime.ProcessRequest(this);
+            base.Process();
         }
         finally
         {

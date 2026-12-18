@@ -252,7 +252,7 @@ sealed class OverlappedApplication : ExternalApplication
     HostSlot? CreateBeside(HostSlot old)
     {
         creating = null;
-        var creation = Task.Factory.StartNew(() => Create(old), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var creation = ApplicationThreads.StartAsync(() => Create(old));
         var waiting = Stopwatch.StartNew();
         Stopwatch? slow = null;
         while (Task.WaitAny(new Task[] { creation }, PollInterval) != 0)
@@ -325,8 +325,7 @@ sealed class OverlappedApplication : ExternalApplication
         if (!CanTakeOver(slot, old))
             return false;
 
-        // ASP.NET runs a request on the thread that brings it
-        var requests = Task.Run(() => warmUp.RunAsync(slot));
+        var requests = warmUp.RunAsync(slot);
         var stopwatch = Stopwatch.StartNew();
         var slow = false;
         while (true)

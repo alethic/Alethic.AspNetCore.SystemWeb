@@ -72,6 +72,7 @@ public static unsafe class NativeEntry
     /// </summary>
     static int CreateHost(HostingMode mode, IntPtr physicalPath, IntPtr virtualPath, IntPtr appId, IntPtr hostTable)
     {
+        var thread = ApplicationThread.Enter();
         try
         {
             var context = new HostingContext((IntPtr)bridge, hostTable, Marshal.PtrToStringUni(appId), Marshal.PtrToStringUni(virtualPath), Marshal.PtrToStringUni(physicalPath));
@@ -86,7 +87,9 @@ public static unsafe class NativeEntry
         }
         catch (Exception e)
         {
-            // the message built inside the guard too, out of memory included: nothing may escape into native code
+            // the message built inside the guard too, out of memory included: nothing may escape into native code, an abort by the
+            // application's start-up code no more than the rest
+            ApplicationThread.CancelAbort();
             try
             {
                 var where = $"for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)}";
@@ -99,6 +102,10 @@ public static unsafe class NativeEntry
 
             // never one of the codes: the host takes those for an AppDomain it can call, or none yet
             return e.HResult < 0 ? e.HResult : E_FAIL;
+        }
+        finally
+        {
+            thread.Leave();
         }
     }
 

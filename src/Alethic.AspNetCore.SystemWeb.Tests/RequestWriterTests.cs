@@ -163,6 +163,8 @@ public sealed class RequestWriterTests
                 return value;
             }
 
+            // for ASP.NET's side to set
+            Assert.Equal(0, ReadInt());
             var strings = new string[ReadInt()];
             for (var i = 0; i < strings.Length; i++)
             {

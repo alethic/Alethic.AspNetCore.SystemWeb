@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web;
+using System.Web.Configuration;
 using System.Web.Hosting;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -151,6 +152,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         table->PrepareNext = Marshal.GetFunctionPointerForDelegate(prepareNext);
         table->TakeOver = Marshal.GetFunctionPointerForDelegate(takeOver);
         table->Release = Marshal.GetFunctionPointerForDelegate(release);
+        table->RequestQueueLimit = ReadRequestQueueLimit();
 
         // the last thing this AppDomain says: after this the host may free what it keeps for it
         if (unloads)
@@ -214,6 +216,25 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     }
 
     /// <summary>
+    /// How many requests the application lets wait at once: <c>httpRuntime</c>'s <c>appRequestQueueLimit</c>, 5000 unless its
+    /// <c>web.config</c> says otherwise.
+    /// </summary>
+    static int ReadRequestQueueLimit()
+    {
+        try
+        {
+            if (WebConfigurationManager.GetSection("system.web/httpRuntime") is HttpRuntimeSection section)
+                return section.AppRequestQueueLimit;
+        }
+        catch
+        {
+            // a configuration ASP.NET could not read, whose error it answers the requests with
+        }
+
+        return 5000;
+    }
+
+    /// <summary>
     /// Stops this object as ASP.NET would, which retires the slot before the host has it, should ASP.NET's pass over
     /// the registered objects have come before this object was among them. <see cref="Attach"/> calls it when
     /// HostingEnvironment's record says the AppDomain has begun to leave ApplicationManager's table; the default
@@ -268,6 +289,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
 
     int ProcessRequest(IntPtr request, int length, long id)
     {
+        var thread = ApplicationThread.Enter();
+        SystemWebWorkerRequest? workerRequest = null;
         try
         {
             // Refused only once ASP.NET has stopped this object, which it does once the AppDomain has left
@@ -277,15 +300,37 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             if (stopping)
                 return 0;
 
-            HttpRuntime.ProcessRequest(new SystemWebWorkerRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id)));
+            workerRequest = new SystemWebWorkerRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id));
+            NativeRequestReader.Take((byte*)request);
+            workerRequest.Process();
             return 1;
         }
         catch (Exception e)
         {
             // nothing may escape into native code, the logging included
+            ApplicationThread.CancelAbort();
             HostCallbacks.TryLog(HostCallbacks.Error, "Processing a request failed: ", e);
-            return -1;
+            return End((byte*)request, workerRequest);
         }
+        finally
+        {
+            thread.Leave();
+        }
+    }
+
+    /// <summary>
+    /// What to return for a request whose processing threw: that it failed, if ASP.NET never had it; or that it was accepted,
+    /// its end being the host's to hear, from ASP.NET if that had ended it by then.
+    /// </summary>
+    static int End(byte* request, SystemWebWorkerRequest? workerRequest)
+    {
+        if (workerRequest == null)
+            return -1;
+
+        // which may not have been done yet
+        NativeRequestReader.Take(request);
+        workerRequest.Fail();
+        return 1;
     }
 
     /// <summary>
@@ -294,19 +339,28 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     /// </summary>
     int WarmUp(IntPtr request, int length, long id)
     {
+        var thread = ApplicationThread.Enter();
+        WarmUpRequest? workerRequest = null;
         try
         {
             if (stopping)
                 return 0;
 
-            new WarmUpRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id)).Process();
+            workerRequest = new WarmUpRequest(NativeRequestReader.Read((byte*)request, length), new NativeResponseSink(id));
+            NativeRequestReader.Take((byte*)request);
+            workerRequest.Process();
             return 1;
         }
         catch (Exception e)
         {
             // nothing may escape into native code, the logging included
+            ApplicationThread.CancelAbort();
             HostCallbacks.TryLog(HostCallbacks.Error, "Processing a warm-up request failed: ", e);
-            return -1;
+            return End((byte*)request, workerRequest);
+        }
+        finally
+        {
+            thread.Leave();
         }
     }
 
