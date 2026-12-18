@@ -8,8 +8,8 @@ using System.Web;
 /// <summary>
 /// Sends a file in App_Data, or the part of it that offset and length say, between two words, the way its query's how says.
 /// Then, if it says so, flushes that and overwrites or deletes the file, as applications do with temporary ones; or deletes it
-/// too soon, flushes that itself or not, and may go on as if nothing were wrong. With begun=1, the first word goes out by
-/// itself, and the rest once there is a file of the same name with .go after it.
+/// too soon, flushes that itself or not, and may go on as if nothing were wrong; or flushes it as the account that has signed
+/// in. With begun=1, the first word goes out by itself, and the rest once there is a file of the same name with .go after it.
 /// </summary>
 public class DownloadHandler : IHttpHandler
 {
@@ -86,6 +86,10 @@ public class DownloadHandler : IHttpHandler
                         response.Clear();
                     }
                 }
+                break;
+            case "impersonate":
+                using (request.LogonUserIdentity.Impersonate())
+                    response.Flush();
                 break;
         }
 

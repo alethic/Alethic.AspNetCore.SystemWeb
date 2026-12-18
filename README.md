@@ -288,6 +288,91 @@ Of a response:
 stops, has over an hour before it falls below that. `executionTimeout` ends a request whose thread waits for it sooner,
 after 110 seconds by default, but not with `debug="true"`.
 
+## Windows users and client certificates
+
+An application learns from the host, as it would from IIS, which Windows account has signed in, and what certificate the
+client has. Signing users in and asking for certificates is up to the host.
+
+### Windows users
+
+On .NET 10, the package `Microsoft.AspNetCore.Authentication.Negotiate` signs them in on Kestrel:
+
+```csharp
+builder.Services.AddAuthentication(NegotiateDefaults.AuthenticationScheme).AddNegotiate();
+builder.Services.AddAuthorization(options => options.FallbackPolicy = options.DefaultPolicy);
+builder.Services.AddSystemWeb();
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapSystemWeb("/", @"C:\sites\legacy");
+```
+
+Everyone has to sign in then. Where the application says who has to, with `<deny users="?" />` for instance, leave out
+the authorization, and ask whomever the application turns away:
+
+```csharp
+app.UseAuthentication();
+app.Use((context, next) =>
+{
+    context.Response.OnStarting(() => context.Response.StatusCode == 401 ? context.ChallengeAsync() : Task.CompletedTask);
+    return next();
+});
+app.MapSystemWeb("/", @"C:\sites\legacy");
+```
+
+On .NET Framework, Kestrel can't sign in Windows users. HTTP.sys can, with the package
+`Microsoft.AspNetCore.Server.HttpSys`, which .NET 10 has in it. Applications run on it as they do on Kestrel, and it
+goes in place of `UseKestrel`:
+
+```csharp
+new WebHostBuilder()
+    .UseHttpSys(options =>
+    {
+        options.UrlPrefixes.Add("http://+:80/"); // as an administrator, or after netsh http add urlacl
+        options.Authentication.Schemes = AuthenticationSchemes.Negotiate | AuthenticationSchemes.NTLM;
+        options.Authentication.AllowAnonymous = true; // the application says who has to sign in; false: everyone
+        options.EnableResponseCaching = false; // or a static file that changes is served as it was, for up to a day
+    })
+```
+
+- **The account is the application's user**: `User`, if its `<authentication>` has the mode `Windows`, which is the
+  default, and `Request.LogonUserIdentity` and `LOGON_USER` with any. In that mode ASP.NET also gives a file only to an
+  account that may read it. With `<identity impersonate="true" />` the application's code runs as that account.
+- **Users the host has signed in any other way**, with a cookie for instance, have not signed in as far as ASP.NET is
+  concerned. Its own forms authentication works as ever.
+- **Where nobody has signed in**, ASP.NET goes by the account the host runs under, as it does under IIS by the one set
+  for anonymous users. That one may most likely read the whole site: if the permissions of files are to keep some from
+  them, have everyone sign in. If it may not write to a file, an `.ashx` for instance, a `PUT` or `DELETE` to that gets
+  a 401. `<remove name="FileAuthorization" />` in `<httpModules>` has ASP.NET look at no permissions at all.
+- **To impersonate others**, the host's account needs the right to *impersonate a client after authentication*, which
+  services and administrators have.
+
+### Client certificates
+
+Kestrel asks for one if told to:
+
+```csharp
+builder.WebHost.ConfigureKestrel(options => options.ConfigureHttpsDefaults(https =>
+    https.ClientCertificateMode = ClientCertificateMode.AllowCertificate));
+```
+
+The application finds it in `Request.ClientCertificate` and the `CERT_*` server variables, as from IIS. Whatever the
+server has let in is valid to the application. Kestrel lets in what Windows trusts, or what your
+`ClientCertificateValidation` says. `web.config`'s `<access sslFlags="…" />` is not read.
+
+On HTTP.sys, the binding or `ClientCertificateMethod` says whether clients are asked. On .NET Framework its server asks
+only once something looks for the certificate, and the library leaves that to you:
+
+```csharp
+app.Use(async (context, next) =>
+{
+    var certificate = await context.Connection.GetClientCertificateAsync();
+    context.Features.Set<ITlsConnectionFeature>(new TlsConnectionFeature { ClientCertificate = certificate });
+    await next();
+});
+```
+
 ## Recycling
 
 An external application recycles as under IIS, unless you choose otherwise. ASP.NET watches its files, and after a
@@ -369,7 +454,8 @@ integrated application never has them watched. Either way:
   folder nobody has asked for yet say, it reads as it is by then, and so it does a folder's own `web.config` once nobody
   has asked for anything in that folder for a minute. So a deployment over a running application leaves it half old and
   half new: stop the process, replace the files, and start it again.
-- **Static files are served as they are.**
+- **Static files are served as they are.** A change to who may read one counts once nobody has asked for it for a
+  minute.
 - **An `App_Offline.htm` doesn't take it offline**, unless it is there at the application's first request. ASP.NET then
   answers with it, and ends the application 10 seconds later.
 - **The application can still end**: because ASP.NET can't initialize it, on its `web.config` or `App_Code` say, by

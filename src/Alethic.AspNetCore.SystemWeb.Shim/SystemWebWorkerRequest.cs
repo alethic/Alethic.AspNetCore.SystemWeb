@@ -35,6 +35,8 @@ class SystemWebWorkerRequest : HttpWorkerRequest
     readonly string pathInfo;
     readonly string?[] knownRequestHeaders = new string?[RequestHeaderMaximum];
     readonly string[][] unknownRequestHeaders;
+    readonly RequestUser? user;
+    ClientCertificate? clientCertificate;
 
     int statusCode = 200;
     string statusDescription = "OK";
@@ -71,6 +73,10 @@ class SystemWebWorkerRequest : HttpWorkerRequest
 
         unknownRequestHeaders = unknown.ToArray();
         SplitPath(request.Path, out filePath, out pathInfo);
+
+        // now, while the token is there to take over
+        if (request.UserToken != IntPtr.Zero)
+            user = new RequestUser(request.UserToken);
     }
 
     /// <summary>
@@ -192,25 +198,87 @@ class SystemWebWorkerRequest : HttpWorkerRequest
 
     public override string[][] GetUnknownRequestHeaders() => unknownRequestHeaders;
 
+    /// <summary>
+    /// Only for what ASP.NET doesn't find out by the other members. There is no site of IIS's for <c>INSTANCE_ID</c> and
+    /// <c>INSTANCE_META_PATH</c> to name, and its number 1 may be another's.
+    /// </summary>
     public override string? GetServerVariable(string name)
     {
         switch (name)
         {
-            case "HTTPS":
-                return request.IsHttps ? "on" : "off";
-            case "SERVER_PROTOCOL":
-                return request.Protocol;
-            case "SERVER_SOFTWARE":
-                return "Alethic.AspNetCore.SystemWeb";
             case "ALL_RAW":
                 var b = new StringBuilder();
                 for (var i = 0; i < request.HeaderNames.Length; i++)
                     b.Append(request.HeaderNames[i]).Append(": ").Append(request.HeaderValues[i]).Append("\r\n");
                 return b.ToString();
+            case "APPL_MD_PATH":
+                return HttpRuntime.AppDomainAppId;
+            case "CERT_COOKIE":
+                return ClientCertificate?.Cookie;
+            case "CERT_FLAGS":
+                // present, and valid, as the server took it
+                return request.ClientCertificate == null ? null : "1";
+            case "CERT_ISSUER":
+                return ClientCertificate?.Issuer;
+            case "CERT_KEYSIZE":
+                return GetHostVariable("HTTPS_KEYSIZE");
+            case "CERT_SECRETKEYSIZE":
+                return GetHostVariable("HTTPS_SECRETKEYSIZE");
+            case "CERT_SERIALNUMBER":
+                return ClientCertificate?.SerialNumber;
+            case "CERT_SERVER_ISSUER":
+                return GetHostVariable("HTTPS_SERVER_ISSUER");
+            case "CERT_SERVER_SUBJECT":
+                return GetHostVariable("HTTPS_SERVER_SUBJECT");
+            case "CERT_SUBJECT":
+                return ClientCertificate?.Subject;
+            case "GATEWAY_INTERFACE":
+                return "CGI/1.1";
+            case "HTTPS":
+                return request.IsHttps ? "on" : "off";
+            case "LOGON_USER":
+                return user?.Name;
+            case "REMOTE_PORT":
+                return request.RemotePort.ToString(CultureInfo.InvariantCulture);
+            case "SERVER_PROTOCOL":
+                return request.Protocol;
+            case "SERVER_SOFTWARE":
+                return "Alethic.AspNetCore.SystemWeb";
             default:
-                return null;
+                return GetHostVariable(name);
         }
     }
+
+    string? GetHostVariable(string name)
+    {
+        var index = Array.IndexOf(request.VariableNames, name);
+        return index < 0 ? null : request.VariableValues[index];
+    }
+
+    /// <summary>
+    /// The token of the account that signed in, or of the host's own for a request nobody did with.
+    /// </summary>
+    public override IntPtr GetUserToken() => ended ? IntPtr.Zero : (user ?? RequestUser.Host)?.Token ?? IntPtr.Zero;
+
+    /// <summary>
+    /// The client's certificate, if it has one, read only once something asks for it.
+    /// </summary>
+    ClientCertificate? ClientCertificate => clientCertificate ??= request.ClientCertificate == null ? null : new ClientCertificate(request.ClientCertificate);
+
+    public override byte[] GetClientCertificate() => ClientCertificate?.Data ?? base.GetClientCertificate();
+
+    public override byte[] GetClientCertificateBinaryIssuer() => ClientCertificate?.BinaryIssuer ?? base.GetClientCertificateBinaryIssuer();
+
+    public override byte[] GetClientCertificatePublicKey() => ClientCertificate?.PublicKey ?? base.GetClientCertificatePublicKey();
+
+    public override DateTime GetClientCertificateValidFrom() => ClientCertificate?.ValidFrom ?? base.GetClientCertificateValidFrom();
+
+    public override DateTime GetClientCertificateValidUntil() => ClientCertificate?.ValidUntil ?? base.GetClientCertificateValidUntil();
+
+    /// <summary>
+    /// <c>X509_ASN_ENCODING</c>, the only one there is for certificates.
+    /// </summary>
+    public override int GetClientCertificateEncoding() => ClientCertificate == null ? base.GetClientCertificateEncoding() : 1;
 
     /// <summary>
     /// What the host read of the body before it handed the request over: all of a small one.
@@ -484,6 +552,7 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         finally
         {
             CloseFiles();
+            user?.Dispose();
             endOfSendCallback?.Invoke(this, endOfSendExtraData);
         }
     }

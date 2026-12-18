@@ -6,8 +6,11 @@
         <Description>Serves classic ASP.NET (System.Web) applications from Kestrel, in-process, without IIS or HTTP.sys, on .NET Framework 4.8 and on .NET 10. On .NET 10 the .NET Framework runtime is loaded into the same process to run System.Web.</Description>
         <PackageTags>aspnet;system.web;webforms;kestrel;iis;legacy;migration</PackageTags>
         <PackageReadmeFile>README.md</PackageReadmeFile>
-        <!-- NU5100: systemweb\Alethic.AspNetCore.SystemWeb.Shim.dll is outside lib on purpose; it must never become a reference. -->
-        <NoWarn>$(NoWarn);NU5100</NoWarn>
+        <!--
+            NU5100: systemweb\Alethic.AspNetCore.SystemWeb.Shim.dll is outside lib on purpose; it must never become a reference.
+            CA1416: all of the library is for Windows only.
+        -->
+        <NoWarn>$(NoWarn);NU5100;CA1416</NoWarn>
     </PropertyGroup>
 
     <!-- Kestrel and hosting per target: ASP.NET Core 2.3 on .NET Framework, the shared framework on .NET 10. -->

@@ -5,12 +5,12 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 
 #if NET
 using System.IO.Pipelines;
 
-using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.RequestDecompression;
 using Microsoft.Extensions.DependencyInjection;
 #else
@@ -64,6 +64,10 @@ sealed class RequestBody
     readonly PipeReader? reader;
 #endif
 
+    // the body's length, if the server is sure to end it there, or -1; and how much of it has been read
+    readonly long sureLength;
+    long received;
+
     // guards the fields below it, but for the block while it is being read
     readonly object blockLock = new object();
     byte[]? block;
@@ -91,7 +95,18 @@ sealed class RequestBody
         if (ServerStream.IsRequestBody(context))
             reader = context.Request.BodyReader;
 #endif
+        sureLength = EndsAtItsLength(context) ? context.Request.ContentLength ?? -1 : -1;
     }
+
+    /// <summary>
+    /// Whether the body comes straight from HTTP.sys, which ends it where its <c>Content-Length</c> says. There it has to be
+    /// known to have ended once all of it has come: HTTP.sys ends the request as the last write of the response begins, and a
+    /// read of the body after that fails, on which the server aborts the request, which cancels that write and resets the
+    /// connection in the middle of the response. ASP.NET reads no further than the <c>Content-Length</c>, so a body it has read
+    /// whole would be read on for its end, beside the writing of the response.
+    /// </summary>
+    static bool EndsAtItsLength(HttpContext context) =>
+        context.Features.Get<IHttpRequestFeature>()?.GetType().Namespace == "Microsoft.AspNetCore.Server.HttpSys" && ServerStream.IsRequestBody(context);
 
     /// <summary>
     /// Begins to read the request's body: up to <paramref name="readAhead"/> bytes, or to its end. Returns <c>null</c> for a
@@ -335,6 +350,16 @@ sealed class RequestBody
     }
 
     /// <summary>
+    /// Reads at least one byte, unless there is none left. Returns how many, and whether they were the last, if that shows.
+    /// </summary>
+    async Task<(int Read, bool End)> ReadAsync(byte[] buffer, int offset, int size)
+    {
+        var (read, end) = await ReadServerAsync(buffer, offset, size);
+        received += read;
+        return (read, end || received == sureLength);
+    }
+
+    /// <summary>
     /// Whoever asked for the rest hears only that it could not be read.
     /// </summary>
     void TryLog(Exception e)
@@ -458,9 +483,10 @@ sealed class RequestBody
         !ServerStream.IsRequestBody(context) && context.RequestServices?.GetService<IRequestDecompressionProvider>() != null;
 
     /// <summary>
-    /// Reads at least one byte, unless there is none left. Returns how many, and whether they were the last, if that shows.
+    /// Reads at least one byte from the server, unless there is none left. Returns how many, and whether they were the last,
+    /// if that shows.
     /// </summary>
-    async Task<(int Read, bool End)> ReadAsync(byte[] buffer, int offset, int size)
+    async Task<(int Read, bool End)> ReadServerAsync(byte[] buffer, int offset, int size)
     {
         while (reader != null)
         {
@@ -508,9 +534,9 @@ sealed class RequestBody
     static bool MayBeDecompressed(HttpContext context) => false;
 
     /// <summary>
-    /// Reads at least one byte, unless there is none left. Returns how many, and whether there were none.
+    /// Reads at least one byte from the server, unless there is none left. Returns how many, and whether there were none.
     /// </summary>
-    async Task<(int Read, bool End)> ReadAsync(byte[] buffer, int offset, int size)
+    async Task<(int Read, bool End)> ReadServerAsync(byte[] buffer, int offset, int size)
     {
         var read = await stream.ReadAsync(buffer, offset, size, leaving.Token);
         return (read, read == 0);

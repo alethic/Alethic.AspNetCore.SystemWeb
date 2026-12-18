@@ -10,10 +10,11 @@ using System.Threading.Tasks;
 using Alethic.AspNetCore.SystemWeb.Interop;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging.Abstractions;
 
-#if NET
-using Microsoft.AspNetCore.Http.Features;
+#if !NET
+using Microsoft.AspNetCore.Server.HttpSys;
 #endif
 
 using Xunit;
@@ -141,6 +142,15 @@ public sealed class RequestWriterTests
         public bool CanHaveBody => true;
 
     }
+#else
+    [Fact]
+    public async Task ClientIsNotAskedForACertificate()
+    {
+        var context = Create();
+        context.Features.Set<ITlsConnectionFeature>(new AskingTlsFeature());
+
+        await WriteAsync(context);
+    }
 #endif
 
     [Theory]
@@ -203,9 +213,19 @@ public sealed class RequestWriterTests
                 return value;
             }
 
+            long ReadLong()
+            {
+                var value = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(offset, 8));
+                offset += 8;
+                return value;
+            }
+
             // for ASP.NET's side to set
             Assert.Equal(0, ReadInt());
             var strings = new string[ReadInt()];
+
+            // all but the seven fixed ones are the headers', as nobody has signed in here, and there is no TLS
+            Assert.Equal(strings.Length - 7, ReadInt());
             for (var i = 0; i < strings.Length; i++)
             {
                 var chars = ReadInt();
@@ -215,10 +235,14 @@ public sealed class RequestWriterTests
 
             // local port, remote port and is-HTTPS
             offset += 12;
+
+            // no account and no certificate
+            Assert.Equal(0, ReadLong());
+            Assert.Equal(-1, ReadInt());
+
             var ahead = ReadInt();
             Assert.Equal(whole ? 1 : 0, ReadInt());
-            Assert.Equal(bodyLength ?? Math.Max(ahead, 0), BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(offset, 8)));
-            offset += 8;
+            Assert.Equal(bodyLength ?? Math.Max(ahead, 0), ReadLong());
             var body = ahead < 0 ? null : buffer.AsSpan(offset, ahead).ToArray();
             Assert.Equal(length, offset + Math.Max(ahead, 0));
             return (strings, body);

@@ -58,6 +58,33 @@ public sealed class HttpsTests : IDisposable
     [InlineData("2.0")]
     [InlineData("3.0")]
 #endif
+    public async Task ApplicationLearnsOfTheConnectionWhatTheServerTells(string version)
+    {
+        await using var host = await StartAsync(version);
+        using var client = CreateClient(host, version);
+
+        var text = await (await SendAsync(client, version, HttpMethod.Get, "/Variables.ashx")).Content.ReadAsStringAsync();
+
+        // Kestrel tells on .NET 10, but not over HTTP/3; IIS does of every connection, also where no client has a certificate
+        var known = Environment.Version.Major >= 10 && version != "3.0";
+        foreach (var prefix in new[] { "HTTPS_", "CERT_" })
+        {
+            Assert.Contains(Lines.Get(text, prefix + "KEYSIZE"), known ? new[] { "128", "256" } : new[] { "" });
+            Assert.Equal(known ? "2048" : "", Lines.Get(text, prefix + "SECRETKEYSIZE"));
+            Assert.Equal(known ? "CN=localhost" : "", Lines.Get(text, prefix + "SERVER_ISSUER"));
+            Assert.Equal(known ? "CN=localhost" : "", Lines.Get(text, prefix + "SERVER_SUBJECT"));
+        }
+
+        foreach (var name in new[] { "CERT_COOKIE", "CERT_FLAGS", "CERT_ISSUER", "CERT_SERIALNUMBER", "CERT_SUBJECT" })
+            Assert.Equal((name, ""), (name, Lines.Get(text, name)));
+    }
+
+    [Theory]
+    [InlineData("1.1")]
+#if NET
+    [InlineData("2.0")]
+    [InlineData("3.0")]
+#endif
     public async Task BodiesArriveWhole(string version)
     {
         await using var host = await StartAsync(version);

@@ -1,3 +1,5 @@
+using System;
+
 namespace Alethic.AspNetCore.SystemWeb.Shim;
 
 /// <summary>
@@ -50,6 +52,27 @@ sealed class SystemWebRequest
     /// Request header values, parallel to <see cref="HeaderNames"/>.
     /// </summary>
     public string[] HeaderValues = [];
+
+    /// <summary>
+    /// Names of the server variables the host knows the values of, parallel to <see cref="VariableValues"/>.
+    /// </summary>
+    public string[] VariableNames = [];
+
+    /// <summary>
+    /// Values of server variables, parallel to <see cref="VariableNames"/>.
+    /// </summary>
+    public string[] VariableValues = [];
+
+    /// <summary>
+    /// The access token of the Windows account that signed in, or zero if none did. The handle is the host's, and good
+    /// until the call that brought the request returns.
+    /// </summary>
+    public IntPtr UserToken;
+
+    /// <summary>
+    /// The client's certificate, DER-encoded, or <c>null</c> if it has none.
+    /// </summary>
+    public byte[]? ClientCertificate;
 
     /// <summary>
     /// The first part of the request's body, all of a small one, which the host has read; or <c>null</c> for a request
