@@ -52,12 +52,17 @@ sees the path as Kestrel decoded it, not in canonical form, so a check on paths 
 application's `web.config` apply to the canonical path.
 
 `MapSystemWeb` hosts an external application: ASP.NET creates an AppDomain for it, apart from the host's, and recycles
-it after a change to its `web.config`, `bin` or code, as under IIS. An application whose files only change while the
-process is stopped can do without, and ASP.NET then ignores changes to them once it has started:
+it after a change to its `web.config`, `bin` or code, as under IIS: the AppDomain unloads, and the next request waits
+while another starts. Two other ways are an option away:
 
 ```csharp
-app.MapSystemWeb("/", @"C:\sites\legacy", options => options.Recycling = SystemWebRecycling.Never);
+app.MapSystemWeb("/", @"C:\sites\legacy", options => options.Recycling = SystemWebRecycling.Overlapped);
 ```
+
+- `Overlapped`: the old AppDomain serves until a new one has started and answered the application's `WarmUpUrls`, `/` by
+  default, without an error. One that doesn't work never serves. Two copies of the application run at once meanwhile.
+- `Never`: for an application whose files only change while the process is stopped. ASP.NET ignores changes to them once
+  it has started.
 
 On .NET Framework, an application can also be integrated into the host:
 

@@ -42,7 +42,7 @@
 
     <!-- An application integrated into its host, its code among it, which only .NET Framework can do. -->
     <ItemGroup Condition=" '$(TargetFramework)' != 'net48' ">
-        <Compile Remove="OneProject\**;Integrated*.cs;Compiler.cs" />
+        <Compile Remove="OneProject\**;Integrated*.cs" />
     </ItemGroup>
 
     <!-- The site the tests serve; each fixture copies it, so tests that edit it don't disturb the others. -->

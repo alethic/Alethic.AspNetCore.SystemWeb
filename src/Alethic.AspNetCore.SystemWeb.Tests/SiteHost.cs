@@ -8,12 +8,12 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 #if NET
 using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Hosting;
 #endif
 
@@ -43,9 +43,10 @@ public sealed class SiteHost : IAsyncDisposable
 
     /// <summary>
     /// Copies the test site and serves what <paramref name="map"/> maps onto the pipeline, given the copy's path: on
-    /// .NET 10 before the host starts, on .NET Framework as it starts. The host is otherwise the same.
+    /// .NET 10 before the host starts, on .NET Framework as it starts. <paramref name="listen"/> says how the server listens,
+    /// over TLS say. The host is otherwise the same.
     /// </summary>
-    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null)
+    public static async Task<SiteHost> StartAsync(Action<IApplicationBuilder, string> map, TimeSpan? shutdownTimeout = null, bool http2 = false, LogCapture? log = null, Action<ListenOptions>? listen = null)
     {
 #if !NET
         if (http2)
@@ -62,9 +63,9 @@ public sealed class SiteHost : IAsyncDisposable
         if (LogToConsole)
             builder.Logging.AddConsole();
         if (http2)
-            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2));
-        else
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            listen = options => options.Protocols = HttpProtocols.Http2;
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen ?? (_ => { })));
+        builder.WebHost.UseQuic(); // which a slim builder leaves out
         if (shutdownTimeout is { } timeout)
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = timeout);
         builder.Services.AddSystemWeb();
@@ -91,7 +92,7 @@ public sealed class SiteHost : IAsyncDisposable
                 if (LogToConsole)
                     logging.AddConsole();
             })
-            .UseKestrel(options => options.Listen(IPAddress.Loopback, 0))
+            .UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen ?? (_ => { })))
             .UseSetting(WebHostDefaults.SuppressStatusMessagesKey, "true") // the log has a failed start; the console needn't
             .ConfigureServices(services => services.AddSystemWeb())
             .Configure(app => map(app, site));

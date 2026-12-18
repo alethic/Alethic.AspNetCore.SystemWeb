@@ -57,4 +57,41 @@ static class HostingInternals
         }
     }
 
+    /// <summary>
+    /// Whether ASP.NET could not initialize the application in this AppDomain, which it may have found at the AppDomain's
+    /// first request only. It answers every request with the error, or with <c>App_Offline.htm</c>, which it treats as one.
+    /// </summary>
+    public static bool? InitializationFailed()
+    {
+        try
+        {
+            var error = typeof(HttpRuntime).GetProperty("InitializationException", NonPublicStatic);
+            return error != null ? error.GetValue(null, null) != null : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether it was the application's <c>Application_Start</c> that had ASP.NET begin to unload this AppDomain, as one that
+    /// can't do without what failed may: ASP.NET runs it once, so the application would never have started here. By the stack
+    /// that HostingEnvironment keeps of what began it. The method looked for there has a <c>try</c> in it, so the runtime
+    /// never leaves it out.
+    /// </summary>
+    public static bool? StartAskedToUnload()
+    {
+        try
+        {
+            var environment = typeof(HostingEnvironment).GetField("_theHostingEnvironment", NonPublicStatic)?.GetValue(null);
+            var stack = typeof(HostingEnvironment).GetField("_shutDownStack", NonPublicInstance);
+            return environment != null ? (stack?.GetValue(environment) as string)?.Contains("System.Web.HttpApplicationFactory.EnsureAppStartCalled(") : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
 }

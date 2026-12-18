@@ -8,7 +8,7 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
  (.NET 10, or the same .NET Framework runtime)       ───────────────────────────────────────────
  ──────────────────────────────────────────          default AppDomain: NativeEntry
  Kestrel ─► SystemWebMiddleware                        CreateHost, StopHost
-             │ write request into one buffer         ASP.NET AppDomain (one per application, renewed on recycle)
+             │ write request into one buffer         ASP.NET AppDomain (one per application, two during an overlapped recycle)
              │ ProcessRequest(ptr, len, id) ───────►   NativeHost.ProcessRequest
              │                                           └► HttpRuntime.ProcessRequest(SystemWebWorkerRequest)
              │   Flush(id, status, headers, body) ◄────── one call per flush; the final flush comes with the end
@@ -20,33 +20,33 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
 
 - **`Alethic.AspNetCore.SystemWeb`** (net48 and net10.0) is the host side: `AddSystemWeb`, `MapSystemWeb`, the middleware, and the bridge.
   It depends on Kestrel 2.3 on .NET Framework and on the ASP.NET Core shared framework on .NET 10.
-- **`Alethic.AspNetCore.SystemWeb.Shim`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the default AppDomain,
-  and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced. The package carries
-  it in a `systemweb` folder, and `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` makes its files `None` items of the application,
-  with `CopyToOutputDirectory` and `CopyToPublishDirectory`, so the ordinary build and publish put them in a
-  `systemweb` folder beside the application. They go as the library beside them goes, so the two stay one build: the
-  build copies them whenever they differ (`IfDifferent`, or `Always` before MSBuild 17.14), and publishing only when
-  they are newer, as it does the library, except in a single-file publish, which bundles the library afresh each time.
-  `ExcludeFromSingleFile` keeps them beside the executable in a .NET single-file publish. The default AppDomain loads it
-  from there; the host side looks beside the executable too, since an application that extracts itself
-  (`IncludeAllContentForSelfExtract`) runs from another folder.
-  At startup the host side checks it is the same version as itself. Each ASP.NET AppDomain loads the same file, by path
-  (see Starting), so the library writes nothing to the application's folder, `bin` included. It depends on nothing but
-  the framework: an ASP.NET AppDomain looks for a dependency by name in the application's `bin`, among the
-  application's own versions, and would find the wrong one or none. Earlier versions copied it into `bin`, and a copy may
-  still be there. Each AppDomain runs the one in `systemweb` all the same, but a lookup by name finds the copy, before
-  anyone is asked. So what System.Web keeps by its name, the type of a module, goes by an alias only the running build
-  answers to (`OwnAssembly`). If an integrated application's host has a copy in its own folder, the pages don't compile,
-  as ASP.NET references both.
+- **`Alethic.AspNetCore.SystemWeb.Shim`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the
+  default AppDomain, and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced.
+  The package carries it in a `systemweb` folder, and `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` makes its
+  files `None` items of the application, with `CopyToOutputDirectory` and `CopyToPublishDirectory`, so the ordinary
+  build and publish put them in a `systemweb` folder beside the application. They go as the library beside them goes, so
+  the two stay one build: the build copies them whenever they differ (`IfDifferent`, or `Always` before MSBuild 17.14),
+  and publishing only when they are newer, as it does the library, except in a single-file publish, which bundles the
+  library afresh each time. `ExcludeFromSingleFile` keeps them beside the executable in a .NET single-file publish. The
+  default AppDomain loads it from there; the host side looks beside the executable too, since an application that
+  extracts itself (`IncludeAllContentForSelfExtract`) runs from another folder. At startup the host side checks it is
+  the same version as itself. Each ASP.NET AppDomain loads the same file, by path (see Starting), so the library writes
+  nothing to the application's folder, `bin` included. It depends on nothing but the framework: an ASP.NET AppDomain
+  looks for a dependency by name in the application's `bin`, among the application's own versions, and would find the
+  wrong one or none. Earlier versions copied it into `bin`, and a copy may still be there. Each AppDomain runs the one
+  in `systemweb` all the same, but a lookup by name finds the copy, before anyone is asked. So what System.Web keeps by
+  its name, the type of a module, goes by an alias only the running build answers to (`OwnAssembly`). If an integrated
+  application's host has a copy in its own folder, the pages don't compile, as ASP.NET references both.
 - **Both are strong-named**, like every assembly in the repository, with the checked-in `Alethic.AspNetCore.SystemWeb.snk`. Each
   AppDomain that loads `Alethic.AspNetCore.SystemWeb.Shim`, the default one and each ASP.NET one, answers a lookup by name for it
-  with an `AssemblyResolve` handler, only for the same name, version and public key token, so two versions of the
-  library in one process each keep their own.
+  with an `AssemblyResolve` handler, only for the same name, version and public key token, or for its alias, so two
+  versions of the library in one process each keep their own.
 
 ## Starting
 
 `MapSystemWeb` refuses what it can before anything starts, as the .NET Framework runtime, once started, stays for the
-life of the process: a folder not given or not there, and a mapping that no request could reach. ASP.NET Core tries
+life of the process: a folder not given or not there, a warm-up URL that isn't the application's or that it hides, and a
+mapping that no request could reach. ASP.NET Core tries
 mappings in order, and each takes every request under its path, so a mapping under one made before it on the same
 pipeline, or on a branch made after `/` was mapped, would never get one. The paths are kept among the pipeline's
 properties, which a branch reads as its parent's until it sets its own, marked with the pipeline they belong to. A
@@ -74,11 +74,11 @@ loaded. A static constructor first gives the AppDomain an `AssemblyResolve` hand
 the `NativeHost` find their methods through the object itself and need none, but anything else that looks the library up
 by name, the application's own reflection say, finds it there.
 
-The `NativeHost` then publishes `ProcessRequest` and `Release`. Those are function pointers made from delegates created
-*in that AppDomain*, and in .NET Framework such a pointer belongs to its delegate's AppDomain, so calling it lands
-straight inside ASP.NET's AppDomain. The `NativeHost` takes no remoting lease, so remoting holds it, and those
-delegates with it, until the AppDomain unloads. The default AppDomain keeps its proxy, by the host's token, for
-`StopHost`, which starts the AppDomain's shutdown from inside: by then its app ID may name its replacement too.
+The `NativeHost` then publishes `ProcessRequest`, `WarmUp` and `Release`. Those are function pointers made from
+delegates created *in that AppDomain*, and in .NET Framework such a pointer belongs to its delegate's AppDomain, so
+calling it lands straight inside ASP.NET's AppDomain. The `NativeHost` takes no remoting lease, so remoting holds it,
+and those delegates with it, until the AppDomain unloads. The default AppDomain keeps its proxy, by the host's token,
+for `StopHost`, which starts the AppDomain's shutdown from inside: by then its app ID may name its replacement too.
 
 Only once the `NativeHost` has the host's callbacks does it register with ASP.NET. ASP.NET stops every registered
 object as it unloads an AppDomain, once it has begun to take the AppDomain out of ApplicationManager's table, and a
@@ -125,6 +125,7 @@ from `Hosting/ApplicationHosting.cs` on the .NET Framework side, which runs them
 | --- | --- |
 | `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `CreateAppDomain`, `EnterAppDomain`, `HeedFileChanges`, `Attach` |
 | `ExternalUnwatched` | the same, with `IgnoreFileChanges` for `HeedFileChanges` |
+| `ExternalOverlapped` | the same, with `AskBeforeUnloading` for `HeedFileChanges` |
 | `Integrated` | `ClaimAppDomain`, `IdentifyApplication`, `ApplyConfiguration`, `InitializeHosting`, `IgnoreFileChanges`, `Attach` |
 
 As with ASP.NET Core's middleware, each step is around the ones after it, which it runs by calling `next`. So
@@ -135,7 +136,8 @@ requests and stopping alike, is the same code for all.
 
 The host side is split the same way. `SystemWebApplication` starts an application, finds each request its AppDomain,
 holds off after a failure, and stops it; `ExternalApplication` and `IntegratedApplication`, which derive from it, say
-where an AppDomain comes from and what follows when it goes.
+where an AppDomain comes from and what follows when it goes; and `OverlappedApplication`, an external one, has the next
+AppDomain take over before the last goes.
 
 ## A request
 
@@ -188,8 +190,8 @@ refuses it on a response that cannot have a body: one to `HEAD`, or a 1xx, 204, 
 without ASP.NET's `Transfer-Encoding` and without its body, which for `HEAD` is only that framing. `HEAD` and 304 keep
 ASP.NET's `Content-Length`, the length a GET would have; a 205 says 0, and 1xx and 204 have none.
 
-Over HTTP/2 and HTTP/3, ASP.NET adds no `Transfer-Encoding` and frames nothing, as it checks for HTTP/1.1, so a flushed
-response goes out in the protocol's own frames.
+Over HTTP/2 and HTTP/3, which Kestrel speaks on .NET 10 only, ASP.NET adds no `Transfer-Encoding` and frames nothing, as
+it checks for HTTP/1.1, so a flushed response goes out in the protocol's own frames.
 
 `Response.Close()` takes effect after the flushes before it, which may still be on their way to the client: the host
 queues the close behind them, and tells ASP.NET from then on that the client has gone. If nothing has gone out, the
@@ -228,13 +230,19 @@ AppDomain that has unloaded would end the process, so `HostSlot` counts the call
   A `Release` already on its way, from the last call out of a slot that a refused request retired first, counts as one.
 - **Releasing the AppDomain.** If no calls are running, the AppDomain unregisters at once; otherwise the last call to
   return calls `Release`.
+- **A request that takes longer than ASP.NET waits.** ASP.NET waits for the `NativeHost` no longer than
+  `hostingEnvironment`'s `shutdownTimeout`, 30 seconds by default. For its own requests it then waits as long as they
+  take, so none is ever cut short, but a quarter of a second after the last has ended it unloads the AppDomain, and the
+  call that brought that request has to get out, and the host's `Release` in and out, within it. So `LastCall` takes the
+  place of ASP.NET's last step (`HttpRuntime`'s `_appDomainUnloadallback`), which waits for the requests, ends the
+  application and unloads the AppDomain, and runs that only once the last call has returned.
 - **Refused requests.** A request that reaches an AppDomain whose `NativeHost` ASP.NET has stopped is refused. That
   retires the slot from the host's side, and the request is retried on a new AppDomain.
 - **Unloaded.** `HostUnloaded` arrives from the AppDomain's `DomainUnload` event.
 
-The application's next request creates a fresh AppDomain, whatever `StartImmediately` says, under the same app ID.
-Requests during a recycle don't fail (the tests send 250, in five bursts of 50 concurrent requests), and a request
-already running in the old AppDomain finishes there.
+The application's next request creates a fresh AppDomain, whatever `StartImmediately` says, under the same app ID,
+unless the application recycles overlapped (below), and has one by then. Requests during a recycle don't fail (the tests
+send 250, in five bursts of 50 concurrent requests), and a request already running in the old AppDomain finishes there.
 
 ASP.NET decides to unload an AppDomain, and sets its `ShutdownReason`, some time before it takes the AppDomain out of
 ApplicationManager's table, and it stops the registered objects only after that. Usually the gap is a moment. With
@@ -288,6 +296,111 @@ AppDomain still being created included; that AppDomain is unloaded as soon as it
 created, no other is created after it. An AppDomain whose change ASP.NET is still waiting out goes only once that wait
 is over, which may be after the timeout.
 
+## Overlapped recycling
+
+With `SystemWebRecycling.Overlapped` an external application runs under `ExternalOverlapped`: an AppDomain that ASP.NET
+has decided to unload serves until another has taken over.
+
+**Holding the old one.** ASP.NET ends an AppDomain in two parts. First it waits for changes to settle, and takes the
+AppDomain out of ApplicationManager's table, which frees the app ID for another. Then, in a work item, it stops the
+registered objects, the `NativeHost` among them, and unloads the AppDomain when they are done. Between the two the
+AppDomain works as ever, as nothing that serves a request asks whether a shutdown has begun. So `UnloadHold` takes the
+place of the work item, a delegate that HostingEnvironment keeps in a field, and asks the host (`HostLeaving`) whether
+the AppDomain is to serve on. If it is, nothing more happens until the host calls `StopHost`, which runs ASP.NET's own
+work item. If not, or if asking fails, that runs at once, and this is a recycle like any other:
+
+- for an AppDomain that has nothing to serve: in which ASP.NET could not initialize the application, that goes for its
+  `idleTimeout`, or whose `Application_Start` asked for it. ASP.NET runs that once in an AppDomain, so the application
+  would never have started in this one. Only the stack that ASP.NET keeps of what began the shutdown tells;
+- for one that isn't serving the application;
+- if there is an `App_Offline.htm`, which ASP.NET looks for at an AppDomain's first request, so that only a new one
+  answers with it (and that only if ASP.NET could initialize the application: it answers with that error first).
+
+Held, the AppDomain differs from before in two things, besides where it gets code it first needs by then (see below):
+
+- **ASP.NET has stopped watching its files**, as when it never recycles (`FileChanges.StopWatching`; see Not recycling).
+  It would compile a page that changes again, on the `bin` the AppDomain has loaded, and the new pages of a deployment
+  may not go with that. It may have seen the pages change before it is held, as ASP.NET waits for changes to settle, and
+  would act on them after that. So `ChangeQueue`, in place of ASP.NET's queue of changes, has none left from the moment
+  ASP.NET decides to unload. The AppDomain's static files get the check that goes with files not watched, whose module
+  every AppDomain of an overlapped application has from the start, as it can't be added to one that serves.
+- **ASP.NET counts it as shutting down**, and it is left at that. So ASP.NET keeps nothing that it compiles from then on
+  in Temporary ASP.NET Files, nor does it trim its cache when memory runs low. The application must not count it so:
+  many a library ends its background work once `HostingEnvironment.ShutdownReason` has one, for good, and a broken
+  deployment can have the AppDomain serve for days. So `UnloadHold` takes the reason away while the AppDomain is held,
+  and puts it back when it goes. What looks in the moment before that, or while ASP.NET waits for changes to settle,
+  still sees it.
+
+**Keeping the code of the two apart.** An application's AppDomains all have the same files: its `bin`, and what ASP.NET
+compiled, in Temporary ASP.NET Files. ASP.NET counts on the last AppDomain having gone when the next starts. Here it
+hasn't, and `ApplicationCode` sees to what would go wrong, before the new one is created:
+
+- The old one would find a page it is first asked for in that folder, as the new one compiled it, for its own
+  `App_Code`, which would be loaded along with it. So it no longer looks there, and compiles such a page itself. What it
+  compiles so it marks for deletion as it goes, and ASP.NET deletes it when the application next starts.
+- A page it has in use may have been compiled, before it started, for a control or a master page that nobody has asked
+  it for yet. Compiled again, that would be of another type than the one the page casts it to. So it takes all of those
+  from the folder first (`BuildResult.VirtualPathDependencies` has them).
+- It would load an assembly of `bin` it first needs from the new `bin`. So it loads them as it comes up, as ASP.NET does
+  before it compiles a page: all but those that `web.config` removes, and the translations of any, in `bin\de` say.
+- The new one's start deletes what is in the folder and not loaded by anyone, such as the translations (`.de.resx`, say)
+  that the old one hasn't used yet. So the old one loads them all first.
+- If only translations have changed in a folder of resources, ASP.NET compiles them into the files they were in before,
+  and what an AppDomain has loaded from a file the runtime gives the next that loads it, whatever is in it by then. So
+  right before the new one is created, the old one compares those folders with what ASP.NET noted of them when it
+  compiled them, as ASP.NET will. If that would do so, the old one deletes the note. ASP.NET then compiles the folder
+  under another name: for an `App_LocalResources` that and the pages it is for, and for `App_GlobalResources`, which
+  everything else is compiled with, the whole application (`hash.web`).
+- Session state kept outside the process, and view state, may have objects of types from `App_Code`, which name the
+  assembly they came from. Where that has gone, as after most recycles, the runtime asks ASP.NET, which gives it the
+  present one. Here the old AppDomain has it loaded, so it can't be deleted, and the runtime finds it: the object would
+  be of the wrong type. So as the new one takes over it has such a file renamed, as ASP.NET does elsewhere with one it
+  can't delete. The old one can't compile any more pages then, and has only its last requests to finish.
+- With `compilation`'s `optimizeCompilations`, `App_Code` and the like go by the same names each time too, which nothing
+  here can change. So an application that turns it on recycles as under `External`, and the log says so.
+
+**Taking over.** `OverlappedApplication` runs a recycle on a thread of its own. It waits a second, as what changes a
+file mostly changes others too, and each change costs the AppDomain that is starting by then. Then it creates an
+AppDomain, and has it answer the warm-up requests. They go through `SystemWebMiddleware` as a client's do, but to the
+new slot, and the response goes nowhere. They enter the AppDomain by an entry point of their own (`WarmUp` in the host
+table), as a status alone doesn't say whether the application works: with `customErrors`, or an `Application_Error` that
+clears the error, ASP.NET answers one with a redirect, or with a page that says sorry and a status of 200; and a page
+whose master page is missing it answers with 404, as if the page weren't there. So `WarmUpRequest` holds the answer back
+until the request has ended, and goes by the errors that ASP.NET had noted in the request's context when the answer was
+complete: one that comes up as it goes out, in `Application_PreSendRequestHeaders` say, ASP.NET notes too, but the
+client gets its answer. An error that isn't the client's it logs, as nobody would see it otherwise, and answers with a
+status of 500 or above. A 404 is the client's if the application throws it, or if it is for what the request asked for,
+and not if ASP.NET throws it at the page, for a control the page loads, say: the exceptions tell by where they were
+thrown, and by what wraps them. If all come back with less, the new slot is the one that serves from then on, and the
+old one gets `StopHost`. Requests in the old AppDomain finish there, and one that reaches it too late is refused, and
+goes to the new one, as on any recycle.
+
+**When that fails.** A new AppDomain that can't be created, in which ASP.NET can't initialize the application, or that
+answers with an error is unloaded, and the next attempt follows after 5 seconds, the one after that after 10, and so on
+up to a minute. Only time brings it about: nothing watches the files by now, as the old AppDomain no longer does, and
+the new one has gone. If ASP.NET decides to unload the new one too, for a change made as it started, that is no failure,
+and the next attempt follows after a second; but three of those in a row count as one, as the application's start-up may
+be what changes the files. The host asks the new AppDomain for that decision (`IsGoing` in the host table) rather than
+wait to be asked itself (`HostLeaving`): ASP.NET may wait for more changes in between, for as long as
+`waitChangeNotification` says, and what it has by then is half a deployment. Nor does one that is to go have to wait
+that out, and keep the app ID meanwhile: `Shutdown` ends the wait. An `App_Offline.htm` that turns up ends the recycle,
+as does stopping the host: the old AppDomain unloads, and the next request, if there is one, creates another, or gets
+the one that is being created.
+
+**When it never settles.** The old AppDomain's `Application_End` comes once the new one has taken over, and watches the
+files. If it changes one of those, or deletes a folder, ASP.NET is to unload the new one too, whose own
+`Application_End` then does the same to the next, without a request in between. On any other recycle the old one is
+mostly done before the next starts. So after three AppDomains in a row that served for less than a minute, the next come
+as after failed attempts, up to a minute apart, and the log says why that may be.
+
+**When the new one waits for the old.** An application's start-up may wait for what only one AppDomain can have, and the
+old one has it for as long as it serves. While the new one warms up, only this application waits, the old one serves,
+and the log says so after a minute. But some of the start-up code runs while `CreateObject` creates the AppDomain, its
+`PreApplicationStartMethod`s and App_Code's `AppInitialize`, and until that returns the process can create no other
+AppDomain, for any application. So `OverlappedApplication` creates on yet another thread, and after 5 minutes lets the
+old one go; requests then wait for the new one, as on any other recycle. Those are minutes of its own: while the process
+is still at another application's AppDomain, which the old one can't be holding up, it serves on (`HostCreating`).
+
 ## Not recycling
 
 With `SystemWebRecycling.Never` an external application runs under `ExternalUnwatched`: once its AppDomain is up, and
@@ -296,9 +409,9 @@ before its first request, `IgnoreFileChanges` has ASP.NET stop watching its file
 its internal methods, and one in `web.config` wins over it. So `FileChanges` does in the new AppDomain what the setting
 would have done from the start, by reflection. It stops `HttpRuntime`'s `FileChangesMonitor`, which waits out a change
 it is being told of at that moment, and then sets its mode to disabled: one that is only stopped takes every file it is
-asked about later for missing. One thing it puts back where `Stop` took it from, the stopped watcher for deleted folders:
-many an `Application_Start` stops that one itself, by reflection, as ASP.NET has no setting for it alone, and would fail
-on finding none. Where ASP.NET never made one, as it watched nothing, an idle one goes there.
+asked about later for missing. One thing it puts back where `Stop` took it from, the stopped watcher for deleted
+folders: many an `Application_Start` stops that one itself, by reflection, as ASP.NET has no setting for it alone, and
+would fail on finding none. Where ASP.NET never made one, as it watched nothing, an idle one goes there.
 
 Until that step ASP.NET watches the files as usual, on purpose. A change while the application starts, a deployment
 still under way say, has ASP.NET unload the AppDomain, and the host creates another (see Recycling), where one that came
@@ -309,14 +422,14 @@ has decided to unload by then is left to it: it serves for as long as ASP.NET wa
 Nothing then unloads the AppDomain but the application: `HttpRuntime.UnloadAppDomain()`, an `idleTimeout`, or that
 ASP.NET can't initialize it, after which ASP.NET unloads it as ever. The next request then creates another, as on a
 recycle, which reads the files as they are by then. An application asks for that on purpose, and one that failed to
-start has to be able to start once it is fixed, so neither is refused. But ASP.NET's compiler has reasons of its own that
-are no change it watches for. The pages of a folder are compiled into one assembly, and one compiled before the process
-started is looked at only when a page is first asked for; found changed, the whole folder is compiled anew, the pages
-already in use included. The fifteenth time it does that to an assembly in use (`compilation`'s
+start has to be able to start once it is fixed, so neither is refused. But ASP.NET's compiler has reasons of its own
+that are no change it watches for. The pages of a folder are compiled into one assembly, and one compiled before the
+process started is looked at only when a page is first asked for; found changed, the whole folder is compiled anew, the
+pages already in use included. The fifteenth time it does that to an assembly in use (`compilation`'s
 `numRecompilesBeforeAppRestart`), or the first if the assembly has a WCF service (`.svc`) in use, ASP.NET unloads the
-AppDomain. So a deployment that changed a page in each of fifteen folders, or one beside a service, while the process was
-stopped, would have had the application end a while after it started. `FileChanges` sets the limit to a number the count
-never is, and leaves out the unload for a service.
+AppDomain. So a deployment that changed a page in each of fifteen folders, or one beside a service, while the process
+was stopped, would have had the application end a while after it started. `FileChanges` sets the limit to a number the
+count never is, and leaves out the unload for a service.
 
 **Static files** need more. ASP.NET's output cache takes the response of `StaticFileHandler`, for up to a day, and keeps
 the file's path and length rather than its bytes, counting on a file change to drop the entry. With nothing watched, a
@@ -341,7 +454,8 @@ The module is added with `HttpApplication.RegisterModuleInternal`, as `web.confi
 `RegisterModule` adds. ASP.NET takes on no more modules once it has processed a request, and the application's start-up
 code may have had it process one, to warm up say. So `FileChanges` opens its list again, and has it drop the instance of
 the application that request was given, which doesn't have the module. And it gives ASP.NET the module's type under the
-alias of its assembly (see The two assemblies), as ASP.NET looks the type up by name for every instance of the application.
+alias of its assembly (see The two assemblies), as ASP.NET looks the type up by name for every instance of the
+application.
 
 ## Integrated applications
 
@@ -457,9 +571,5 @@ These come from the spikes that led here.
 
 - **Streaming.** Request bodies are read whole before ASP.NET sees them, and a file response is held in memory until
   the next flush.
-- **Forced unloads.** If ASP.NET gives up waiting (`shutdownTimeout`) and unloads an AppDomain with a call still
-  inside it, .NET Framework aborts that thread, and the abort would reach the native boundary.
 - **Threads.** ASP.NET runs the synchronous part of a request on the server's thread-pool thread, as under ISAPI.
-- **HTTPS** is untested. Kestrel on .NET 10 negotiates HTTP/2 over TLS; the tests speak HTTP/2 to it without TLS, and
-  HTTP/3 not at all. Kestrel 2.3, on .NET Framework, speaks only HTTP/1.x.
 - **Unsupported:** Windows authentication, client certificates, and most server variables.

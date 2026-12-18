@@ -61,7 +61,7 @@ sealed class SystemWebRuntime
             return new IntegratedApplication(virtualPath, options, logger, lifetime.StopApplication);
 
 #endif
-        return new ExternalApplication(virtualPath, options, logger);
+        return options.Recycling == SystemWebRecycling.Overlapped ? new OverlappedApplication(virtualPath, options, logger) : new ExternalApplication(virtualPath, options, logger);
     }
 
     void Stop()

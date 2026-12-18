@@ -43,8 +43,8 @@ new WebHostBuilder()
 
 `MapSystemWeb` takes a virtual path (`/`, or `/legacy` to mount the application under a path) and the application's
 folder, and optionally further options: default documents, hidden path segments, whether to start the AppDomain at
-once, whether a change to the application's files [recycles](#recycling) it, and how long to wait for it to unload when
-the host stops.
+once, whether a change to the application's files [recycles](#recycling) it, what a new AppDomain is asked for before it
+takes over, and how long to wait for one to unload when the host stops.
 
 Give the folder as an absolute path, such as `Path.Combine(AppContext.BaseDirectory, "site")`: a relative one is
 resolved against the process's current directory, not the content root, and a Windows service's is
@@ -76,7 +76,7 @@ There are two ways to host an application, each with a method of its own:
 | --- | --- | --- |
 | Host | .NET 10 or .NET Framework | .NET Framework only |
 | AppDomain | one ASP.NET creates for the application, apart from the host's | the host's own, so the process has one |
-| A change to `web.config` or `bin` | recycles it: ASP.NET unloads the AppDomain, and the next request starts another; or does nothing, [if you choose](#recycling) | takes a new process: nothing is watched, and nothing recycles |
+| A change to `web.config` or `bin` | recycles it: ASP.NET unloads the AppDomain, and the next request starts another; or another takes over first, or nothing happens, [as you choose](#recycling) | takes a new process: nothing is watched, and nothing recycles |
 | Assemblies | the application's own `bin` | the host's folder |
 | Applications in a process | any number | one, and no external ones beside it |
 
@@ -137,22 +137,83 @@ On .NET 10 the two stay apart: the application's code runs on .NET Framework, so
 
 An external application recycles as under IIS, unless you choose otherwise. ASP.NET watches its files, and after a
 change to what it runs on, `web.config`, `Global.asax`, `bin` or `App_Code` say, it unloads the AppDomain once its
-requests have finished; the next request waits while another starts. One whose files only ever change while the process
-is stopped, as when a deployment replaces the whole service, can do without:
+requests have finished; the next request waits while another starts. The application's `Recycling` option has the
+choice:
+
+| `SystemWebRecycling` | After such a change |
+| --- | --- |
+| `OnChange`, the default | the AppDomain unloads, and the next request starts another |
+| `Overlapped` | the AppDomain serves until another has started, warmed up and taken over |
+| `Never` | nothing happens until the process restarts |
+
+### Overlapped
+
+```csharp
+app.MapSystemWeb("/", @"C:\sites\legacy", options =>
+{
+    options.Recycling = SystemWebRecycling.Overlapped;
+    options.WarmUpUrls.Add("/products/Default.aspx");
+});
+```
+
+No request waits for the application to start again. When ASP.NET is to unload the AppDomain, after a change or because
+the application called `HttpRuntime.UnloadAppDomain()`, that one goes on serving. Another starts beside it, on the files
+as they are by then, and gets a request for each of the `WarmUpUrls`: `/`, and those you add. Once it has answered them
+without an error, it takes over, and the old one unloads as its last requests finish.
+
+- **A version that doesn't work never serves.** If the new AppDomain doesn't start, or one of those requests ends in an
+  error, the old one goes on serving. The log has the error, and another attempt follows, after 5 seconds at first and
+  later every minute, so a broken deployment only has to be put right.
+- **An error is a status of 500 or above**, and what would be one but for `customErrors` or `Application_Error`. So is a
+  control, master page or assembly that the page needs and that isn't there, though ASP.NET has a 404 for it. A 404 for
+  the page itself will do as an answer, and so will one the application throws. So will an error that a page answers
+  itself, in a `catch`, `Page_Error` or its `ErrorPage`: then have a page to warm up with that says 500 when the
+  application doesn't work.
+- **Two copies run side by side for a while**, and the new one's `Application_Start` comes before the old one's
+  `Application_End`. Leave an application that needs something for itself alone, a locked file say, at `OnChange`: the
+  new copy would fail, or wait, for as long as the old one has it. And an `Application_End` that changes what ASP.NET
+  watches, `bin` say, has the new copy recycle in its turn, over and over: less and less often, up to once a minute, and
+  the log says so.
+- **The old copy stays as it was**, its pages with the code they were compiled for, and what it keeps in ASP.NET's cache
+  until a file changes, data files included. Only what it first needs by then it reads as the deployment left it, a page
+  nobody had asked for say, and so it does a folder's own `web.config` once nobody has asked for anything in that folder
+  for a minute; and static files are the new ones at once. This begins with the first change that recycles, so have a
+  deployment copy `bin` before the pages; and it lasts until a new copy has taken over, so don't leave a broken
+  deployment at that.
+- **What it has in memory goes with it**, in-process session state and ASP.NET's cache included, as on any recycle.
+- **The old copy goes first in three cases**, and requests wait for the new one, or get its error: for an
+  `App_Offline.htm`, which takes the application offline at once; if ASP.NET takes more than 5 minutes to create the new
+  AppDomain; and, as with `OnChange`, if `compilation`'s `optimizeCompilations` is on in `web.config`, with which the
+  new copy would get the old one's `App_Code`. The log says so.
+- **An AppDomain with nothing to serve just unloads**, as with `OnChange`, and the next request starts another: after an
+  `idleTimeout` in `web.config`, if ASP.NET can't initialize the application, or if its `Application_Start` calls
+  `HttpRuntime.UnloadAppDomain()` because it can't do without what failed.
+
+The requests come from the host itself, not through the server, for `localhost`, with the User-Agent
+`Mozilla/5.0 (compatible; Alethic.AspNetCore.SystemWeb-WarmUp)`. No client gets their answers: ASP.NET's output cache
+doesn't keep them. An application that goes by its host name, or wants HTTPS, needs whole URLs, and not the default:
+
+```csharp
+options.WarmUpUrls.Clear();
+options.WarmUpUrls.Add("https://www.example.com/products/");
+```
+
+### Never
 
 ```csharp
 app.MapSystemWeb("/", @"C:\sites\legacy", options => options.Recycling = SystemWebRecycling.Never);
 ```
 
-ASP.NET then watches none of its files once it has started, whatever `fcnMode` its `web.config` sets. An integrated
-application never has them watched. Either way:
+This is for an application whose files only ever change while the process is stopped, as when a deployment replaces the
+whole service. ASP.NET watches none of its files once it has started, whatever `fcnMode` its `web.config` sets. An
+integrated application never has them watched. Either way:
 
 - **What ASP.NET has read or compiled stays as it was** until the process restarts: the application's `web.config`,
   `bin`, pages. So does what the application keeps until a file changes, in ASP.NET's cache or in a `MemoryCache` with a
-  `HostFileChangeMonitor`; a `FileSystemWatcher` of its own still works. What it first needs later, the pages of a folder
-  nobody has asked for yet say, it reads as it is by then, and so it does a folder's own `web.config` once nobody has
-  asked for anything in that folder for a minute. So a deployment over a running application leaves it half old and half
-  new: stop the process, replace the files, and start it again.
+  `HostFileChangeMonitor`; a `FileSystemWatcher` of its own still works. What it first needs later, the pages of a
+  folder nobody has asked for yet say, it reads as it is by then, and so it does a folder's own `web.config` once nobody
+  has asked for anything in that folder for a minute. So a deployment over a running application leaves it half old and
+  half new: stop the process, replace the files, and start it again.
 - **Static files are served as they are.**
 - **An `App_Offline.htm` doesn't take it offline**, unless it is there at the application's first request. ASP.NET then
   answers with it, and ends the application 10 seconds later.

@@ -26,6 +26,8 @@ static unsafe class HostCallbacks
     static IntPtr flush;
     static IntPtr isClientConnected;
     static IntPtr closeConnection;
+    static IntPtr hostCreating;
+    static IntPtr hostLeaving;
     static IntPtr hostStopping;
     static IntPtr hostUnloaded;
     static IntPtr log;
@@ -38,6 +40,8 @@ static unsafe class HostCallbacks
         flush = bridge->Flush;
         isClientConnected = bridge->IsClientConnected;
         closeConnection = bridge->CloseConnection;
+        hostCreating = bridge->HostCreating;
+        hostLeaving = bridge->HostLeaving;
         hostStopping = bridge->HostStopping;
         hostUnloaded = bridge->HostUnloaded;
         log = bridge->Log;
@@ -61,6 +65,19 @@ static unsafe class HostCallbacks
         var f = closeConnection;
         if (f != IntPtr.Zero)
             ((delegate* unmanaged[Stdcall]<long, int>)f)(request);
+    }
+
+    public static void HostCreating(long token)
+    {
+        var f = hostCreating;
+        if (f != IntPtr.Zero)
+            ((delegate* unmanaged[Stdcall]<long, void>)f)(token);
+    }
+
+    public static bool HostLeaving(long token, bool canServe)
+    {
+        var f = hostLeaving;
+        return f != IntPtr.Zero && ((delegate* unmanaged[Stdcall]<long, int, int>)f)(token, canServe ? 1 : 0) != 0;
     }
 
     public static int HostStopping(long token)

@@ -9,12 +9,12 @@ namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 
 /// <summary>
 /// Has ASP.NET's output cache look at the files of a response before it sends the response again, in an application whose
-/// files ASP.NET doesn't watch (<see cref="FileChanges.Unwatched"/>).
+/// files ASP.NET doesn't watch, or may stop watching while it serves (<see cref="FileChanges.Unwatched"/>).
 /// </summary>
 /// <remarks>
 /// The cache keeps a response that sends a file, as every static file's is, as the file's path and length, not its bytes,
-/// and counts on being told when the file changes. It never is here, so a changed file would go out cut to its old length,
-/// or end short of it, for as long as the response stays cached: a day, for a static file. A response without a file goes
+/// and counts on being told when the file changes. Not told, it would send a changed file cut to its old length, or end
+/// short of it, for as long as the response stays cached: a day, for a static file. A response without a file goes
 /// out as it was, whole; how long it stays in the cache is the application's business. Which responses the cache takes, and
 /// which requests it answers, stays as it is without this module, but for what follows from a changed file.
 /// </remarks>

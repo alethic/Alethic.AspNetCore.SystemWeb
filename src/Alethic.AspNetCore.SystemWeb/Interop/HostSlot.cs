@@ -53,6 +53,25 @@ sealed unsafe class HostSlot
     public bool HostingInitFailed { get; set; }
 
     /// <summary>
+    /// Called as ASP.NET begins to create the AppDomain, which it may first have to wait for: see
+    /// <see cref="NativeBridgeTable.HostCreating"/>.
+    /// </summary>
+    public Action? Creating { get; set; }
+
+    /// <summary>
+    /// Asked, on a thread of ASP.NET's, once ASP.NET has decided to unload the AppDomain, if it was created with
+    /// <see cref="HostingMode.ExternalOverlapped"/>: whether it is to serve on, until <see cref="HostBridge.StopHost"/>,
+    /// and told whether it could. It unloads if there is nobody to ask.
+    /// </summary>
+    public Func<HostSlot, bool, bool>? Leaving { get; set; }
+
+    /// <summary>
+    /// Whether ASP.NET has decided to unload the AppDomain, as far as <see cref="Leaving"/> was asked. The application that
+    /// has the slot sets it, under the lock on its state.
+    /// </summary>
+    public bool IsLeaving { get; set; }
+
+    /// <summary>
     /// Completes when ASP.NET has said the AppDomain is going.
     /// </summary>
     public Task Retired => retired.Task;
@@ -125,6 +144,56 @@ sealed unsafe class HostSlot
     /// Hands a request to ASP.NET: 1 accepted, 0 refused because the AppDomain is going, -1 failed.
     /// </summary>
     public int ProcessRequest(byte* request, int length, long id) => ((delegate* unmanaged[Stdcall]<byte*, int, long, int>)Table->ProcessRequest)(request, length, id);
+
+    /// <summary>
+    /// As <see cref="ProcessRequest"/>, for a request of the host's own: see <see cref="NativeHostTable.WarmUp"/>.
+    /// </summary>
+    public int WarmUp(byte* request, int length, long id) => ((delegate* unmanaged[Stdcall]<byte*, int, long, int>)Table->WarmUp)(request, length, id);
+
+    /// <summary>
+    /// Whether ASP.NET has decided to unload the AppDomain, which it may do seconds before <see cref="Leaving"/> is asked.
+    /// </summary>
+    public bool IsGoing()
+    {
+        if (!TryEnter())
+            return true;
+
+        try
+        {
+            return ((delegate* unmanaged[Stdcall]<int>)Table->IsGoing)() != 0;
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    /// <summary>
+    /// Has the AppDomain, which serves on though ASP.NET has decided to unload it, make way for another that is about to be
+    /// created: see <see cref="NativeHostTable.PrepareNext"/>. Does nothing once the AppDomain is going.
+    /// </summary>
+    public void PrepareNext() => Call(Table->PrepareNext);
+
+    /// <summary>
+    /// Has the AppDomain get ready to take over from such a one: see <see cref="NativeHostTable.TakeOver"/>. Does nothing once
+    /// the AppDomain is going.
+    /// </summary>
+    public void TakeOver() => Call(Table->TakeOver);
+
+    void Call(IntPtr entry)
+    {
+        if (!TryEnter())
+            return;
+
+        try
+        {
+            ((delegate* unmanaged[Stdcall]<void>)entry)();
+        }
+        finally
+        {
+            Exit();
+        }
+    }
 
     static int InterlockedOr(ref int location, int value)
     {

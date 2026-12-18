@@ -13,7 +13,7 @@ namespace Alethic.AspNetCore.SystemWeb;
 /// <c>web.config</c> edit say, or because the application asked, it creates another for the next request, under the same
 /// app ID.
 /// </summary>
-sealed class ExternalApplication : SystemWebApplication
+class ExternalApplication : SystemWebApplication
 {
 
     /// <summary>
@@ -23,21 +23,22 @@ sealed class ExternalApplication : SystemWebApplication
     /// start-up code that changes what ASP.NET watches, or unloads the AppDomain itself, has every one go, and each costs
     /// an AppDomain.
     /// </summary>
-    const int MaxAbandoned = 3;
+    protected const int MaxAbandoned = 3;
 
     /// <summary>
     /// How long the application waits for its last AppDomain, still registered under the app ID they share, to leave
     /// ASP.NET's table, from the first attempt that found it there, before requests get 503 until it has left. The host
-    /// asks for a new AppDomain once ASP.NET has stopped the last, which it does only after taking it out, so this is
-    /// rare: one a host before this one left, say, which ASP.NET keeps there while it waits out file changes, as long as
-    /// httpRuntime's <c>waitChangeNotification</c> and <c>maxWaitChangeNotification</c> say.
+    /// asks for a new AppDomain once ASP.NET has stopped the last, or has asked whether that is to serve on, either of which
+    /// it does only after taking it out, so this is rare: one a host before this one left, say, which ASP.NET keeps there
+    /// while it waits out file changes, as long as httpRuntime's <c>waitChangeNotification</c> and
+    /// <c>maxWaitChangeNotification</c> say.
     /// </summary>
-    static readonly TimeSpan PreviousTimeout = TimeSpan.FromSeconds(10);
+    protected static readonly TimeSpan PreviousTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// How often, meanwhile, it looks again.
     /// </summary>
-    static readonly TimeSpan PreviousPoll = TimeSpan.FromMilliseconds(20);
+    protected static readonly TimeSpan PreviousPoll = TimeSpan.FromMilliseconds(20);
 
     readonly HostingMode mode;
 
@@ -51,6 +52,7 @@ sealed class ExternalApplication : SystemWebApplication
         mode = options.Recycling switch
         {
             SystemWebRecycling.OnChange => HostingMode.External,
+            SystemWebRecycling.Overlapped => HostingMode.ExternalOverlapped,
             SystemWebRecycling.Never => HostingMode.ExternalUnwatched,
             _ => throw new ArgumentOutOfRangeException(nameof(options), options.Recycling, "Not a way for an application to recycle."),
         };
@@ -77,7 +79,7 @@ sealed class ExternalApplication : SystemWebApplication
         var abandoned = 0;
         while (true)
         {
-            var slot = HostBridge.CreateHost(mode, PhysicalPath, VirtualPath, AppId, out var letGo);
+            var slot = TryCreateHost(out var letGo);
             if (slot != null || letGo)
             {
                 // the last AppDomain, if there was one, had left the table
@@ -122,6 +124,19 @@ sealed class ExternalApplication : SystemWebApplication
             Thread.Sleep(PreviousPoll);
         }
     }
+
+    /// <summary>
+    /// Creates an AppDomain, if it can: see <see cref="HostBridge.CreateHost"/>. That may have to wait for other
+    /// applications' first; <paramref name="creating"/> is called, on this thread, as ASP.NET begins.
+    /// </summary>
+    protected HostSlot? TryCreateHost(out bool letGo, Action? creating = null) => HostBridge.CreateHost(mode, PhysicalPath, VirtualPath, AppId, creating, OnLeaving, out letGo);
+
+    /// <summary>
+    /// ASP.NET has decided to unload an AppDomain of an application hosted with <see cref="HostingMode.ExternalOverlapped"/>,
+    /// and asks, on a thread of its own, whether that is to serve on, until <see cref="HostBridge.StopHost"/>. One that has
+    /// nothing to serve unloads whatever this returns: <paramref name="canServe"/> is <c>false</c>.
+    /// </summary>
+    protected virtual bool OnLeaving(HostSlot slot, bool canServe) => false;
 
     protected override void OnCreateFailed(Exception exception, bool starting)
     {

@@ -28,21 +28,43 @@ static class FileChanges
     /// Whether ASP.NET has decided to unload the AppDomain, though it may wait before it does, for other changes to follow
     /// say (<c>httpRuntime</c>'s <c>waitChangeNotification</c>).
     /// </summary>
-    static bool IsGoing => (bool)Internals.Property(typeof(HostingEnvironment), "ShutdownInitiated").GetValue(null);
+    public static bool IsGoing => (bool)Internals.Property(typeof(HostingEnvironment), "ShutdownInitiated").GetValue(null);
+
+    /// <summary>
+    /// Ends that wait, if there is one: ASP.NET looks every quarter of a second at how long ago the last change was. Throws
+    /// nothing.
+    /// </summary>
+    public static void EndWait()
+    {
+        try
+        {
+            Internals.Property(typeof(HttpRuntime), "LastShutdownAttemptTime").SetValue(Internals.Field(typeof(HttpRuntime), "_theRuntime").GetValue(null), DateTime.MinValue);
+        }
+        catch
+        {
+            // it ends by itself, once there have been no changes for as long as ASP.NET is to wait
+        }
+    }
 
     /// <summary>
     /// Leaves it to ASP.NET what a change does. A site may have it watch no files, with <c>fcnMode="Disabled"</c> in
     /// <c>web.config</c>; its output cache then looks at them. Called before the application's first request, as
     /// <see cref="CheckCachedFiles"/> is.
     /// </summary>
-    public static void Heed()
+    /// <param name="mayStop">
+    /// Whether <see cref="StopWatching"/> may follow, while the application serves, once ASP.NET has decided to unload the
+    /// AppDomain. ASP.NET then acts on no other change from that decision on.
+    /// </param>
+    public static void Heed(bool mayStop)
     {
         var monitor = Monitor();
-        if (monitor == null || !Internals.Field(monitor.GetType(), "_FCNMode").GetValue(monitor).Equals(Disabled))
-            return;
+        if (monitor != null && Internals.Field(monitor.GetType(), "_FCNMode").GetValue(monitor).Equals(Disabled))
+            unwatched = true;
 
-        unwatched = true;
-        CheckCachedFiles();
+        if (unwatched || mayStop)
+            CheckCachedFiles();
+        if (mayStop)
+            ChangeQueue.Install();
     }
 
     /// <summary>
@@ -75,7 +97,7 @@ static class FileChanges
     /// Has ASP.NET stop watching the application's files, so that no change to them starts unloading the AppDomain, and what
     /// ASP.NET has compiled stays as it is. What its output cache has of the files, <see cref="CheckCachedFiles"/> is for.
     /// </summary>
-    static void StopWatching()
+    public static void StopWatching()
     {
         unwatched = true;
 

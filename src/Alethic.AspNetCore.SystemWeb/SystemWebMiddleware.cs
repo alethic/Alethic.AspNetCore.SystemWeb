@@ -39,11 +39,19 @@ sealed class SystemWebMiddleware
 
     readonly SystemWebApplication application;
     readonly ILogger logger;
+    readonly HostSlot? warming;
 
-    public SystemWebMiddleware(SystemWebApplication application, ILogger logger)
+    /// <param name="application">The application.</param>
+    /// <param name="logger">Where to log.</param>
+    /// <param name="warming">
+    /// The AppDomain to hand the requests to, for the host's own, with which it warms up, rather than the one serving the
+    /// application.
+    /// </param>
+    public SystemWebMiddleware(SystemWebApplication application, ILogger logger, HostSlot? warming = null)
     {
         this.application = application;
         this.logger = logger;
+        this.warming = warming;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -73,8 +81,14 @@ sealed class SystemWebMiddleware
 
         if (IsFolderWithoutSlash(relative))
         {
-            RedirectToFolder(context, context.Request.PathBase.Add(new PathString(relative)));
-            return;
+            if (warming == null)
+            {
+                RedirectToFolder(context, context.Request.PathBase.Add(new PathString(relative)));
+                return;
+            }
+
+            // as a client would then ask for it
+            relative += "/";
         }
 
         var path = Combine(application.VirtualPath, ApplyDefaultDocument(relative));
@@ -106,9 +120,10 @@ sealed class SystemWebMiddleware
     }
 
     /// <summary>
-    /// Calls into the application's current AppDomain. Returns 1 accepted, 0 refused (the application has stopped,
-    /// every AppDomain tried was going, there was none to call yet, or an attempt to create one failed moments ago), -1
-    /// failed (creating an AppDomain, or the call). ASP.NET runs the synchronous part of the request on this thread.
+    /// Calls into the AppDomain serving the application, or the one that warms up. Returns 1 accepted, 0 refused (the
+    /// application has stopped, every AppDomain tried was going, there was none to call yet, or an attempt to create one
+    /// failed moments ago), -1 failed (creating an AppDomain, or the call). ASP.NET runs the synchronous part of the request
+    /// on this thread.
     /// </summary>
     unsafe int Dispatch(RequestState state, byte[] buffer, int length)
     {
@@ -117,7 +132,7 @@ sealed class SystemWebMiddleware
             HostSlot? slot;
             try
             {
-                slot = application.GetHost();
+                slot = warming ?? application.GetHost();
             }
             catch (Exception e)
             {
@@ -136,12 +151,12 @@ sealed class SystemWebMiddleware
             {
                 int result;
                 fixed (byte* p = buffer)
-                    result = slot.ProcessRequest(p, length, state.Id);
+                    result = warming == null ? slot.ProcessRequest(p, length, state.Id) : slot.WarmUp(p, length, state.Id);
 
                 if (result != 0)
                     return result;
 
-                // ASP.NET is unloading this AppDomain: the next GetHost creates another
+                // ASP.NET is unloading this AppDomain: the next GetHost creates another. Nothing does for one that warms up
                 slot.MarkRetired();
             }
             finally
@@ -358,7 +373,10 @@ sealed class SystemWebMiddleware
         return segments.Count > 0 && slash ? canonical + "/" : canonical;
     }
 
-    bool IsHidden(string relative)
+    /// <summary>
+    /// Whether a canonical path is below one of <see cref="SystemWebApplicationOptions.HiddenSegments"/>, or names one.
+    /// </summary>
+    internal bool IsHidden(string relative)
     {
         foreach (var segment in relative.Split(['/'], StringSplitOptions.RemoveEmptyEntries))
         {

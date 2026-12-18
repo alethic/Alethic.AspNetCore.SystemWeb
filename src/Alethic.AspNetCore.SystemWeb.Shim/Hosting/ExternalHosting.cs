@@ -68,13 +68,12 @@ sealed class ExternalHosting : ApplicationHosting
         if (Registered(context.AppId) == null)
             return next();
 
-        // The host asks for an AppDomain only when it has none, or ASP.NET has stopped its last, which ASP.NET does only
-        // once that has left the table: so this is one ASP.NET has not stopped, one a host before this one left, say, which
-        // ASP.NET keeps in the table while it waits out file changes (httpRuntime's waitChangeNotification); or one let go
-        // as it was created, as its shutdown began on the thread creating it, which stays in the table until it unloads.
-        // Created now, the new object would land in it, as with its ISAPIRuntime gone nothing tells CreateObject it is
-        // there. So it is told to go, should ASP.NET not have decided to unload it at all, and the host tries again in a
-        // moment
+        // The host asks for an AppDomain only once its last, if it had one, has left the table: ASP.NET has stopped that, or
+        // it serves until this one takes over. So this is another: one a host before this one left, say, which ASP.NET keeps
+        // in the table while it waits out file changes (httpRuntime's waitChangeNotification); or one let go as it was
+        // created, as its shutdown began on the thread creating it, which stays in the table until it unloads. Created now,
+        // the new object would land in it, as with its ISAPIRuntime gone nothing tells CreateObject it is there. So it is
+        // told to go, should ASP.NET not have decided to unload it at all, and the host tries again in a moment
         try
         {
             manager.ShutdownApplication(context.AppId);
@@ -105,6 +104,7 @@ sealed class ExternalHosting : ApplicationHosting
     {
         ISAPIRuntime? runtime = null;
         int result;
+        HostCallbacks.HostCreating(context.Token);
         try
         {
             // Not throwOnError: with it, an application that fails to initialize throws before ApplicationManager records its

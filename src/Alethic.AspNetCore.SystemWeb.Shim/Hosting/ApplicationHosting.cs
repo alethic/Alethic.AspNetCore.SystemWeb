@@ -22,6 +22,7 @@ abstract class ApplicationHosting
     {
         HostingMode.External => new ExternalHosting(HeedFileChanges),
         HostingMode.ExternalUnwatched => new ExternalHosting(IgnoreFileChanges),
+        HostingMode.ExternalOverlapped => new ExternalHosting(AskBeforeUnloading),
         HostingMode.Integrated => new IntegratedHosting(),
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Not a way of hosting an application."),
     };
@@ -66,6 +67,16 @@ abstract class ApplicationHosting
     protected static int IgnoreFileChanges(HostingContext context, Func<int> next)
     {
         context.Host!.IgnoreFileChanges();
+        return next();
+    }
+
+    /// <summary>
+    /// Has ASP.NET ask the host before it unloads the AppDomain, from now on, so that the host can have it serve until
+    /// another has taken over. See <see cref="UnloadHold"/>.
+    /// </summary>
+    protected static int AskBeforeUnloading(HostingContext context, Func<int> next)
+    {
+        context.Host!.AskBeforeUnloading();
         return next();
     }
 
