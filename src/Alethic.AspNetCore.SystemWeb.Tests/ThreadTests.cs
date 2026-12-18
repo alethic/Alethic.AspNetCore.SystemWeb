@@ -211,21 +211,65 @@ public class StartHandler : System.Web.IHttpHandler
 
     /// <summary>
     /// One that comes once the request has ended, from a thread that watches over it say, is for no other request. Under IIS
-    /// the thread's next one bears it.
+    /// the thread's next one bears it. Nor is an interrupt, which would have the thread's next wait throw.
     /// </summary>
-    [Fact]
-    public async Task AbortThatComesTooLateCostsNoOtherRequest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AbortThatComesTooLateCostsNoOtherRequest(bool interrupt)
     {
+        var what = interrupt ? "interrupts" : "aborts";
+        var ended = 0;
         LogCapture log;
-        await using (var host = await SiteHost.StartAsync())
+        await using (var host = await SiteHost.StartAsync((app, site) =>
+        {
+            // the request has ended here, as its thread has returned from it by then. A moment after the response is no sign
+            // of that: under load, ASP.NET may still run the page then, and the abort is that request's own
+            app.Use(async (context, next) =>
+            {
+                await next();
+                if (context.Request.Query.ContainsKey("watch"))
+                    Interlocked.Increment(ref ended);
+            });
+            app.MapSystemWeb("/", site);
+        }))
         {
             log = host.Log;
             for (var i = 0; i < 3; i++)
             {
-                await host.Client.GetStringAsync("/Thread.ashx?late=50");
-                await Task.Delay(200);
-                for (var j = 0; j < 3; j++)
-                    Assert.Equal("done", Lines.Get(await SoonAsync(host.Client.GetStringAsync("/Thread.ashx?task=1")), "task"));
+                var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "systemweb-tests", Guid.NewGuid().ToString("N"))).FullName;
+                try
+                {
+                    var watched = await host.Client.GetStringAsync($"/Thread.ashx?watch={Uri.EscapeDataString(folder)}&interrupt={(interrupt ? 1 : 0)}");
+                    await WaitForAsync(() => Volatile.Read(ref ended), i + 1, "requests ended");
+                    File.WriteAllText(Path.Combine(folder, "go"), "");
+
+                    // the next requests go once the application has asked for the abort or the interrupt, before Thread.Abort
+                    // returns: one asked for once the thread has taken the next request is that request's, as under IIS
+                    await WaitForAsync(() => Directory.GetFiles(folder, "asked-*").Length, 1, $"{what} asked for");
+                    for (var j = 0; j < 3; j++)
+                    {
+                        var text = await SoonAsync(host.Client.GetStringAsync("/Thread.ashx?task=1"));
+                        Assert.Equal("done", Lines.Get(text, "task"));
+#if NET
+                        // the thread that idled least takes the next request, so here the one interrupted, which runs it: an
+                        // interrupt that came out into the host instead would have had it go to a new thread, unseen
+                        if (interrupt && j == 0)
+                            Assert.Equal(Lines.Get(watched, "thread"), Lines.Get(text, "thread"));
+#endif
+                    }
+
+                    // Thread.Abort returns once the abort has begun, or the thread has ended. On .NET 10 the thread waits
+                    // outside the .NET Framework runtime, so the abort begins only as the thread calls in again, for the next
+                    // request here, or else the thread ends, once it has idled 20 seconds. So the test waits for Thread.Abort
+                    // only after the next requests, and for longer than those 20 seconds: to see it return, and leave no
+                    // aborter waiting as the host stops
+                    await WaitForAsync(() => Directory.GetFiles(folder, "returned-*").Length, 1, $"{what} returned", 60);
+                }
+                finally
+                {
+                    SiteHost.Delete(folder);
+                }
             }
         }
 

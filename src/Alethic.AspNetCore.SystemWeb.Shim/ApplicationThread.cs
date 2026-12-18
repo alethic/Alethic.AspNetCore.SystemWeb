@@ -16,6 +16,9 @@ readonly struct ApplicationThread
 
     static readonly FieldInfo? nameField = typeof(Thread).GetField("m_Name", BindingFlags.NonPublic | BindingFlags.Instance);
 
+    // so that a wait for it ends at once: see CancelInterrupt
+    static readonly ManualResetEvent alwaysSet = new ManualResetEvent(true);
+
     [DllImport("kernel32.dll", ExactSpelling = true)]
     static extern IntPtr GetCurrentThread();
 
@@ -50,12 +53,14 @@ readonly struct ApplicationThread
     }
 
     /// <summary>
-    /// For the beginning of an entry point. Cancels an abort that an application has asked for since the last request on this
-    /// thread ended: it is not for this one. Throws nothing.
+    /// For the beginning of an entry point. Cancels an abort or an interrupt that an application has asked for since the last
+    /// request on this thread ended: it is not for this one. Throws nothing.
     /// </summary>
     public static ApplicationThread Enter()
     {
+        // first, as the wait that cancels an interrupt would have an abort begin
         CancelAbort();
+        CancelInterrupt();
         return new ApplicationThread(Thread.CurrentThread);
     }
 
@@ -75,6 +80,25 @@ readonly struct ApplicationThread
         catch (ThreadStateException)
         {
             // cancelled since
+        }
+    }
+
+    /// <summary>
+    /// Cancels an interrupt that is still to come: one has the thread's next wait in the .NET Framework runtime throw, in
+    /// whatever runs on the thread by then. On .NET Framework a thread of the host's waits for its next request in that runtime,
+    /// and an interrupt ends that wait. On .NET 10 the thread waits outside it, where no interrupt reaches it, so one would come
+    /// in the next request, which may be another application's. Throws nothing.
+    /// </summary>
+    static void CancelInterrupt()
+    {
+        try
+        {
+            // a wait that ends at once, though first it throws for an interrupt
+            alwaysSet.WaitOne(0);
+        }
+        catch (ThreadInterruptedException)
+        {
+            // and that was it
         }
     }
 

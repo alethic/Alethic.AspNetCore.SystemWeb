@@ -15,7 +15,9 @@ using System.Web;
 /// file go in that folder, and says there that it has begun to; with hold=n too, n threads of the pool do that in its place.
 /// With task=1 it waits for a task of its own. With change=1 it leaves the thread with another name, priority and so on, and
 /// impersonating somebody, which change=2 has Windows do, past .NET.
-/// With abort=1 it aborts the thread, as some applications do to end a response; with late=n another thread does, n ms later.
+/// With abort=1 it aborts the thread, as some applications do to end a response; with late=n another thread does, n ms later;
+/// with watch=folder another thread does once there is a file go in that folder, or interrupts it with interrupt=1 too. It says
+/// there once it has asked for that, and once Abort or Interrupt has returned.
 /// </summary>
 public class ThreadHandler : IHttpHandler
 {
@@ -89,7 +91,58 @@ public class ThreadHandler : IHttpHandler
         if (late != null)
             new Thread(() => { Thread.Sleep(int.Parse(late)); thread.Abort(); }) { IsBackground = true }.Start();
 
+        string watch = context.Request.QueryString["watch"];
+        if (watch != null)
+        {
+            bool interrupt = context.Request.QueryString["interrupt"] == "1";
+            new Thread(() => AbortOnGo(thread, watch, interrupt)) { IsBackground = true }.Start();
+        }
+
         context.Response.Write("appDomain: " + HttpRuntime.AppDomainId + "\n");
+    }
+
+    static void AbortOnGo(Thread thread, string folder, bool interrupt)
+    {
+        while (!File.Exists(Path.Combine(folder, "go")))
+            Thread.Sleep(20);
+
+        if (interrupt)
+        {
+            thread.Interrupt();
+            Say(folder, "asked");
+        }
+        else
+        {
+            // Abort returns only once the abort has begun, which a thread outside the .NET Framework runtime puts off
+            new Thread(() => SayOnceAsked(thread, folder)) { IsBackground = true }.Start();
+            thread.Abort();
+        }
+
+        Say(folder, "returned");
+    }
+
+    static void SayOnceAsked(Thread thread, string folder)
+    {
+        while ((thread.ThreadState & (ThreadState.AbortRequested | ThreadState.Aborted | ThreadState.Stopped)) == 0)
+            Thread.Sleep(1);
+
+        Say(folder, "asked");
+    }
+
+    static void Say(string folder, string what)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, what + "-" + Guid.NewGuid().ToString("N")), "");
+        }
+        catch (IOException)
+        {
+            // the test has gone, with its folder. Thrown on, it would end the process
+        }
+        catch (UnauthorizedAccessException)
+        {
+
+        }
     }
 
     static void Wait(string folder)

@@ -433,14 +433,25 @@ its own aborts. Any other goes on at the end of each `catch`, however much that 
 for native code, which ends the process on .NET 10, and go through the host's code on .NET Framework. So the entry
 points cancel it, as IIS's does.
 
-Such an abort may also come too late: once the request has ended, from a thread that watches over it, say. On .NET
-Framework it strikes the thread as that waits for the next request, and ends it; what it has been given meanwhile goes
-to another. On .NET 10 the thread waits outside the .NET Framework runtime, and the abort comes once it calls in again,
-for whatever it runs next, a request of another application maybe. So the .NET Framework side marks a request as taken
-(`NativeRequestReader.Take`) before it hands it to ASP.NET. By that the host knows after an exception whether the
-request may go there again, on a new thread then. But an abort that comes after that still costs the request, and the
-application's `Thread.Abort` seems to wait for the thread meanwhile, up to the 20 seconds it idles. That is still to
-fix: `AbortThatComesTooLateCostsNoOtherRequest` fails now and then on .NET 10.
+Such an abort may also come too late: once the request has ended, from a thread that watches over it, say. So may an
+interrupt, which has the thread's next wait throw. Under IIS the thread's next request bears either. On .NET Framework
+either strikes the thread as that waits for the next request, and ends it; what it has been given meanwhile goes to
+another.
+
+On .NET 10 the thread waits outside the .NET Framework runtime, where neither reaches it, so both wait for the thread
+to call in again, for its next request, which may be another application's. An interrupt left behind like that is
+cancelled as that request starts (`ApplicationThread.Enter`), before anything in it can wait. An abort is raised as
+the thread calls in, before any code of the .NET Framework side's runs, and comes out into the host as an exception.
+The .NET Framework side marks a request as taken (`NativeRequestReader.Take`) only as it hands it to ASP.NET, so the
+host knows that this one got nowhere, and hands it to a new thread. The application's `Thread.Abort` of the idle thread
+waits until then, or until the thread ends, up to the 20 seconds it idles. For it to return at once, idle threads would
+have to wait inside the .NET Framework runtime, as they do on .NET Framework, through a call into it that only .NET 10
+would make. An abort or an interrupt that comes once that request has begun, past `ApplicationThread.Enter`, is that
+request's, as under IIS.
+
+`AbortThatComesTooLateCostsNoOtherRequest` has the application abort or interrupt the thread once the test's own
+middleware, ahead of the mapping, has seen its request end. It used to abort 50 ms after the page asked for that, and
+when the processors were busy, that struck the page itself, on either target, while ASP.NET still ran it.
 
 An application that starts, or recycles, holds nothing else up either, however long it takes. Of the requests that find
 no AppDomain, one has it created, on one of these threads, and the others wait for that one without a thread
