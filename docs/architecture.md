@@ -19,7 +19,9 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
 
 ## The two assemblies
 
-- **`Alethic.AspNetCore.SystemWeb`** (net48 and net10.0) is the host side: `AddSystemWeb`, `MapSystemWeb`, the middleware, and the bridge.
+- **`Alethic.AspNetCore.SystemWeb`** (net48 and net10.0) is the host side: `AddSystemWeb`,
+  `AddSystemWebApplication`, `MapSystemWeb`, `MapSystemWebApplication`, on .NET Framework
+  `AddIntegratedSystemWebApplication` and `MapIntegratedSystemWeb`, the middleware, and the bridge.
   It depends on Kestrel 2.3 on .NET Framework and on the ASP.NET Core shared framework on .NET 10.
 - **`Alethic.AspNetCore.SystemWeb.Shim`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the
   default AppDomain, and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced.
@@ -329,11 +331,12 @@ chunks. Kestrel's 5 seconds do where nothing shows the client the end, as readin
 without a `Content-Length`, and behind middleware that holds the response back. Over HTTP/2 and HTTP/3 the server asks
 the client to send no more instead.
 
-A client that sends `Expect: 100-continue`, as .NET Framework's own do with every POST, may wait to be told to send the
-body. Kestrel tells it as the application reads a body that hasn't come, unless the response has started, which it looks
-at without a lock, as an application does one thing after the other. Here reading the body and writing the response go
-on at once, and a `100 Continue` could land in the middle of the answer. So with such a client each read of the body,
-and the start of the response, waits for its turn (`RequestBody.Turn`), in the order in which ASP.NET asked for them.
+A client that sends `Expect: 100-continue`, as .NET Framework's own do with every POST that has a body, may wait to be
+told to send the body. Kestrel tells it as the application reads a body that hasn't come, unless the response has
+started, which it looks at without a lock, as an application does one thing after the other. Here reading the body and
+writing the response go on at once, and a `100 Continue` could land in the middle of the answer. So with such a client
+each read of the body, and the start of the response, waits for its turn (`RequestBody.Turn`), in the order in which
+ASP.NET asked for them.
 
 Middleware may have put streams of its own in the place of the server's, to decompress, buffer or cache. What the
 library knows of Kestrel's doesn't hold for those: whether there is a body, how long it is, or that the client sees the

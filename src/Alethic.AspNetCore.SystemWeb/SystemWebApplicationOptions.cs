@@ -64,7 +64,7 @@ public sealed class SystemWebApplicationOptions
 
     /// <summary>
     /// Whether to create the application's first AppDomain when the pipeline is built, rather than on the first
-    /// request; an application ASP.NET cannot initialize then fails the method that maps it. What creates the next, after
+    /// request; an application ASP.NET cannot initialize then fails the mapping. What creates the next, after
     /// ASP.NET unloads one (a <c>web.config</c> or <c>bin</c> change, say), is <see cref="Recycling"/>'s to say, whatever
     /// this is set to. Creating an AppDomain runs the application's <c>PreApplicationStartMethod</c> and
     /// <c>AppInitialize</c> code; ASP.NET raises <c>Application_Start</c> on an AppDomain's first request either way.
@@ -74,8 +74,8 @@ public sealed class SystemWebApplicationOptions
 
     /// <summary>
     /// What a change to the application's files does to the AppDomain it runs in: has ASP.NET recycle it, as under IIS, or
-    /// once another has taken over, or nothing until the process restarts. An application mapped with
-    /// <c>MapIntegratedSystemWeb</c>, which runs in the host's own AppDomain, never recycles, whatever this is set to.
+    /// once another has taken over, or nothing until the process restarts. An integrated application (.NET Framework),
+    /// which runs in the host's own AppDomain, never recycles, whatever this is set to.
     /// Defaults to <see cref="SystemWebRecycling.OnChange"/>.
     /// </summary>
     public SystemWebRecycling Recycling { get; set; } = SystemWebRecycling.OnChange;

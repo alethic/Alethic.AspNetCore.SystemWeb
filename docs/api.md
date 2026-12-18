@@ -1,0 +1,426 @@
+# API reference
+
+The library's whole public surface: three methods that register, three that map, the options a mapping takes and the
+ways an application can recycle. The other chapters say when to use each. This one says exactly what each does, what it
+refuses, and when.
+
+## The surface, per target
+
+| Member | .NET 10 | .NET Framework 4.8 |
+| --- | --- | --- |
+| [`AddSystemWeb`](#addsystemweb) | yes | yes |
+| [`AddSystemWebApplication`](#addsystemwebapplication) | yes | yes |
+| [`AddIntegratedSystemWebApplication`](#addintegratedsystemwebapplication) | no | yes |
+| [`MapSystemWeb`](#mapsystemweb) | yes | yes |
+| [`MapSystemWebApplication`](#mapsystemwebapplication) | yes | yes |
+| [`MapIntegratedSystemWeb`](#mapintegratedsystemweb) | no | yes |
+| [`SystemWebApplicationOptions`](#systemwebapplicationoptions) | yes | yes |
+| [`SystemWebRecycling`](#systemwebrecycling) | yes | yes |
+
+Nothing else is public: the library has no interfaces, events or exception types of its own.
+
+The `Add…` methods extend `IServiceCollection`, and are in its namespace, `Microsoft.Extensions.DependencyInjection`.
+The `Map…` methods extend `IApplicationBuilder`, and are in its namespace, `Microsoft.AspNetCore.Builder`.
+`SystemWebApplicationOptions` and `SystemWebRecycling` are in `Alethic.AspNetCore.SystemWeb`. A host that names either,
+as `options.Recycling = SystemWebRecycling.Overlapped` does, needs `using Alethic.AspNetCore.SystemWeb;`. A `configure`
+lambda that sets only other options needs nothing more, as the compiler infers the type of its parameter.
+
+## Registering
+
+### `AddSystemWeb`
+
+`IServiceCollection AddSystemWeb(this IServiceCollection services)`
+
+Adds what the mappings need, and returns `services`. Call it before mapping. Calling it again, or after
+`AddSystemWebApplication`, which adds the same, adds nothing more.
+
+- **On .NET 10** it also widens Kestrel's HTTP/2 connection window, unless the host sets a size other than Kestrel's
+  default. See [servers](servers.md#the-http2-connection-window).
+- **The applications log** through the host's logging. See [logging](logging.md).
+- **They stop with the host**, once its server has stopped taking requests: all of them together, each within its
+  [`ShutdownTimeout`](#shutdowntimeout). See [starting and stopping](starting-and-stopping.md#stopping-the-host).
+
+### `AddSystemWebApplication`
+
+`IServiceCollection AddSystemWebApplication(this IServiceCollection services, string name, PathString virtualPath,
+string physicalPath, Action<SystemWebApplicationOptions>? configure = null)`
+
+Registers the application in `physicalPath` as `name`, for [`MapSystemWebApplication`](#mapsystemwebapplication) to map
+at one path or at several, and adds what `AddSystemWeb` adds. Returns `services`. Nothing starts until the
+application's first mapping.
+
+- **`name`**: the application's own, among the host's applications. Names are case-sensitive: `shop` and `Shop` are two
+  applications.
+- **`virtualPath`**: the application's own root, `/` or a path such as `/shop`, with no slash at its end. It is what
+  `Request.ApplicationPath` says, and what ASP.NET makes the application's URLs from, wherever it is mapped.
+- **`physicalPath`**: the application's folder, with its `web.config` and `bin`. Pass an absolute path. It is checked
+  at the first mapping, not here.
+- **`configure`**: sets the application's [options](#systemwebapplicationoptions). It runs once, at the first mapping.
+
+It checks, in this order, and throws `ArgumentException`:
+
+1. `The path must start with '/' and, unless it is '/', not end with one.`, for `virtualPath`.
+2. `The application's name is required.`, for `name`.
+3. `A classic ASP.NET application is registered as {name} already.`, for `name`.
+
+On .NET 10 these come out of the call. On .NET Framework they come out of `Build()`, which runs `ConfigureServices`.
+
+The host's service provider must support keyed services, as ASP.NET Core's own does on both targets. A host that has
+put another provider in its place needs one that does.
+
+Two names are two applications, each with AppDomains of its own, even on the same folder and path. See
+[registered applications](registered-applications.md#register-it-then-map-it).
+
+### `AddIntegratedSystemWebApplication`
+
+.NET Framework 4.8 only.
+
+`IServiceCollection AddIntegratedSystemWebApplication(this IServiceCollection services, string name, PathString
+virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null)`
+
+It has the parameters, checks and return of `AddSystemWebApplication`, and registers an application that is to run in
+the host's own AppDomain, as one that [`MapIntegratedSystemWeb`](#mapintegratedsystemweb) maps does. Map it with
+`MapSystemWebApplication`, at one path or at several. Its first mapping applies `MapIntegratedSystemWeb`'s rules. See
+[hosting modes](hosting-modes.md#integrated).
+
+## Mapping
+
+What holds for all three methods:
+
+- **They extend `IApplicationBuilder`** and return it, so calls chain. A mapping is middleware: at `/` it ends the
+  pipeline, and at any other path it is a branch of it.
+- **A mapping takes every request under its path.** ASP.NET answers each, 404s included, and nothing added to the
+  pipeline after the mapping sees it. So map a nested path before its parent, and `/` last. See
+  [mapping](mapping.md#several-applications-and-their-order).
+- **When it runs:** on .NET 10, with `WebApplication`, inside the call; on .NET Framework, with `WebHostBuilder`, as the
+  host starts, in `Start()` or `Run()`. Its exceptions come out there. See
+  [starting and stopping](starting-and-stopping.md#where-its-exceptions-come-out).
+- **What it does:** it checks what it is given, starts the .NET Framework side if it is the first in the process, and,
+  unless [`StartImmediately`](#startimmediately) is off, creates the application's first AppDomain.
+  [Starting and stopping](starting-and-stopping.md#what-a-mapping-does-in-order) has the steps in order, and
+  [Exceptions](#exceptions) below has what each can throw.
+
+### `MapSystemWeb`
+
+`IApplicationBuilder MapSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath,
+Action<SystemWebApplicationOptions>? configure = null)`
+
+Serves the application in `physicalPath` at `virtualPath`, in AppDomains of its own. Each call is an application of its
+own, with its own AppDomains, session state, cache and app ID, even on a folder that another call maps too.
+
+- **`app`**: the pipeline. `AddSystemWeb` or `AddSystemWebApplication` must have been called on its services.
+- **`virtualPath`**: `/`, or a path such as `/legacy`, with no slash at its end. ASP.NET makes the application's URLs
+  from it, so it should be the whole of the path at which the browser sees the application. See
+  [mapping](mapping.md#the-path).
+- **`physicalPath`**: the application's folder, with its `web.config` and `bin`. A relative path is resolved against the
+  process's current directory, not the content root: pass an absolute path, such as
+  `Path.Combine(AppContext.BaseDirectory, "site")`.
+- **`configure`**: sets the application's [options](#systemwebapplicationoptions). It runs once, inside the mapping, and
+  may set `PhysicalPath` in place of `physicalPath`.
+
+### `MapSystemWebApplication`
+
+`IApplicationBuilder MapSystemWebApplication(this IApplicationBuilder app, PathString path, string name)`
+
+Serves the application registered as `name` at `path`, which may be any path, whatever the application's own root.
+Mapped at several paths, it is still one application, with one AppDomain, session state and cache. Its first mapping
+that requests can reach runs its `configure`, checks its folder and starts it. A mapping that no request could reach is
+refused before it starts anything.
+
+Each request reaches the application at its own root, as from a proxy. The host's own `X-Forwarded-Prefix`,
+`X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` headers take the place of any the client sent. See
+[registered applications](registered-applications.md#what-the-application-gets).
+
+- **`path`**: `/`, or a path such as `/apps/shop`, with no slash at its end.
+- **`name`**: the name the application is registered under, case-sensitive.
+
+### `MapIntegratedSystemWeb`
+
+.NET Framework 4.8 only.
+
+`IApplicationBuilder MapIntegratedSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath,
+Action<SystemWebApplicationOptions>? configure = null)`
+
+Serves the application as `MapSystemWeb` does, with the same parameters, but in the host's own AppDomain:
+
+- **The host's folder is the application's `bin`.** `physicalPath` holds its pages, files and `web.config`. It must not
+  have the host's own folder in it, unless that is below one of its `HiddenSegments`, as a project's `bin` is.
+- **It is the only classic ASP.NET application of its process**, which starts it once. If it ends, the host stops.
+- **It never recycles.** `Recycling` and `WarmUpUrls` are ignored, and ASP.NET watches none of its files.
+- **Some settings of its `web.config` fail it**: partial trust, a cache provider of its own, the legacy CAS model, and
+  an `httpRuntime` `targetFramework` that isn't a version.
+
+See [hosting modes](hosting-modes.md#integrated) and
+[what integrated hosting refuses](hosting-modes.md#what-integrated-hosting-refuses).
+
+## `SystemWebApplicationOptions`
+
+A mapping makes the options of its application, and runs `configure` on them once. Set them there, and only there:
+what changes them later, through an object kept from `configure` say, has no defined effect. The lists can't be
+replaced, only changed in place: `Clear()` them, `Add` to them, or `Remove` from them in `configure`.
+
+### `PhysicalPath`
+
+`string`. Defaults to the `physicalPath` the application is mapped or registered with.
+
+The application's folder, with its `web.config` and `bin`. A relative path is resolved against the process's current
+directory, not the content root, and a Windows service's current directory is `C:\Windows\System32`: pass an absolute
+path. See [getting started](getting-started.md#the-applications-folder).
+
+**Checked** at the mapping, after `configure`: an empty or blank one throws `ArgumentException`, and a folder that
+doesn't exist `DirectoryNotFoundException`.
+
+### `DefaultDocuments`
+
+`IList<string>`, get-only: change the list in place, in `configure`, with `Insert`, `Add`, `Remove` or `Clear()`.
+Defaults to `Default.aspx`, `Default.htm`, `index.htm` and `index.html`.
+
+The documents served for a request to a folder, in order of preference: the first that exists is served. It takes the
+place of IIS's `defaultDocument`, which nothing reads here. See [mapping](mapping.md#folders-and-default-documents).
+
+**Never checked.**
+
+### `HiddenSegments`
+
+`IList<string>`, get-only: change the list in place, in `configure`, with `Insert`, `Add`, `Remove` or `Clear()`.
+Defaults to `bin`, `App_Code`, `App_GlobalResources`, `App_LocalResources`, `App_WebReferences`, `App_Data` and
+`App_Browsers`.
+
+Path segments never served, at any depth, compared without regard to case: a request for one gets 404. It takes the
+place of IIS's request filtering, without which the classic pipeline would serve the assemblies in `bin`. See
+[mapping](mapping.md#hidden-segments).
+
+**Never checked.**
+
+### `StartImmediately`
+
+`bool`. Defaults to `true`.
+
+Whether to create the application's first AppDomain as the mapping runs, rather than at the first request. An
+application that ASP.NET can't initialize then fails the mapping. Creating an AppDomain runs the application's
+`PreApplicationStartMethod` and `AppInitialize` code; `Application_Start` runs at its first request either way. What
+creates the next AppDomain, after a recycle, is up to [`Recycling`](#recycling). See
+[starting and stopping](starting-and-stopping.md#startimmediately).
+
+**Never checked.**
+
+### `Recycling`
+
+[`SystemWebRecycling`](#systemwebrecycling). Defaults to `OnChange`.
+
+What a change to the application's files does to the AppDomain it runs in. An integrated application never recycles,
+and ignores it. See [recycling](recycling.md).
+
+**Checked** at the mapping, except for an integrated application: a value that is none of the three throws
+`ArgumentOutOfRangeException`.
+
+### `WarmUpUrls`
+
+`IList<string>`, get-only: change the list in place, in `configure`, with `Insert`, `Add`, `Remove` or `Clear()`.
+Defaults to `/`.
+
+Under `Overlapped` only: what a new AppDomain is asked for, in order, before it takes over, which it does once it has
+answered each without an error. Each is a path within the application, its root being `/`, or a whole `http` or `https`
+URL of the application's, such as `https://www.example.com/start.aspx`. Under `OnChange` and `Never` the warm-up URLs
+are not used. See [recycling](recycling.md#warm-up-urls).
+
+**Checked** at the mapping, under `Overlapped` only: an entry that is neither throws `ArgumentException`, and so does a
+URL that names a user, or is below one of the `HiddenSegments`.
+
+### `MaxConcurrentThreads`
+
+`int`. Defaults to 100 per processor the process may run on, but no more than 500 in a 32-bit process.
+
+The most threads the application's requests run on at once, in one AppDomain. A request holds one while its code runs
+or waits, until it ends or first awaits. With all of them taken, the next requests wait, as many as the application's
+`appRequestQueueLimit` lets wait, and the rest get 503. See [threads](threads.md#maxconcurrentthreads).
+
+**Checked** as it is set, inside `configure`: a value below 1 throws `ArgumentOutOfRangeException`, which comes out of
+the mapping.
+
+### `UploadReadAheadSize`
+
+`int`. Defaults to 49152, which is also IIS's `uploadReadAheadSize`.
+
+How many bytes of a request's body to read before ASP.NET gets the request. The rest it reads as the client sends it.
+With `0`, an application can answer before the client has sent any of the body. With more than the longest body, up
+to 1 GB, ASP.NET gets every request whole, and a client that sends slowly holds no thread, but each body is all in
+memory. The server's `MaxRequestBodySize` applies either way. See [request bodies](request-bodies.md#read-ahead).
+
+**Checked** at the mapping: a negative value throws `ArgumentOutOfRangeException`.
+
+### `ShutdownTimeout`
+
+`TimeSpan`. Defaults to 30 seconds.
+
+How long to wait, when the host stops, for the application's requests to finish and its AppDomains to unload, one still
+being created included. `Timeout.InfiniteTimeSpan` waits as long as that takes. Zero, or another negative value,
+starts the stop and doesn't wait for it. See [starting and stopping](starting-and-stopping.md#stopping-the-host).
+
+**Never checked.**
+
+## `SystemWebRecycling`
+
+What a change to an external application's files does to the AppDomain it runs in. [Recycling](recycling.md) has the
+detail of each.
+
+- **`OnChange`** (0), the default: ASP.NET recycles the application, as under IIS. After a change to `web.config`,
+  `Global.asax`, `bin` or `App_Code`, say, it unloads the AppDomain once its requests have finished, and the next
+  request starts another. See [recycling](recycling.md#onchange).
+- **`Overlapped`** (1): as `OnChange`, but the old AppDomain goes on serving while a new one starts and answers the
+  [`WarmUpUrls`](#warmupurls). Then the new one takes over. A new one that fails never serves. See
+  [recycling](recycling.md#overlapped).
+- **`Never`** (2): nothing, until the process restarts. ASP.NET watches none of the application's files. See
+  [recycling](recycling.md#never).
+
+## Exceptions
+
+What the methods throw, in the order they check. On .NET 10, with `WebApplication`, each comes out of the call. On
+.NET Framework, with `WebHostBuilder`, the `Add…` methods' come out of `Build()`, and the `Map…` methods' out of
+`Start()` or `Run()`.
+
+1. **ASP.NET Core's own `ArgumentException`**, as a string that doesn't start with `/` is made a `PathString`, before
+   the library has it: `The path in 'value' must start with '/'.`
+2. **`ArgumentException`**, for `virtualPath`, or `path` in `MapSystemWebApplication`, from all five methods that take
+   one: `The path must start with '/' and, unless it is '/', not end with one.`
+3. **`ArgumentException`**, for `name`, from `AddSystemWebApplication` and `AddIntegratedSystemWebApplication`:
+   `The application's name is required.`
+4. **`ArgumentException`**, for `name`, from the same: `A classic ASP.NET application is registered as {name}
+   already.`
+5. **`ArgumentNullException`**, for `app`, from the `Map…` methods.
+6. **`InvalidOperationException`**, from the `Map…` methods: `Call services.AddSystemWeb(), or
+   services.AddSystemWebApplication(), before mapping a classic ASP.NET application.`
+7. **`InvalidOperationException`**, from the `Map…` methods: `No request could reach the classic ASP.NET application at
+   {path}: the one at {earlier}, mapped before it, takes every request under {earlier}. Map each path once, a nested
+   path before its parent, and / last.`
+8. **`InvalidOperationException`**, from `MapSystemWebApplication`: `No classic ASP.NET application is registered as
+   "{name}". Call services.AddSystemWebApplication before mapping it.` Names are case-sensitive. A service provider
+   without keyed services fails here instead, with an exception of its own.
+
+The rest come from a mapping, or from the first mapping of a registered application that requests can reach:
+
+9. **Whatever `configure` throws**, such as `ArgumentOutOfRangeException`, for `value`: `An application needs one
+   thread at least.`
+10. **`ArgumentException`**, for `physicalPath`: `The application's physical path is required.`
+11. **`ArgumentOutOfRangeException`**, for `options`: `The application's UploadReadAheadSize can't be negative.`
+12. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
+13. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
+    is the folder's full path, ending in a backslash. A relative path is resolved against the process's current
+    directory: see [`PhysicalPath`](#physicalpath).
+14. **`ArgumentException`**, integrated only: `The application's folder {PhysicalPath} has the host's own folder {host}
+    in it, whose assemblies and settings would be served. Give the application a folder of its own, such as
+    Path.Combine(AppContext.BaseDirectory, "site").`
+15. **`ArgumentOutOfRangeException`**, for `options`, external only: `Not a way for an application to recycle.`
+16. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
+    {VirtualPath} can't warm up with a URL that names a user: its requests carry no credentials.`, or `The classic
+    ASP.NET application at {VirtualPath} can't warm up with {url}: that is neither a path, which starts with '/', nor
+    an http or https URL of the application's, or is below one of its HiddenSegments.`
+17. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
+    a systemweb folder beside the application; looked in {folders}. Building or publishing an application that
+    references the Alethic.AspNetCore.SystemWeb package puts it there; an application deployed by hand needs its
+    systemweb folder too.`
+18. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
+    is version {expected}. Both come from the same package; redeploy the application's systemweb folder.`
+19. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
+    Framework runtime that Alethic.AspNetCore.SystemWeb loads is not compatible with. Set <CetCompat>false</CetCompat>
+    in the application's project file. The Alethic.AspNetCore.SystemWeb package does this by default; something has
+    set it back.`
+20. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
+    load or start the .NET Framework runtime. The machine needs .NET Framework 4.8: see
+    [getting started](getting-started.md#what-you-need).
+21. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
+    start. Its error, `Bootstrap failed: {e}`, is in the log, or on standard error.
+22. **`InvalidOperationException`**, on .NET Framework, for a mapping that breaks
+    [one mode per process](hosting-modes.md#one-mode-per-process): `A process starts one integrated application, once,
+    and this one already has: start it again in a new process.`, `The process has started an integrated application,
+    so it can't run another: give each its own process, or map them all with MapSystemWeb.`, or `An integrated
+    application must be the only classic ASP.NET application of its process, which has already started another: give
+    each its own process, or map them all with MapSystemWeb.`
+23. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
+    {PhysicalPath} failed: 0x{hr}. The log has the details.`, or for an integrated application `Starting the ASP.NET
+    application for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason:
+    an application set to partial trust, for one.
+24. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
+    {VirtualPath} at {PhysicalPath}. The log has the details.` The log has ASP.NET's own error: code in `App_Code` that
+    doesn't compile, say, or a `web.config` that doesn't parse.
+25. **`InvalidOperationException`**, integrated only, with `StartImmediately`: `The ASP.NET application for
+    {VirtualPath} at {PhysicalPath} ended as it started. Does its start-up unload its AppDomain?` Its start-up code
+    unloads its AppDomain, with `HttpRuntime.UnloadAppDomain()` say.
+
+On an operating system other than Windows, a .NET 10 host's first mapping throws: System.Web runs nowhere else.
+
+[Troubleshooting](troubleshooting.md#the-host-doesnt-start) says what to do about each. What fails after the host has
+started is never thrown to the host: clients get 503 or 500, and the log says why. See
+[troubleshooting](troubleshooting.md#requests-get-503).
+
+## What there is no API for
+
+- **A running application.** The host can't inspect an application, recycle it, or ask whether it is up, and no public
+  type stands for one. [Recycling](recycling.md#recycling-on-demand) says how to recycle one all the same.
+- **Endpoint routing.** The mappings are middleware, with no overload for endpoints, so endpoint conventions don't
+  apply to them. See [mapping](mapping.md#beside-aspnet-core-endpoints-and-middleware).
+- **Binding to configuration.** No method reads the options from `IConfiguration`. Read values in `configure` instead:
+
+  ```csharp
+  // .NET 10
+  app.MapSystemWeb("/", Path.Combine(AppContext.BaseDirectory, "site"), options =>
+      options.MaxConcurrentThreads = app.Configuration.GetValue(
+          "SystemWeb:MaxConcurrentThreads", options.MaxConcurrentThreads));
+  ```
+
+  This takes the place of the `MapSystemWeb` line of [getting started's](getting-started.md#a-net-10-host) host, and
+  needs `using Microsoft.Extensions.Configuration;` for `GetValue`. Without the setting, the default stays.
+
+  On .NET Framework, a `WebHostBuilder` has the configuration as a service:
+
+  ```csharp
+  // .NET Framework 4.8
+  .ConfigureAppConfiguration(configuration => configuration.AddEnvironmentVariables())
+  .ConfigureServices(services => services.AddSystemWeb())
+  .Configure(app =>
+  {
+      var configuration = app.ApplicationServices.GetRequiredService<IConfiguration>();
+      app.MapSystemWeb("/", site, options =>
+          options.MaxConcurrentThreads = configuration.GetValue(
+              "SystemWeb:MaxConcurrentThreads", options.MaxConcurrentThreads));
+  })
+  ```
+
+  These lines take the place of the `ConfigureServices` and `Configure` lines of
+  [getting started's](getting-started.md#a-net-framework-48-host) host, which then needs
+  `using Microsoft.Extensions.Configuration;` too. They read the setting from the environment variable
+  `SystemWeb__MaxConcurrentThreads`.
+
+  Read single values this way. Binding a section to the options, with `Bind`, adds to the lists rather than replacing
+  them: a `DefaultDocuments` entry in configuration comes after the four defaults.
+
+## Fixed values
+
+These are built in. No option changes them.
+
+- **5 seconds**: how long requests get 503 after a failed attempt to create an AppDomain, before the next request makes
+  another.
+- **1 second**: how long requests get 503 when there is no AppDomain to call yet, though nothing has failed, before
+  the next request looks again.
+- **10 seconds**: how long a new AppDomain waits for the last one to leave ASP.NET's table under the same app ID. After
+  that, requests get 503 until it has.
+- **3**: how many new AppDomains in a row may begin to unload as they are created, before requests get 503 for 5
+  seconds.
+- **1 second**, under `Overlapped`: how long the host waits, once ASP.NET has decided to recycle, before it creates the
+  new AppDomain; and again when a change makes the new one unload as it is created.
+- **5 seconds**, under `Overlapped`: from a failed attempt to the next, twice as long after each failure, up to
+  **60 seconds**.
+- **1 minute**, under `Overlapped`: how long an AppDomain must serve to have settled. When three in a row are to unload
+  sooner, the next attempts come as after failures.
+- **60 seconds**, under `Overlapped`: how long a new AppDomain may wait for its turn, be created or warm up before the
+  log says so.
+- **5 minutes**, under `Overlapped`: how long creating a new AppDomain may take before the last one unloads all the
+  same.
+- **Once a minute**: at most, the Warnings that requests wait for a thread, or get 503 as the wait queue is full.
+- **20 seconds**: how long an application thread with nothing to run waits before it ends.
+- **512 KB**: each application thread's stack.
+- **2 minutes**: how long the library reads on in a body the application left unread, once the response is complete;
+  **5 seconds** once the host is stopping.
+- **1 GB**: the most of a body read before ASP.NET gets the request, whatever `UploadReadAheadSize` says.
+- **256 KB**: how much of a response may be on its way before a flush waits, until half of it is left.
+- **`Mozilla/5.0 (compatible; Alethic.AspNetCore.SystemWeb-WarmUp)`**: the User-Agent of warm-up requests.

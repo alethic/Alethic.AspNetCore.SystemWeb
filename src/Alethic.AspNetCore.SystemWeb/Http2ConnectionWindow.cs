@@ -16,7 +16,8 @@ sealed class Http2ConnectionWindow : IPostConfigureOptions<KestrelServerOptions>
 {
 
     /// <summary>
-    /// Runs after all the host does to the options, and leaves a size it has set.
+    /// Runs after all the host does to the options, and leaves the window as it is if the host has set a size other than
+    /// Kestrel's default.
     /// </summary>
     public void PostConfigure(string? name, KestrelServerOptions options)
     {
