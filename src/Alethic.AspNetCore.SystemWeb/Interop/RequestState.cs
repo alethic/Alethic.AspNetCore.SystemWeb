@@ -10,7 +10,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 
 #if !NET
+using System.Collections.Concurrent;
 using System.Reflection;
+using System.Reflection.Emit;
 
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 #endif
@@ -32,9 +34,18 @@ sealed class RequestState
     const int Full = 256 * 1024;
 
 #if !NET
-    // Kestrel 2.3's own, set once the connection's input or output has completed, or the request is aborted, before its
-    // tokens are cancelled: see ServerTakesNoMore
-    static readonly FieldInfo? ioCompleted = typeof(HttpProtocol).GetField("_ioCompleted", BindingFlags.Instance | BindingFlags.NonPublic);
+    /// <summary>
+    /// The full name of the type of the connections of Kestrel 2.3's sockets transport, which is internal to it.
+    /// </summary>
+    public const string SocketConnection = "Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets.Internal.SocketConnection";
+
+    // Kestrel 2.3's own, set once the connection's input or output has completed, before its HTTP layer drops what is
+    // written, or once the request is aborted; either way before its tokens are cancelled: see ServerTakesNoMore
+    static readonly Func<object, int>? ioCompleted = CompileRead<int>(typeof(HttpProtocol), "_ioCompleted");
+
+    // its sockets transport's own, per type of connection, set as it shuts one: before it completes the pipe the response goes
+    // to, which lets a write that waits for room go on, and drops those after it
+    static readonly ConcurrentDictionary<Type, Func<object, bool>?> shutDowns = new ConcurrentDictionary<Type, Func<object, bool>?>();
 #endif
 
     readonly GCHandle handle;
@@ -43,6 +54,16 @@ sealed class RequestState
     readonly CancellationToken disconnected;
     volatile bool closed;
     volatile bool failed;
+
+#if !NET
+    // Kestrel 2.3's HTTP layer, if that serves the request, which is the collection of the request's features itself; and the
+    // connection as the server's transport has it. Middleware leaves both in place where it puts a lifetime of its own
+    readonly HttpProtocol? protocol;
+    readonly object? transport;
+
+    // what says that the transport has shut the connection, if anything does
+    readonly Func<object, bool>? shutDown;
+#endif
 
     // guards the fields below it
     readonly object queueLock = new object();
@@ -60,6 +81,11 @@ sealed class RequestState
         aborted = context.RequestAborted;
         lifetime = context.Features.Get<IHttpRequestLifetimeFeature>()!; // which asking for that puts there, if need be
         disconnected = context.Features.Get<IConnectionLifetimeFeature>()?.ConnectionClosed ?? CancellationToken.None;
+#if !NET
+        protocol = context.Features as HttpProtocol ?? lifetime as HttpProtocol;
+        transport = context.Features.Get<IConnectionTransportFeature>();
+        shutDown = transport != null ? GetShutDown(transport.GetType()) : null;
+#endif
         handle = GCHandle.Alloc(this);
     }
 
@@ -90,9 +116,9 @@ sealed class RequestState
 
     /// <summary>
     /// False once <see cref="Aborted"/> is cancelled, and as soon as ASP.NET has closed the connection or its response has
-    /// failed, or the server takes no more of it, whatever there still is to write. Once a response is as long as its
-    /// <c>Content-Length</c> says, Kestrel cancels nothing any more, though ASP.NET may be at work for the client still: so
-    /// the connection counts as well.
+    /// failed, or the server takes no more of it, whatever there still is to write: <see cref="ServerTakesNoMore"/> may say so
+    /// before the tokens do. Once a response is as long as its <c>Content-Length</c> says, Kestrel cancels nothing any more,
+    /// though ASP.NET may be at work for the client still: so the connection counts as well.
     /// </summary>
     public bool IsClientConnected =>
         !closed && !failed && !aborted.IsCancellationRequested && !disconnected.IsCancellationRequested && !ServerTakesNoMore;
@@ -107,10 +133,57 @@ sealed class RequestState
     /// <summary>
     /// Whether the server takes no more of the response, though its tokens may not say so yet. Kestrel 2.3 takes without a word
     /// what is written once the client has gone, and cancels its tokens only later, on the thread pool, in turn with all else
-    /// that waits there: meanwhile only a field of its own says so. Without that field, on another server or another version
-    /// of Kestrel, only the tokens tell. Throws nothing.
+    /// that waits there. Its sockets transport marks the connection shut before it lets a write that waits for room go on, or
+    /// drops one, and its HTTP layer marks it before it drops what is written of its own accord, as once the client has closed
+    /// its side: either says so at once, to whichever thread asks. Over another transport only the HTTP layer's mark and the
+    /// tokens tell; with another server, or a version of Kestrel without those fields, only the tokens. Throws nothing.
     /// </summary>
-    public bool ServerTakesNoMore => lifetime is HttpProtocol protocol && ioCompleted?.GetValue(protocol) is 1;
+    public bool ServerTakesNoMore =>
+        shutDown?.Invoke(transport!) is true || protocol != null && ioCompleted?.Invoke(protocol) is 1;
+
+    /// <summary>
+    /// Whether Kestrel 2.3 serves the request, but <see cref="ServerTakesNoMore"/> cannot read all that it says at once: over
+    /// another transport than its sockets, or in a version of it without the fields that say so.
+    /// </summary>
+    public bool MissesServerState => protocol != null && (ioCompleted == null || shutDown == null);
+
+    /// <summary>
+    /// What says that Kestrel 2.3's sockets transport has shut a connection of type <paramref name="type"/>, or <c>null</c> for
+    /// another type, or a version of the transport without the field. Kept per type.
+    /// </summary>
+    static Func<object, bool>? GetShutDown(Type type) =>
+        shutDowns.GetOrAdd(type, t => t.FullName == SocketConnection ? CompileRead<bool>(t, "_aborted") : null);
+
+    /// <summary>
+    /// A read of the private field <paramref name="name"/> that <paramref name="type"/> declares, from an instance of that type,
+    /// if the field is there and a <typeparamref name="T"/>; otherwise <c>null</c>. Compiled, rather than read by reflection,
+    /// which boxes what it reads: it is read after every piece of a response, and whenever ASP.NET asks whether the client is
+    /// connected, which a page may do for every row. Volatile, as another thread sets it. Throws nothing, nor does what it
+    /// returns, given an instance of the type.
+    /// </summary>
+    static Func<object, T>? CompileRead<T>(Type type, string name)
+    {
+        try
+        {
+            const BindingFlags Own = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            if (type.GetField(name, Own) is not { } field || field.FieldType != typeof(T))
+                return null;
+
+            var read = new DynamicMethod(name, typeof(T), [typeof(object)], type, skipVisibility: true);
+            var il = read.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, type);
+            il.Emit(OpCodes.Volatile);
+            il.Emit(OpCodes.Ldfld, field);
+            il.Emit(OpCodes.Ret);
+            return (Func<object, T>)read.CreateDelegate(typeof(Func<object, T>));
+        }
+        catch
+        {
+            // whatever stands in the way, the field goes unread
+            return null;
+        }
+    }
 #endif
 
     /// <summary>

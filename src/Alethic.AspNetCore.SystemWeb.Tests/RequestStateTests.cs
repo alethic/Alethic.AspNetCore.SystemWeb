@@ -10,6 +10,14 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 
+#if !NET
+using System.Reflection;
+using System.Runtime.Serialization;
+
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
+#endif
+
 using Xunit;
 
 namespace Alethic.AspNetCore.SystemWeb.Tests;
@@ -231,6 +239,53 @@ public sealed unsafe class RequestStateTests : IDisposable
         Assert.False(lifetime.RequestAborted.IsCancellationRequested);
         Assert.False(state.IsClientConnected);
     }
+
+#if !NET
+
+    [Fact]
+    public void KestrelSaysAtOnceThatItTakesNoMore()
+    {
+        // Kestrel 2.3's HTTP layer and connection, of the version the tests run on, with none of their constructors run
+        var protocol = (HttpProtocol)FormatterServices.GetUninitializedObject(typeof(Http1Connection));
+        var socketConnection = typeof(SocketTransportOptions).Assembly.GetType(RequestState.SocketConnection, throwOnError: true)!;
+        var transport = (IConnectionTransportFeature)FormatterServices.GetUninitializedObject(socketConnection);
+
+        // its HTTP layer's, as once the client has closed its side
+        var context = new DefaultHttpContext();
+        context.Features.Set<IHttpRequestLifetimeFeature>(protocol);
+        var http = new RequestState(context);
+        try
+        {
+            Assert.False(http.ServerTakesNoMore);
+            SetField(protocol, typeof(HttpProtocol), "_ioCompleted", 1);
+            Assert.True(http.ServerTakesNoMore);
+        }
+        finally
+        {
+            http.Free();
+        }
+
+        // its transport's, as once that has shut the connection, found whatever lifetime middleware has put in Kestrel's place
+        context = new DefaultHttpContext();
+        context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+        context.Features.Set(transport);
+        var shut = new RequestState(context);
+        try
+        {
+            Assert.False(shut.ServerTakesNoMore);
+            SetField(transport, socketConnection, "_aborted", true);
+            Assert.True(shut.ServerTakesNoMore);
+        }
+        finally
+        {
+            shut.Free();
+        }
+    }
+
+    static void SetField(object instance, Type type, string name, object value) =>
+        type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(instance, value);
+
+#endif
 
     sealed class Connection : IConnectionLifetimeFeature
     {

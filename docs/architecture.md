@@ -203,11 +203,15 @@ with the length it had; but it may be deleted, or replaced by another. A flush t
 knows when to stop. Kestrel takes without a word what is written once the client has gone, and cancels its tokens only
 later, on the thread pool, in turn with all else that waits there. So the host asks after each piece, before ASP.NET is
 given room again, which would otherwise go on as if all had gone out. A flush of Kestrel 10's writer says so at once,
-where middleware has left that writer in place. Kestrel 2.3's says nothing, but a private field of its own does,
-`_ioCompleted`, which the host also reads whenever ASP.NET asks whether the client is connected. With another server, or
-a version of Kestrel without that field, only the tokens tell. Not once a response is as long as its `Content-Length`
-says: its client may well leave then. The last flush of a request never waits: what is left is the host's, and a slow
-client holds no thread for it.
+where middleware has left that writer in place. Kestrel 2.3's says nothing, but private fields of its own do, which the
+host also reads whenever ASP.NET asks whether the client is connected. Its sockets transport sets `_aborted` as it shuts
+the connection, before it lets a write that waits for room go on, or drops one; the host finds that connection as the
+transport has it, `IConnectionTransportFeature`, not through its lifetime, which middleware may replace. Its HTTP layer
+sets `_ioCompleted` before it drops what is written of its own accord, as it does once the client has closed its side.
+Over another transport only `_ioCompleted` and the tokens tell; with another server, or a version of Kestrel without
+those fields, only the tokens. Where Kestrel 2.3 serves without one of the two, the host logs that the first time. The
+host does not ask once a response is as long as its `Content-Length` says: its client may well leave then. The last
+flush of a request never waits: what is left is the host's, and a slow client holds no thread for it.
 
 Over HTTP/2 the requests of a connection share a window, which is how much the client may send before anybody has read
 it: 1 MB by default with Kestrel, of which each request may take 768 KB. ASP.NET runs the requests of a session one at a

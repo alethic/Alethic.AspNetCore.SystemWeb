@@ -18,6 +18,8 @@ using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.Extensions.DependencyInjection;
+#else
+using Microsoft.AspNetCore.Connections;
 #endif
 
 using Xunit;
@@ -262,7 +264,7 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         await Task.Delay(200);
         Assert.Equal("", await GetOutcomeAsync(host, token));
         connection.Leave(reset: true);
-        Assert.Equal("ended by 0x800704CD", await WaitForEndAsync(host, token));
+        Assert.Equal("ended by 0x800704CD", await WaitForOutcomeAsync(host, token));
     }
 
     [Theory]
@@ -297,8 +299,104 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         await Task.Delay(200);
         Assert.Equal("", await GetOutcomeAsync(host, token));
         connection.Leave(reset: true);
-        Assert.Equal("ended by 0x800704CD", await WaitForEndAsync(host, token));
+        Assert.Equal("ended by 0x800704CD", await WaitForOutcomeAsync(host, token));
     }
+
+#if !NET
+
+    [Theory]
+    [InlineData("sync")]
+    [InlineData("async")]
+    public async Task SoDoesItBeforeTheServerHearsOfIt(string how)
+    {
+        // Kestrel 2.3's transport lets a write that waits for room go on as it shuts the connection, and drops those after it;
+        // its HTTP layer hears of that only in callbacks, on the thread pool, and the tokens are cancelled later still. A pipe
+        // runs the callbacks registered on it in turn, in one work item: here one registered before Kestrel's holds them back
+        // until the test ends, as a busy thread pool may for a moment. The tokens wait too
+        using var gate = new ManualResetEventSlim();
+        using var heard = new CountdownEvent(2);
+        using var late = new CancellationTokenSource();
+        var marked = false;
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use((context, next) =>
+            {
+                if (context.Request.Query.ContainsKey("file"))
+                {
+                    // the one connection whose callbacks wait
+                    context.Features.Get<IConnectionItemsFeature>()!.Items[gate] = null;
+                    Volatile.Write(ref marked, true);
+                    var server = context.Features.Get<IConnectionLifetimeFeature>()!;
+                    context.Features.Set<IConnectionLifetimeFeature>(new LateConnection(server, late.Token));
+                    context.RequestAborted = late.Token;
+                }
+
+                return next();
+            });
+            app.MapSystemWeb("/", site);
+        }, listen: options => options.Use(next => accepted =>
+        {
+#pragma warning disable CS0618 // as Kestrel 2.3 registers its own
+            accepted.Transport.Output.OnReaderCompleted(Hold, accepted);
+            accepted.Transport.Input.OnWriterCompleted(Hold, accepted);
+
+            // which registers Kestrel's before it first waits: these run after them
+            var serving = next(accepted);
+            accepted.Transport.Output.OnReaderCompleted(OnHeard, accepted);
+            accepted.Transport.Input.OnWriterCompleted(OnHeard, accepted);
+#pragma warning restore CS0618
+            return serving;
+        }));
+
+        try
+        {
+            var token = Guid.NewGuid().ToString("N");
+            CreateFile(host, $"App_Data/{token}.bin", 30_000_000);
+            using var connection = await RawConnection.OpenAsync(host.Address, slow: true);
+            await connection.SendAsync($"GET /Flood.ashx?how={how}&file={token}.bin&count=1&token={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            Assert.StartsWith("HTTP/1.1 200 ", await connection.ReadSomeAsync());
+            await Task.Delay(200);
+            Assert.Equal("", await GetOutcomeAsync(host, token));
+            connection.Leave(reset: true);
+            Assert.Equal("ended by 0x800704CD", await WaitForOutcomeAsync(host, token));
+        }
+        finally
+        {
+            // before the host goes, so that Kestrel's callbacks have run by then
+            gate.Set();
+            if (Volatile.Read(ref marked))
+                heard.Wait(TimeSpan.FromSeconds(30));
+        }
+
+        // what a pipe's completion callback throws ends the process, on the thread pool
+        void Hold(Exception? _, object? state)
+        {
+            try
+            {
+                if (((ConnectionContext)state!).Items.ContainsKey(gate))
+                    gate.Wait(TimeSpan.FromSeconds(60));
+            }
+            catch
+            {
+
+            }
+        }
+
+        void OnHeard(Exception? _, object? state)
+        {
+            try
+            {
+                if (((ConnectionContext)state!).Items.ContainsKey(gate))
+                    heard.Signal();
+            }
+            catch
+            {
+
+            }
+        }
+    }
+
+#endif
 
     /// <summary>
     /// A handler that sends a file while it impersonates someone who may read none, and says what came of it.
@@ -370,6 +468,21 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         for (var stopwatch = Stopwatch.StartNew(); !outcome.StartsWith("ended", StringComparison.Ordinal); await Task.Delay(20))
         {
             Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(30), $"After 30 seconds the request's outcome was '{outcome}'.");
+            outcome = await GetOutcomeAsync(host, token);
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// The first outcome of a request that flushes once, which is also its last: a flush that has gone on shows at once.
+    /// </summary>
+    static async Task<string> WaitForOutcomeAsync(SiteHost host, string token)
+    {
+        var outcome = "";
+        for (var stopwatch = Stopwatch.StartNew(); outcome == ""; await Task.Delay(20))
+        {
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(30), "After 30 seconds the request had no outcome.");
             outcome = await GetOutcomeAsync(host, token);
         }
 
