@@ -6,12 +6,15 @@ using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
 
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 
-#if NET
-using Microsoft.AspNetCore.Connections.Features;
+#if !NET
+using System.Threading;
+
+using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 #endif
 
 namespace Alethic.AspNetCore.SystemWeb;
@@ -52,6 +55,9 @@ sealed class ResponseWriter
 #if !NET
     static readonly byte[] LineEnd = Encoding.ASCII.GetBytes("\r\n");
 
+    // whether it has been logged that Kestrel serves without what says at once that it takes no more: once per process
+    static int missingServerStateLogged;
+
     // whether the chunks are framed here, neither by ASP.NET nor by Kestrel
     bool framing;
 
@@ -65,7 +71,31 @@ sealed class ResponseWriter
         this.logger = logger;
         context = state.Context;
         response = context.Response;
+#if !NET
+        if (state.MissesServerState && missingServerStateLogged == 0 && Interlocked.Exchange(ref missingServerStateLogged, 1) == 0)
+            LogMissingServerState();
+#endif
     }
+
+#if !NET
+    /// <summary>
+    /// Logs that Kestrel 2.3 serves without what <see cref="RequestState.ServerTakesNoMore"/> reads, as it may for every request
+    /// after. Throws nothing.
+    /// </summary>
+    void LogMissingServerState()
+    {
+        try
+        {
+            var version = typeof(HttpProtocol).Assembly.GetName().Version;
+            var transport = context.Features.Get<IConnectionTransportFeature>()?.GetType().FullName;
+            logger.LogWarning("Kestrel {Version} over connections of {Transport} lacks fields of Kestrel 2.3's HTTP layer or sockets transport that say at once that the server takes no more of a response: a flush of ASP.NET's that waited for a slow client may go on once that client has gone, as if all of the response had gone out.", version, transport);
+        }
+        catch
+        {
+            // a logger that throws: the request goes on all the same
+        }
+    }
+#endif
 
     /// <summary>
     /// Writes until the end of the request, and acts on ASP.NET's <c>Response.Close()</c> after the flushes before it. Keeps
@@ -343,8 +373,8 @@ sealed class ResponseWriter
 
         // Kestrel takes without a word what is written once the client has gone, and cancels its tokens only later, on the
         // thread pool, while ASP.NET would be given room and go on as if all had gone out. A flush of its writer says so at
-        // once; Kestrel 2.3's says nothing, but a field of its own does. Not once the response is whole, though: a client may
-        // well leave then
+        // once; Kestrel 2.3's says nothing, but fields of its own do, which its transport and HTTP layer set before they drop
+        // anything, or let a write that waited go on. Not once the response is whole, though: a client may well leave then
 #if NET
         if (left != 0 && ServerStream.IsResponseWriter(context)
             && await response.BodyWriter.FlushAsync() is { IsCompleted: true } or { IsCanceled: true })
