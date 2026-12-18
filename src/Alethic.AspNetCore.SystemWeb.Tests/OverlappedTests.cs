@@ -16,7 +16,9 @@ namespace Alethic.AspNetCore.SystemWeb.Tests;
 /// What the tests of overlapped recycling share. Each has its own copy of the site, whose <c>Application_Start</c> writes a
 /// line to <c>App_Data\started</c>, and then waits for as long as there is an <c>App_Data\wait</c>: with that, a test looks
 /// at what happens while a new AppDomain starts for as long as it likes. A line in <c>App_Data\unloaded</c> follows when
-/// that AppDomain unloads, and <c>App_Data\warmed</c> has one for each warm-up request.
+/// that AppDomain unloads, and <c>App_Data\warmed</c> has one for each warm-up request. One that starts with an
+/// <c>App_Data\race</c> tells ASP.NET of a change once the host has ended its wait for changes, and writes a line to
+/// <c>App_Data\raced</c>.
 /// </summary>
 public abstract class OverlappedTests : IDisposable
 {
@@ -57,8 +59,25 @@ public abstract class OverlappedTests : IDisposable
             {
                 Note("started", "");
                 AppDomain.CurrentDomain.DomainUnload += delegate { Note("unloaded", ""); };
+                if (File.Exists(Data("race")))
+                    new System.Threading.Thread(Race) { IsBackground = true }.Start();
                 while (File.Exists(Data("wait")))
                     System.Threading.Thread.Sleep(20);
+            }
+
+            // once ASP.NET has decided to unload the AppDomain, and the host has ended its wait for other changes, tells it
+            // of one more, as a change it was being told of at that moment would
+            static void Race()
+            {
+                var nonPublic = System.Reflection.BindingFlags.NonPublic;
+                var going = typeof(System.Web.Hosting.HostingEnvironment).GetProperty("ShutdownInitiated", nonPublic | System.Reflection.BindingFlags.Static);
+                var runtime = typeof(HttpRuntime).GetField("_theRuntime", nonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
+                var last = typeof(HttpRuntime).GetProperty("LastShutdownAttemptTime", nonPublic | System.Reflection.BindingFlags.Instance);
+                while (!(bool)going.GetValue(null) || (DateTime)last.GetValue(runtime) != DateTime.MinValue)
+                    System.Threading.Thread.Sleep(1);
+
+                HttpRuntime.UnloadAppDomain();
+                Note("raced", "");
             }
 
             void Application_BeginRequest()
@@ -190,13 +209,19 @@ public abstract class OverlappedTests : IDisposable
     /// <summary>
     /// Waits for something other than a request's answer, while <paramref name="meanwhile"/> is done over and over.
     /// </summary>
-    protected static async Task WaitForAsync(Func<bool> done, string what, Func<Task>? meanwhile = null, int seconds = 60)
+    protected static Task WaitForAsync(Func<bool> done, string what, Func<Task>? meanwhile = null, int seconds = 60) => WaitForAsync(done, () => what, meanwhile, seconds);
+
+    /// <summary>
+    /// As the other <c>WaitForAsync</c>, saying what it waited for as <paramref name="what"/> has it once it has waited too
+    /// long: with what came instead, say.
+    /// </summary>
+    protected static async Task WaitForAsync(Func<bool> done, Func<string> what, Func<Task>? meanwhile = null, int seconds = 60)
     {
         var stopwatch = Stopwatch.StartNew();
         while (!done())
         {
             if (stopwatch.Elapsed > TimeSpan.FromSeconds(seconds))
-                Assert.Fail($"Not within {seconds} seconds: {what}.");
+                Assert.Fail($"Not within {seconds} seconds: {what()}.");
 
             if (meanwhile != null)
                 await meanwhile();
@@ -217,8 +242,9 @@ public abstract class OverlappedTests : IDisposable
 
     protected static async Task WaitForStatusAsync(SiteHost host, HttpStatusCode status, string body, int seconds = 60)
     {
+        var expected = (int)status + " " + body;
         var last = "";
-        await WaitForAsync(() => last == (int)status + " " + body, $"an answer of {(int)status} {body}", async () =>
+        await WaitForAsync(() => last == expected, () => $"an answer of {expected}; the last was {last.TrimEnd()}", async () =>
         {
             var response = await host.Client.GetAsync("/state/State.ashx");
             var text = await response.Content.ReadAsStringAsync();

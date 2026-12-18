@@ -374,6 +374,30 @@ public sealed class OverlappedRecycleTests : OverlappedTests
     }
 
     [Fact]
+    public async Task AChangeAsTheHostStopsAnAppDomainIsNotWaitedOut()
+    {
+        SiteHost.WaitOutChanges(Site, 15);
+        await using var host = await StartAsync();
+
+        // the new AppDomain's own thread stands in for a change ASP.NET is told of as the host stops it: the App_Offline.htm
+        // the host stops it for, say
+        Write("App_Data/race", "");
+        Write("App_Data/wait", "");
+        Greet("hello from web.config", "edited");
+        await WaitForAsync(() => Started == 2, "another AppDomain starting");
+        File.Delete(Data("race"));
+
+        Write("App_Offline.htm", "gone fishing");
+        await WaitForStatusAsync(host, HttpStatusCode.ServiceUnavailable, "gone fishing", seconds: 10);
+        Assert.Single(Read("raced"));
+        Assert.Equal(0, CountLogged("was still registered under app ID"));
+
+        File.Delete(Data("wait"));
+        File.Delete(Path.Combine(Site, "App_Offline.htm"));
+        await WaitForStatusAsync(host, HttpStatusCode.OK, "greeting: edited");
+    }
+
+    [Fact]
     public async Task AppOfflineDoesNotWaitForTheNextAttempt()
     {
         await using var host = await StartAsync();
