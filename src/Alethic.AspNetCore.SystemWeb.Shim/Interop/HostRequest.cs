@@ -21,10 +21,18 @@ sealed unsafe class HostRequest
     ManualResetEvent? room;
     bool ended;
 
-    public HostRequest(long id)
+    /// <param name="id">The host's ID of the request.</param>
+    /// <param name="token">The host's token of the AppDomain the request is in.</param>
+    public HostRequest(long id, long token)
     {
         this.id = id;
+        Token = token;
     }
+
+    /// <summary>
+    /// The host's token of the AppDomain the request is in, which the log names it by.
+    /// </summary>
+    public long Token { get; }
 
     /// <summary>
     /// What the host sets once there is more of the body to read, after <see cref="ReadBody"/> has returned

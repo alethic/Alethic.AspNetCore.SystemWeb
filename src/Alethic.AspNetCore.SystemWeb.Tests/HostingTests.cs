@@ -236,6 +236,7 @@ public static class Leave
         }
 
         Assert.True(stopped, "Stopping waited for the AppDomain being created.");
+        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb.Applications: An ASP.NET AppDomain for / at ", StringComparison.Ordinal) && entry.Contains(" was still being created after "));
         Assert.True(File.Exists(unloaded), "The AppDomain created after stopping did not unload within 30 seconds.");
 
         try

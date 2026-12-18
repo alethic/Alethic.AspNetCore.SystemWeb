@@ -75,11 +75,19 @@ A recycle goes like this, each step logged at Information:
    `ASP.NET is to unload AppDomain {id} (host {token}): {reason}; it serves until another has taken over.`
 2. About a second later, a new AppDomain is created, and answers each warm-up URL in turn:
 
-   `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} answered {Url} with {Status} in {Elapsed} ms.`
+   `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) answered {Url} with {Status} in
+   {Elapsed} ms.`
 3. It takes over:
 
-   `ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} created and warmed up in {Elapsed} ms; it takes over from the
-   last, which unloads once its requests have finished.`
+   `ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) created and warmed up in {Elapsed} ms; it takes
+   over from the last (host {Last}), which unloads once its requests have finished.`
+4. The last one unloads, once its requests have finished:
+
+   `The ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) has unloaded, {Seconds} s after ASP.NET
+   began to unload it.`
+
+`{Token}` tells the AppDomains apart: the host's number for each, which the .NET Framework side's lines about the same
+AppDomain give too.
 
 ### Warm-up URLs
 
@@ -147,7 +155,10 @@ A warm-up request fails if its answer is:
 
 These do not fail it:
 
-- a 404 for the page itself, or one the application throws as an `HttpException`;
+- a 404 for the page itself, or one the application throws as an `HttpException`. As that warms up nothing of the
+  application's own, the host logs it as a Warning instead of the line for each URL: `The new ASP.NET AppDomain for
+  {VirtualPath} at {PhysicalPath} (host {Token}) answered {Url} with 404 in {Elapsed} ms: it has no such page to warm
+  up. Is the URL in WarmUpUrls mistyped?`;
 - a response that the page ends with `Response.Close()`;
 - an error that the page handles itself, in a `catch`, its `Page_Error` or its `ErrorPage`.
 
@@ -315,16 +326,18 @@ can't, it logs a Warning that only `Overlapped` gives, which says what may go wr
 
 - translations that have changed may be missing from the new copy:
 
-  `The next AppDomain may not have translations that have changed: {e}`
+  `The next AppDomain after ASP.NET AppDomain {id} (host {token}) may not have translations that have changed: {e}`
 - objects of `App_Code`'s types from before the change, in session state say, may not be readable:
 
-  `Objects of App_Code's types from before a change to it may not be readable: {e}`
+  `Objects of App_Code's types from before a change to it may not be readable in ASP.NET AppDomain {id} (host
+  {token}): {e}`
 - what the two copies compile may not all be kept apart:
 
-  `What ASP.NET compiles for an AppDomain that is to unload is not all kept apart from the next one's: {e}`
+  `What ASP.NET compiles for ASP.NET AppDomain {id} (host {token}), which is to unload, is not all kept apart from the
+  next AppDomain's: {e}`
 - the old copy may go on watching its files:
 
-  `ASP.NET goes on watching the files of an AppDomain that is to unload: {e}`
+  `ASP.NET goes on watching the files of ASP.NET AppDomain {id} (host {token}), which is to unload: {e}`
 
 After one of them, check the application once the new copy has taken over.
 

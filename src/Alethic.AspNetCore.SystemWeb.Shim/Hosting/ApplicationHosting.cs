@@ -54,7 +54,7 @@ abstract class ApplicationHosting
     /// Keeps how many threads .NET Framework's thread pool starts without delay, as an application or the host has set it, while
     /// ASP.NET comes up in an AppDomain: see <see cref="ThreadPoolLimits.KeepMinimum"/>.
     /// </summary>
-    protected static int KeepMinimumOfThreads(HostingContext context, Func<int> next) => ThreadPoolLimits.KeepMinimum(next);
+    protected static int KeepMinimumOfThreads(HostingContext context, Func<int> next) => ThreadPoolLimits.KeepMinimum(next, context.VirtualPath, context.PhysicalPath);
 
     /// <summary>
     /// Leaves it to ASP.NET what a change to the application's files does: mostly, it unloads the AppDomain. See

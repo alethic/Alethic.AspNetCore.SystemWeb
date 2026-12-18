@@ -168,7 +168,7 @@ public sealed class ExecutionTimeoutTests
         }));
 
         Assert.All(answers, answer => Assert.StartsWith("HTTP/1.1 500 ", answer));
-        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("Reading a request's body for ASP.NET failed"));
+        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains(" for ASP.NET failed;"));
     }
 
 #endif

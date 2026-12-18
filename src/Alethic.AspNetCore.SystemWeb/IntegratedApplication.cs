@@ -7,8 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
-
-using Microsoft.Extensions.Logging;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -24,8 +23,8 @@ sealed class IntegratedApplication : SystemWebApplication
     // whether the one start has been made, whatever came of it; used by one creation at a time
     bool started;
 
-    public IntegratedApplication(string virtualPath, SystemWebApplicationOptions options, ILogger logger, Action stopHost) :
-        base(virtualPath, options, logger)
+    public IntegratedApplication(string virtualPath, SystemWebApplicationOptions options, SystemWebLogs logs, Action stopHost) :
+        base(virtualPath, options, logs)
     {
         this.stopHost = stopHost;
         RefuseToServeHost();
@@ -59,12 +58,12 @@ sealed class IntegratedApplication : SystemWebApplication
             return null;
 
         started = true;
-        return HostBridge.CreateHost(HostingMode.Integrated, PhysicalPath, VirtualPath, AppId, null, null, out _);
+        return HostBridge.CreateHost(HostingMode.Integrated, PhysicalPath, VirtualPath, AppId, this, null, null, out _);
     }
 
     protected override void OnCreateFailed(Exception exception, bool starting)
     {
-        Logger.LogError(exception, "Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} in the host's AppDomain failed.", VirtualPath, PhysicalPath);
+        Log.IntegratedStartFailed(exception, VirtualPath, PhysicalPath);
 
         // at start, the failure fails MapIntegratedSystemWeb
         if (!starting)
@@ -73,14 +72,14 @@ sealed class IntegratedApplication : SystemWebApplication
 
     protected override void OnCreated(HostSlot slot, bool starting, TimeSpan elapsed)
     {
-        Logger.LogInformation("ASP.NET application for {VirtualPath} at {PhysicalPath} started in the host's AppDomain in {Elapsed} ms.", VirtualPath, PhysicalPath, (int)elapsed.TotalMilliseconds);
+        Log.IntegratedStarted(VirtualPath, PhysicalPath, (long)elapsed.TotalMilliseconds);
 
         // at start, Start ends it and fails instead, or goes on to OnStarted
         if (starting)
             return;
 
         if (slot.InitializationFailed)
-            Logger.LogWarning("ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it ends the application, which stops the host.", VirtualPath, PhysicalPath);
+            Log.IntegratedInitializationFailed(VirtualPath, PhysicalPath);
 
         StopHostWith(slot);
     }
@@ -103,7 +102,8 @@ sealed class IntegratedApplication : SystemWebApplication
         if (IsStopped)
             return;
 
-        Logger.LogCritical("The ASP.NET application for {VirtualPath} at {PhysicalPath} is ending, and can't start again in this process, so the host is stopping. The log has ASP.NET's reason.", VirtualPath, PhysicalPath);
+        // the log throws nothing, so the host stops whatever it does
+        Log.IntegratedEnding(VirtualPath, PhysicalPath);
         StopHost();
     }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
@@ -115,7 +115,7 @@ sealed class IntegratedApplication : SystemWebApplication
         }
         catch (Exception e)
         {
-            Logger.LogError(e, "Stopping the host failed.");
+            Log.StopHostFailed(e, VirtualPath, PhysicalPath);
         }
     }
 

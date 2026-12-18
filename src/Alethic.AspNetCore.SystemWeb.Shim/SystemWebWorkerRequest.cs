@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Web;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -544,9 +545,21 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         {
             // the host must hear the end all the same, or the request never finishes there: as a failure, the response
             // being incomplete. There is no second end, should the first have reached the host. ASP.NET reports the
-            // exception too, to its own health monitoring
+            // exception too, to its own health monitoring. A thread abort goes on to end the request, which says so, as a
+            // Warning
             host.Fail();
-            HostCallbacks.TryLog(HostCallbacks.Error, "Handing the end of a response to the host failed: ", e);
+            try
+            {
+                if (e is ThreadAbortException)
+                    HostCallbacks.Log(HostCallbacks.Debug, $"Handing the end of the response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} to the host was cut short by a thread abort.");
+                else
+                    HostCallbacks.Log(HostCallbacks.Error, $"Handing the end of the response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} to the host failed: {e}");
+            }
+            catch
+            {
+                // rethrown all the same
+            }
+
             throw;
         }
         finally
@@ -564,10 +577,34 @@ class SystemWebWorkerRequest : HttpWorkerRequest
     void EndUnfinished()
     {
         if (sendError != null)
-            HostCallbacks.TryLog(HostCallbacks.Error, $"The response of AppDomain {HttpRuntime.AppDomainId} to {GetUriPath()} is not whole, as part of it could not be sent: ", sendError);
+        {
+            // the message built inside the guard, out of memory included: the end must reach the host all the same. A thread
+            // abort that came as part of it was being sent is no failure to send: the request it ended says so, as a Warning
+            try
+            {
+                if (sendError is ThreadAbortException)
+                    HostCallbacks.Log(HostCallbacks.Debug, $"The response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} is not whole, as a thread abort came while part of it was being sent.");
+                else
+                    HostCallbacks.Log(HostCallbacks.Error, $"The response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} is not whole, as part of it could not be sent: {sendError}");
+            }
+            catch
+            {
+
+            }
+        }
 
         host.Fail();
     }
+
+    /// <summary>
+    /// Whether ASP.NET has ended the request.
+    /// </summary>
+    public bool HasEnded => ended;
+
+    /// <summary>
+    /// The status the response went out with, once its headers have; 0 before.
+    /// </summary>
+    public int SentStatus => headersSent ? statusCode : 0;
 
     /// <summary>
     /// Hands over what ASP.NET has produced since the last flush, in one call for each large file and one for what comes

@@ -37,6 +37,9 @@ public static unsafe class NativeEntry
     // AppDomain lives
     static readonly ConcurrentDictionary<long, NativeHost> hosts = new ConcurrentDictionary<long, NativeHost>();
 
+    // ThreadWaits' failures, which would come with every wait for a client
+    static readonly OncePerMinute limitsFailures = new OncePerMinute();
+
     /// <summary>
     /// Wires up the bridge. A .NET 10 host calls it through <c>ICLRRuntimeHost::ExecuteInDefaultAppDomain</c>, which
     /// allows only <c>static int (string)</c>; a .NET Framework host calls it directly.
@@ -63,6 +66,7 @@ public static unsafe class NativeEntry
             bridge->StopHost = Marshal.GetFunctionPointerForDelegate(stopHost);
 
             HostCallbacks.Log(HostCallbacks.Information, $".NET Framework {Environment.Version} ready in the default AppDomain, from {typeof(NativeEntry).Assembly.Location}");
+            ThreadPoolProbe.Start();
             return 0;
         }
         catch (Exception e)
@@ -135,12 +139,21 @@ public static unsafe class NativeEntry
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Error, "Stopping an ASP.NET AppDomain failed: ", e);
+            // the message built inside the guard, out of memory included: nothing may escape into native code
+            try
+            {
+                HostCallbacks.Log(HostCallbacks.Error, $"Stopping the ASP.NET AppDomain of host {token} failed: {e}");
+            }
+            catch
+            {
+
+            }
         }
     }
 
     /// <summary>
-    /// One more of the thread pool's threads waits for a client, or one less: see <see cref="ThreadPoolLimits"/>.
+    /// One more of the thread pool's threads waits for a client, or one less: see <see cref="ThreadPoolLimits"/>. Twice for
+    /// every such wait, so what fails is logged at most once a minute.
     /// </summary>
     static void ThreadWaits(int change)
     {
@@ -150,7 +163,19 @@ public static unsafe class NativeEntry
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Error, "Changing the thread pool's limits failed: ", e);
+            // the message built inside the guard, out of memory included: nothing may escape into native code
+            try
+            {
+                if (limitsFailures.IsDue(out var skipped))
+                {
+                    var again = skipped == 0 ? "" : $", as it did {skipped} more time(s) since the last line like this";
+                    HostCallbacks.Log(HostCallbacks.Error, $"Changing the .NET Framework thread pool's limits for a thread that waits for its client failed{again}: {e}");
+                }
+            }
+            catch
+            {
+
+            }
         }
     }
 

@@ -100,7 +100,10 @@ server's threads come from it too. The pool starts as many threads at once as th
 two a second.
 
 - **The library makes up for its own waits.** While a thread of the pool waits for a client, to send more of a body or
-  to take more of a response, the pool gets one more thread at once, up to 100 per processor.
+  to take more of a response, the pool gets one more thread at once, up to 100 per processor of the machine, whatever
+  processors the process may run on. Should more wait than that, the .NET Framework side logs a Warning, at most once a
+  minute: `{waiting} of the .NET Framework thread pool's threads wait for their clients at once, more than the {most}
+  the pool is given room for: ...`
 - **The application makes up for its own.** If its pool threads wait for something else, as with a task's `Result`,
   raise the minimum in `Application_Start`, as above.
 - **On .NET 10, call `SetMinThreads` from the application's code,** such as its `Global.asax` or `bin`. In the host's
@@ -109,8 +112,21 @@ two a second.
   `Application_Start` holds for the whole process: for every application in it, whichever start after it. Their starts
   don't undo it: ASP.NET sets the minimum itself while it creates an AppDomain, and the library then puts back what was
   there.
-- **If changing the pool's limits fails,** the .NET Framework side logs the Error
-  `Changing the thread pool's limits failed: {e}`.
+- **A pool that keeps a lower minimum than the library asks for,** as one does whose minimum is forced on it by
+  `ThreadPool_ForceMinWorkerThreads`, or whose maximum can't be raised, leaves the library no room to make: the .NET
+  Framework side says so once, as a Warning that begins `The .NET Framework thread pool keeps its minimum at {kept}
+  worker threads, though the library asked for {wanted}`.
+- **If changing the pool's limits fails,** the .NET Framework side logs the Error `Changing the .NET Framework thread
+  pool's limits for a thread that waits for its client failed: {e}`, at most once a minute.
+- **The log has the pool's limits** as ASP.NET first comes up in the process, at Information: `The .NET Framework thread
+  pool starts {min} worker threads and {minIo} for I/O without delay, and has at most {max} and {maxIo}, ...`. And
+  whenever the library has put back a minimum that ASP.NET lowered: `ASP.NET lowered how many threads the .NET
+  Framework thread pool starts without delay to {to} as it came up for {vp} at {pp}; it is back at ...`.
+- **A pool that keeps what is queued to it waiting** is logged too. The .NET Framework side queues nothing to it once a
+  second, from a thread of its own, and if that waits over a second for a thread, logs a Warning, at most once a minute:
+  `What is queued to the .NET Framework thread pool has waited over a second for a thread: ...`. Then, at Information,
+  how long it waited in the end. Pages that block on tasks, on a task's `Result` say, do that: raise the minimum, as
+  above, or have them await.
 - **Not covered:** `HttpContext.Current` and the culture in tasks that pages start, on .NET 10. The clean start that
   the next section describes is for the library's own threads only.
 
@@ -120,7 +136,10 @@ two a second.
   nothing in its context.
 - **What is put back:** after each request, and after the application's start-up code, the library restores the
   thread's impersonation, name, priority and background flag. A page that impersonates a user and forgets to undo it
-  doesn't have the next request run as that user. If undoing an impersonation fails, the process ends.
+  doesn't have the next request run as that user. If undoing an impersonation fails, the process ends: the .NET
+  Framework side logs the Error `A thread that an ASP.NET application has run on, in AppDomain {name}, can't stop
+  impersonating (error {code}), so the process ends.`, if it can, and `Environment.FailFast` writes its message to the
+  Windows Application event log.
 - **ASP.NET sees to the rest,** the culture and `Thread.CurrentPrincipal`, as ever.
 
 ## Whose context a page runs in
@@ -137,7 +156,9 @@ two a second.
 
 - **ASP.NET's own aborts** work as ever: `Response.End()`, `Response.Redirect(url, true)` and `Server.Transfer`.
 - **The application's own `Thread.Abort`** ends its request with 500, and ASP.NET's error page says
-  `Thread was being aborted.` The thread goes on to serve the next request, and no other request is lost.
+  `Thread was being aborted.` The thread goes on to serve the next request, and no other request is lost. The .NET
+  Framework side logs a Warning, at most once a minute for each AppDomain: `A thread abort ended the request to {path}
+  in ASP.NET AppDomain {id} (host {token}), ...`. It names the request, not whatever aborted the thread.
 - **An abort that comes after its request has ended,** from a thread that watches over the request, say, strikes no
   other request. Under IIS the next request on that thread would bear it. On .NET 10, if the thread has nothing to run
   by then, the `Thread.Abort` call waits until the thread is next used, up to 20 seconds.

@@ -4,9 +4,10 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
+using Alethic.AspNetCore.SystemWeb.Logging;
+
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.Extensions.Logging;
 
 #if NET
 using System.IO.Pipelines;
@@ -53,8 +54,9 @@ sealed class RequestBody
     const int MaxReadAhead = 1 << 30;
 
     readonly HttpContext context;
-    readonly ILogger logger;
-    readonly PathString path;
+    readonly RequestLog log;
+    readonly string path;
+    readonly string requestId;
     readonly bool isHttp1;
     readonly SemaphoreSlim? turn;
     readonly Stream stream;
@@ -81,11 +83,12 @@ sealed class RequestBody
     Task? firstTurn;
     EventWaitHandle? ready;
 
-    RequestBody(HttpContext context, ILogger logger)
+    RequestBody(HttpContext context, RequestLog log)
     {
         this.context = context;
-        this.logger = logger;
-        path = context.Request.Path;
+        this.log = log;
+        path = RequestState.PathOf(context);
+        requestId = context.TraceIdentifier;
         isHttp1 = context.Request.Protocol?.StartsWith("HTTP/1", StringComparison.OrdinalIgnoreCase) == true;
         if (string.Equals(context.Request.Headers["Expect"], "100-continue", StringComparison.OrdinalIgnoreCase))
             turn = new SemaphoreSlim(1, 1);
@@ -110,14 +113,15 @@ sealed class RequestBody
 
     /// <summary>
     /// Begins to read the request's body: up to <paramref name="readAhead"/> bytes, or to its end. Returns <c>null</c> for a
-    /// request without one. The caller ends it with <see cref="EndAsync"/>.
+    /// request without one. The caller ends it with <see cref="EndAsync"/>. Throws what reading threw, which
+    /// <see cref="StatusOf"/> says what to answer with.
     /// </summary>
-    public static async Task<RequestBody?> StartAsync(HttpContext context, int readAhead, ILogger logger)
+    public static async Task<RequestBody?> StartAsync(HttpContext context, int readAhead, RequestLog log)
     {
         if (!CanHaveBody(context))
             return null;
 
-        var body = new RequestBody(context, logger);
+        var body = new RequestBody(context, log);
         await body.ReadAheadAsync(Math.Min(readAhead, MaxReadAhead));
         return body;
     }
@@ -360,18 +364,12 @@ sealed class RequestBody
     }
 
     /// <summary>
-    /// Whoever asked for the rest hears only that it could not be read.
+    /// Whoever asked for the rest hears only that it could not be read. Logged off the request's own flow, so with its ID.
     /// </summary>
     void TryLog(Exception e)
     {
-        try
-        {
-            logger.LogError(e, "Reading the body of the request to {Path} failed.", path);
-        }
-        catch
-        {
-
-        }
+        using (log.BeginRequestScope(requestId, path))
+            log.BodyReadFailed(e, path);
     }
 
     /// <summary>
@@ -557,7 +555,7 @@ sealed class RequestBody
     /// The status that says why the body can't be read on: the server's own, if it refuses the rest; 400, if the client has gone,
     /// or what it sends can't be decompressed; or 500, as with middleware whose stream in the place of the server's fails.
     /// </summary>
-    static int StatusOf(Exception e) =>
+    public static int StatusOf(Exception e) =>
         RefusalOf(e) ?? (e is IOException or OperationCanceledException or InvalidDataException ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError);
 
 }

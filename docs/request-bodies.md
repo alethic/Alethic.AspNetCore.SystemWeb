@@ -71,13 +71,12 @@ On .NET Framework 4.8, in place of `.UseKestrel()` in
 
 - **Both apply.** Raise both for larger bodies.
 - **A body whose `Content-Length` is over the server's limit** is refused as the host reads ahead, before ASP.NET gets
-  the request. The server answers 413, with an empty body, and Kestrel logs an Error that ends
-  `An unhandled exception was thrown by the application.`, with a `BadHttpRequestException`.
+  the request. The mapping answers 413, with an empty body, as [When reading fails](#when-reading-fails) describes.
 - **A body sent in chunks** says no length, so the server refuses it only once it has read past its limit:
   - if ASP.NET has the request by then, the application's read throws an `HttpException` with 413
     ([When reading fails](#when-reading-fails)), and ASP.NET's error page goes out with 413;
-  - if the host is still reading ahead, which can happen with a limit of about 1 MB or less, the server answers 413
-    itself, with an empty body, as above.
+  - if the host is still reading ahead, which can happen with a limit of about 1 MB or less, the mapping answers 413,
+    with an empty body, as above.
 - **Kestrel counts a chunked body's framing** toward its limit, so a chunked body a little under the limit can be
   refused. Leave some room.
 - **On HTTP.sys**, its own `MaxRequestBodySize`, 30,000,000 bytes by default, takes Kestrel's place: set it in the
@@ -140,14 +139,17 @@ A read of the body that fails throws an `HttpException`, whose `GetHttpCode()` i
 | --- | --- | --- |
 | 408 | `The client sends the request's body too slowly for the server, whose limit is Kestrel's MinRequestBodyDataRate.` | The server gave up on a slow client: see [Slow clients and timeouts](#slow-clients-and-timeouts). |
 | 413 | `The request's body is larger than the server takes, whose limit is Kestrel's MaxRequestBodySize.` | See [Size limits](#size-limits). |
-| 500 | `The server could not read the request's body. Its log has the details.` | Something other than the client or the server's limits, such as a stream that middleware put in place of the body. The host logs the Error `Reading the body of the request to {Path} failed.`, or `Reading a request's body for ASP.NET failed.` |
+| 500 | `The server could not read the request's body. Its log has the details.` | Something other than the client or the server's limits, such as a stream that middleware put in place of the body. The host logs the Error `Reading the body of the request to {Path} failed.`, or `Reading the body of the request to {Path} for ASP.NET failed; the application's read throws HttpException 500.` |
 | 400, or another status the server refuses the body with | `The client has gone, or has sent something malformed, before the end of the request's body.` | The client broke off, or sent a body the server can't read. |
 
 - **Unless the application catches it,** ASP.NET answers with its error page and that status, as for any
   `HttpException`. A client that has gone gets nothing.
-- **Where the read-ahead fails,** ASP.NET never gets the request, and the server answers it: with its own status, such
-  as 413, 408 or 400, and an empty body, or with 500 for any other failure. Kestrel logs an Error that ends
-  `An unhandled exception was thrown by the application.`, and middleware in front of the mapping sees the exception.
+- **Where the read-ahead fails,** ASP.NET never gets the request, and the mapping answers it, with an empty body: with
+  the server's own status, such as 413, 408 or 400, which the log has at Debug only, as `The body of the request to
+  {Path} could not be read before ASP.NET got the request, so it is answered with {Status}.`; or with 500 for any other
+  failure, which the host logs as the Error `Reading the body of the request to {Path} before ASP.NET got the request
+  failed, so it is answered with 500.` Middleware in front of the mapping sees that status. On .NET 10, a request that
+  its client or a request timeout has given up is the server's to answer, as for any other middleware.
 
 [Troubleshooting](troubleshooting.md#uploads-fail) goes from what a client gets to the fix.
 

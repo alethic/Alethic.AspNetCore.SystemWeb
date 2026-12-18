@@ -460,7 +460,7 @@ public sealed class RequestBodyTests : IDisposable
         var sent = new Sent();
         context.Request.Method = method;
         context.Request.Body = sent;
-        Assert.Null(await RequestBody.StartAsync(context, 100, log.CreateLogger("body")));
+        Assert.Null(await RequestBody.StartAsync(context, 100, log.Requests));
         Assert.Equal(0, sent.Reads);
     }
 
@@ -475,7 +475,7 @@ public sealed class RequestBodyTests : IDisposable
         sent.End();
         context.Request.Method = "POST";
         context.Request.Body = sent;
-        var body = await RequestBody.StartAsync(context, 100, log.CreateLogger("body"));
+        var body = await RequestBody.StartAsync(context, 100, log.Requests);
         Assert.Equal(7, body!.Length);
         Assert.Equal("one two", TakeAhead(body));
         await body.EndAsync();
@@ -506,7 +506,7 @@ public sealed class RequestBodyTests : IDisposable
         if (expectsContinue)
             context.Request.Headers["Expect"] = "100-continue";
 
-        return (await RequestBody.StartAsync(context, readAhead, log.CreateLogger("body")))!;
+        return (await RequestBody.StartAsync(context, readAhead, log.Requests))!;
     }
 
     static string TakeAhead(RequestBody body)

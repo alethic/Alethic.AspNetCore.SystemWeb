@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Web;
@@ -48,9 +49,14 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     LastCall? lastCall;
     bool ignoresFileChanges;
     bool cannotOverlap;
+    bool unloads;
     long token;
     volatile bool stopping;
+    int stopped;
     int unregistered;
+
+    // the requests a thread abort has ended, which an application may do to each of its own
+    readonly OncePerMinute aborts = new OncePerMinute();
 
     /// <summary>
     /// The default AppDomain creates this object here by path, from the <c>systemweb</c> folder, where an ASP.NET
@@ -116,7 +122,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             return;
 
         ApplicationCode.LoadBin();
-        hold = new UnloadHold(IsToServeOn);
+        hold = new UnloadHold(IsToServeOn, () => Name);
     }
 
     /// <summary>
@@ -138,6 +144,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     {
         var table = (NativeHostTable*)hostTableAddress;
         token = table->Token;
+        this.unloads = unloads;
         HostCallbacks.Initialize((NativeBridgeTable*)bridgeAddress);
 
         processRequest = ProcessRequest;
@@ -291,6 +298,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     {
         var thread = ApplicationThread.Enter();
         HostRequest? host = null;
+        SystemWebRequest? read = null;
+        SystemWebWorkerRequest? workerRequest = null;
         try
         {
             // Refused only once ASP.NET has stopped this object, which it does once the AppDomain has left
@@ -300,8 +309,9 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             if (stopping)
                 return 0;
 
-            host = new HostRequest(id);
-            var workerRequest = new SystemWebWorkerRequest(NativeRequestReader.Read((byte*)request, length), host);
+            host = new HostRequest(id, token);
+            read = NativeRequestReader.Read((byte*)request, length);
+            workerRequest = new SystemWebWorkerRequest(read, host);
             NativeRequestReader.Take((byte*)request);
             workerRequest.Process();
             return 1;
@@ -310,12 +320,53 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         {
             // nothing may escape into native code, the logging included
             ApplicationThread.CancelAbort();
-            HostCallbacks.TryLog(HostCallbacks.Error, "Processing a request failed: ", e);
+            LogFailure(read, workerRequest, warmUp: false, e);
             return End((byte*)request, host);
         }
         finally
         {
             thread.Leave();
+        }
+    }
+
+    /// <summary>
+    /// Logs what processing a request threw, throwing nothing: for the <c>catch</c> of an entry point, as the message is
+    /// built inside the guard. A thread abort that ASP.NET did not cancel ends the request it comes in, as under IIS,
+    /// whoever asked for it: the request's own code, as some applications end their responses that way, or code that aborted
+    /// the thread after an earlier request on it. That is a Warning, at most once a minute, without the stack, which only
+    /// ever shows ASP.NET's own frames. Anything else is an Error.
+    /// </summary>
+    /// <param name="request">The request, once it has been read; <c>null</c> before.</param>
+    /// <param name="workerRequest">What presents it to ASP.NET, once there is that.</param>
+    /// <param name="warmUp">Whether the request is a warm-up request.</param>
+    /// <param name="e">What the processing threw.</param>
+    void LogFailure(SystemWebRequest? request, SystemWebWorkerRequest? workerRequest, bool warmUp, Exception e)
+    {
+        try
+        {
+            var what = request == null ? (warmUp ? "a warm-up request" : "a request") : warmUp ? $"the warm-up request for {request.RawUrl}" : $"the request to {request.Path}";
+            if (e is not ThreadAbortException)
+            {
+                HostCallbacks.Log(HostCallbacks.Error, $"Processing {what} in {Name} failed{(request == null ? " before it was read" : "")}: {e}");
+                return;
+            }
+
+            if (!aborts.IsDue(out var skipped))
+                return;
+
+            string outcome;
+            if (request == null)
+                outcome = " before it was read, and the host answers it with 500.";
+            else if (workerRequest != null && workerRequest.HasEnded && workerRequest.SentStatus != 0)
+                outcome = $", and ASP.NET ended the response as when a page throws, with status {workerRequest.SentStatus}.";
+            else
+                outcome = " before ASP.NET had ended it, and the host answers it with 500, or cuts the response short if part of it has gone out.";
+
+            HostCallbacks.Log(HostCallbacks.Warning, $"A thread abort ended {what} in {Name}{outcome} The thread goes on to the next request.{OncePerMinute.Since(skipped)}");
+        }
+        catch
+        {
+
         }
     }
 
@@ -342,13 +393,16 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     {
         var thread = ApplicationThread.Enter();
         HostRequest? host = null;
+        SystemWebRequest? read = null;
+        WarmUpRequest? workerRequest = null;
         try
         {
             if (stopping)
                 return 0;
 
-            host = new HostRequest(id);
-            var workerRequest = new WarmUpRequest(NativeRequestReader.Read((byte*)request, length), host);
+            host = new HostRequest(id, token);
+            read = NativeRequestReader.Read((byte*)request, length);
+            workerRequest = new WarmUpRequest(read, host);
             NativeRequestReader.Take((byte*)request);
             workerRequest.Process();
             return 1;
@@ -357,7 +411,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         {
             // nothing may escape into native code, the logging included
             ApplicationThread.CancelAbort();
-            HostCallbacks.TryLog(HostCallbacks.Error, "Processing a warm-up request failed: ", e);
+            LogFailure(read, workerRequest, warmUp: true, e);
             return End((byte*)request, host);
         }
         finally
@@ -386,7 +440,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Warning, "The next AppDomain may not have translations that have changed: ", e);
+            // in the AppDomain the next takes over from
+            TryLog(HostCallbacks.Warning, "The next AppDomain after {0} may not have translations that have changed: ", e);
         }
     }
 
@@ -398,7 +453,8 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Warning, "Objects of App_Code's types from before a change to it may not be readable: ", e);
+            // in the AppDomain that takes over
+            TryLog(HostCallbacks.Warning, "Objects of App_Code's types from before a change to it may not be readable in {0}: ", e);
         }
     }
 
@@ -420,7 +476,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Warning, "What ASP.NET compiles for an AppDomain that is to unload is not all kept apart from the next one's: ", e);
+            TryLog(HostCallbacks.Warning, "What ASP.NET compiles for {0}, which is to unload, is not all kept apart from the next AppDomain's: ", e);
         }
 
         if (!HostCallbacks.HostLeaving(token, canServe))
@@ -439,7 +495,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Warning, "ASP.NET goes on watching the files of an AppDomain that is to unload: ", e);
+            TryLog(HostCallbacks.Warning, "ASP.NET goes on watching the files of {0}, which is to unload: ", e);
         }
 
         return true;
@@ -448,13 +504,20 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     void IRegisteredObject.Stop(bool immediate)
     {
         stopping = true;
-        try
+
+        // Said once: ASP.NET stops the object again, immediately, once its shutdownTimeout has run out, which the Warning
+        // below tells of; and StopNow may come twice. A first stop that is immediate is one ASP.NET made without having let
+        // the object finish first: it registered after ASP.NET's first pass over its objects, or only as the AppDomain unloads
+        if (Interlocked.Exchange(ref stopped, 1) == 0)
         {
-            HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} unloading (host {token}): {HostingEnvironment.ShutdownReason}{(immediate ? ", immediately" : "")}");
-        }
-        catch
-        {
-            // the host hears of it below whatever the logging does
+            try
+            {
+                HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} unloading (host {token}): {HostingEnvironment.ShutdownReason}{(immediate ? ", immediately" : "")}");
+            }
+            catch
+            {
+                // the host hears of it below whatever the logging does
+            }
         }
 
         // the host makes no new calls from here on, and says how many are still running
@@ -471,9 +534,39 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         // with calls still running, the host calls Release when the last one returns; unless ASP.NET has run out of
         // patience, which is what immediate means: then it goes on, up to its last step
         if (active == 0)
+        {
             OnLastCallReturned();
+        }
         else if (immediate)
+        {
+            LogShutdownTimeout(active);
             Unregister();
+        }
+    }
+
+    /// <summary>
+    /// Says that ASP.NET's <c>shutdownTimeout</c> has run out with calls of the host's still running in this AppDomain, and
+    /// what comes of that. Throws nothing. One of the calls may be a <see cref="Release"/> already on its way, so there may
+    /// be one with none running.
+    /// </summary>
+    void LogShutdownTimeout(int active)
+    {
+        try
+        {
+            string then;
+            if (!unloads)
+                then = "ASP.NET ends the integrated application once its requests have ended.";
+            else if (lastCall != null)
+                then = "It unloads once they have returned, however long that takes.";
+            else
+                then = "Nothing holds its unloading back until they have returned, as was logged when it came up, so ASP.NET may unload it while one is still in it, which ends the process.";
+
+            HostCallbacks.Log(HostCallbacks.Warning, $"ASP.NET's shutdownTimeout has run out with {active} call(s) of the host's still running in {Name}, for {HttpRuntime.AppDomainAppVirtualPath} at {HttpRuntime.AppDomainAppPath}. {then}");
+        }
+        catch
+        {
+
+        }
     }
 
     void Release()
@@ -485,7 +578,7 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         catch (Exception e)
         {
             // nothing may escape into native code, the logging included
-            HostCallbacks.TryLog(HostCallbacks.Error, "Releasing the AppDomain failed: ", e);
+            TryLog(HostCallbacks.Error, "Letting {0} unload, as the host's last call into it has returned, failed: ", e);
         }
     }
 
@@ -500,6 +593,28 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     {
         if (Interlocked.Exchange(ref unregistered, 1) == 0)
             HostingEnvironment.UnregisterObject(this);
+    }
+
+    /// <summary>
+    /// This AppDomain as the log names it, with the host's token once it has one, which ties its lines to the host's.
+    /// </summary>
+    string Name => token == 0 ? $"ASP.NET AppDomain {HttpRuntime.AppDomainId}" : $"ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {token})";
+
+    /// <summary>
+    /// Logs <paramref name="format"/>, with this AppDomain's <see cref="Name"/> for its <c>{0}</c>, followed by
+    /// <paramref name="exception"/>, throwing nothing: for a <c>catch</c> in an entry point or a callback, as the message is
+    /// built inside the guard. Callers pass a literal and a reference, which allocate nothing.
+    /// </summary>
+    void TryLog(int level, string format, Exception exception)
+    {
+        try
+        {
+            HostCallbacks.Log(level, string.Format(CultureInfo.InvariantCulture, format, Name) + exception);
+        }
+        catch
+        {
+
+        }
     }
 
 }

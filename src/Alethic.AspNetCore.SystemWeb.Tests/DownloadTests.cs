@@ -137,6 +137,8 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
     [Fact]
     public async Task FileThatCannotBeReadToItsEndIsNotTakenForAWholeOne()
     {
+        const string Failed = "/Download.ashx/locked.bin failed after ";
+        host.Log.Expect(Failed);
         CreateFile(host, "App_Data/locked.bin", 30_000_000);
         using var connection = await BeginDownloadAsync("locked.bin");
         string rest;
@@ -149,7 +151,7 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         }
 
         Assert.InRange(rest.Length, 1, 29_000_000);
-        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning ", StringComparison.Ordinal) && entry.Contains("/Download.ashx/locked.bin"));
+        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains(Failed) && entry.Contains(" bytes of its body had gone out;"));
     }
 
     /// <summary>
@@ -166,6 +168,8 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
     [InlineData("loseandgoon", true)]
     public async Task ResponseThatMissesAFileIsNotTakenForAWholeOne(string then, bool begun)
     {
+        const string NotWhole = " to /Download.ashx is not whole";
+        host.Log.Expect(NotWhole);
         var name = $"{then}-{begun}.bin";
         CreateFile(host, "App_Data/" + name, 100_000);
         using var connection = await RawConnection.OpenAsync(host.Address);
@@ -183,7 +187,7 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
             Assert.DoesNotContain("before", response);
         }
 
-        Assert.Contains(LogCapture.EntriesFor(host.Log.AppId), entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains(" to /Download.ashx is not whole") && entry.Contains(name));
+        Assert.Contains(LogCapture.EntriesFor(host.Log.AppId), entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains(NotWhole) && entry.Contains(name));
     }
 
     /// <summary>
@@ -454,6 +458,7 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
     [InlineData(200_000)]
     public async Task FileIsReadAsWhomTheApplicationImpersonates(int length)
     {
+        host.Log.Expect($" to /Impersonating{length}.ashx is not whole, as part of it could not be sent: System.UnauthorizedAccessException");
         File.WriteAllText(Path.Combine(host.SitePath, $"Impersonating{length}.ashx"), Impersonating);
         CreateFile(host, $"App_Data/secret{length}.bin", length);
         using var connection = await RawConnection.OpenAsync(host.Address);

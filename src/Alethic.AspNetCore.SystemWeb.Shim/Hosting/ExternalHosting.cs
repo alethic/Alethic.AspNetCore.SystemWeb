@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.Remoting;
 using System.Web.Hosting;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -129,16 +131,16 @@ sealed class ExternalHosting : ApplicationHosting
             // one whose Attach failed
             context.Host = null;
             if (runtime != null)
-                Release(runtime);
+                Release(runtime, context);
 
-            Unload(context.AppId);
+            Unload(context);
             throw;
         }
 
         // only now that the NativeHost is registered: the AppDomain keeps a registered object, where the ISAPIRuntime gone
         // first would have left it none, and ASP.NET unloads an AppDomain once its last one goes. Which is what is wanted of
         // one let go: it goes, and the next attempt waits for it to, should it still be in ApplicationManager's table
-        Release(runtime);
+        Release(runtime, context);
 
         if (result == NativeBridgeTable.Abandoned)
         {
@@ -220,16 +222,20 @@ sealed class ExternalHosting : ApplicationHosting
     /// IIS, so it goes before ASP.NET would stop it. Unregistering an AppDomain's last registered object starts its
     /// unloading. Throws nothing.
     /// </summary>
-    static void Release(ISAPIRuntime runtime)
+    static void Release(ISAPIRuntime runtime, HostingContext context)
     {
         try
         {
             runtime.StopProcessing();
         }
+        catch (Exception e) when (IsGone(e))
+        {
+            // which it began to as it was created
+        }
         catch (Exception e)
         {
-            // its AppDomain unloaded since, say; ASP.NET stops a registered ISAPIRuntime with the other objects
-            HostCallbacks.TryLog(HostCallbacks.Warning, "Unregistering the ISAPIRuntime of an ASP.NET AppDomain failed: ", e);
+            // ASP.NET stops a registered ISAPIRuntime with the other objects
+            TryLog(HostCallbacks.Warning, "Unregistering the ISAPIRuntime of the ASP.NET AppDomain {0} failed: ", context, e);
         }
     }
 
@@ -237,15 +243,40 @@ sealed class ExternalHosting : ApplicationHosting
     /// Starts unloading what a failed attempt created under an app ID: nothing else is registered under it. Throws
     /// nothing.
     /// </summary>
-    void Unload(string id)
+    void Unload(HostingContext context)
     {
         try
         {
-            manager.ShutdownApplication(id);
+            manager.ShutdownApplication(context.AppId);
+        }
+        catch (Exception e) when (IsGone(e))
+        {
+            // gone since, though an AppDomain that unloaded may stay in ApplicationManager's table: see Registered
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Error, "Unloading the ASP.NET AppDomain that failed to start failed: ", e);
+            TryLog(HostCallbacks.Error, "The ASP.NET AppDomain {0} failed to start, and starting to unload it failed too: ", context, e);
+        }
+    }
+
+    /// <summary>
+    /// Whether a call failed as its AppDomain has unloaded, which is nothing to report.
+    /// </summary>
+    static bool IsGone(Exception e) => e is AppDomainUnloadedException or RemotingException;
+
+    /// <summary>
+    /// Logs <paramref name="format"/>, with what the AppDomain is for in its <c>{0}</c>, followed by
+    /// <paramref name="exception"/>, throwing nothing: the message is built inside the guard.
+    /// </summary>
+    static void TryLog(int level, string format, HostingContext context, Exception exception)
+    {
+        try
+        {
+            HostCallbacks.Log(level, string.Format(CultureInfo.InvariantCulture, format, $"for {context.VirtualPath} at {context.PhysicalPath} (host {context.Token})") + exception);
+        }
+        catch
+        {
+
         }
     }
 

@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
+using Alethic.AspNetCore.SystemWeb.Logging;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -201,7 +202,7 @@ public sealed class RequestWriterTests
     /// </summary>
     static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context, int readAhead = 1000, bool whole = true, long? bodyLength = null, string? prefix = null)
     {
-        var requestBody = await RequestBody.StartAsync(context, readAhead, NullLogger.Instance);
+        var requestBody = await RequestBody.StartAsync(context, readAhead, new RequestLog(NullLogger.Instance));
         var (buffer, length) = RequestWriter.Write(context, "/Echo.aspx", requestBody, prefix: prefix);
         try
         {

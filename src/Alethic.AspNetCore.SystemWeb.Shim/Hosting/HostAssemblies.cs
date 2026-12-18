@@ -67,7 +67,16 @@ static class HostAssemblies
         }
         catch (Exception e) when (e is IOException or BadImageFormatException)
         {
-            HostCallbacks.TryLog(HostCallbacks.Warning, $"{file.Name}, in the host's folder, does not load, so the application's pages can't use it: ", e);
+            // the message built inside the guard, out of memory included
+            try
+            {
+                HostCallbacks.Log(HostCallbacks.Warning, $"{file.Name}, in the host's folder, does not load, so the application's pages can't use it: {e}");
+            }
+            catch
+            {
+
+            }
+
             return null;
         }
     }

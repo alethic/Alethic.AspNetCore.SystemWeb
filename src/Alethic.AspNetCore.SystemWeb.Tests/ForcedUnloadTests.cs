@@ -78,7 +78,7 @@ public sealed class ForcedUnloadTests : IDisposable
         await WaitUntilAsync(() => (after = Lines.Get(host.Client.GetStringAsync("/Echo.aspx").GetAwaiter().GetResult(), "appDomain")) != before, "The application did not recycle");
 
         // ASP.NET stops the library a second time, out of patience, and then has as little with the request
-        await WaitUntilAsync(() => LogCapture.EntriesFor(host.Log.AppId).Any(entry => entry.Contains(before!.Split(' ')[1] + " unloading") && entry.Contains("immediately")), "ASP.NET did not run out of patience");
+        await WaitUntilAsync(() => LogCapture.EntriesFor(host.Log.AppId).Any(entry => entry.Contains("shutdownTimeout has run out") && entry.Contains("ASP.NET AppDomain " + before!.Split(' ')[1] + " (host ")), "ASP.NET did not run out of patience");
         await Task.Delay(TimeSpan.FromSeconds(3));
         Assert.False(File.Exists(Data("unloaded")), "The AppDomain unloaded with a request in it.");
         Assert.False(running.IsCompleted);
@@ -93,7 +93,7 @@ public sealed class ForcedUnloadTests : IDisposable
     public async Task AppDomainStaysUntilTheLastCallHasReturned()
     {
         await using var host = await SiteHost.StartAsync();
-        var slot = HostBridge.CreateHost(HostingMode.External, site + "\\", "/calls", "tests-" + Guid.NewGuid().ToString("N"), null, null, out _)!;
+        var slot = HostBridge.CreateHost(HostingMode.External, site + "\\", "/calls", "tests-" + Guid.NewGuid().ToString("N"), null, null, null, out _)!;
 
         // a call as ASP.NET leaves it once it has ended the request, which it waits for: on its way out
         Assert.True(slot.TryEnter());

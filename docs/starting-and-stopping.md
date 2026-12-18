@@ -225,13 +225,33 @@ have `System`, for `TimeSpan`, and `Microsoft.AspNetCore.Hosting`, for `UseShutd
   [Running as a Windows service](deployment.md#running-as-a-windows-service) says what that means.
 - **`Timeout.InfiniteTimeSpan`** as `ShutdownTimeout` waits as long as the application takes. Zero, or a negative
   value other than that, starts the application's stop and doesn't wait for it.
-- **The log** has one of these for each application, the first at Information and the others as Warnings:
+- **The log**, for each application, says first, at Information, how many calls into ASP.NET were still running, if
+  any were, and how long it waits for them:
 
-  `ASP.NET for {VirtualPath} stopped.`
+  `Stopping the ASP.NET application for {VirtualPath} at {PhysicalPath} with {Count} call(s) into ASP.NET still
+  running; waiting up to {Timeout} for its AppDomains to unload.`
 
-  `ASP.NET for {VirtualPath} did not unload within {Timeout}.`
+  Then, at Information, how long the stop took:
 
-  `An ASP.NET AppDomain for {VirtualPath} was still being created after {Timeout}; it will unload once created.`
+  `ASP.NET for {VirtualPath} at {PhysicalPath} stopped in {Elapsed} ms.`
+
+  Or, as a Warning, what was still there when the time was up: an AppDomain still being created,
+
+  `An ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still being created after {Timeout}; it will unload
+  once created.`
+
+  or, for each AppDomain still loaded, what kept it, as far as the host can see:
+
+  `The ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) did not unload within {Timeout}: ASP.NET had
+  not begun to unload it.`
+
+  `The ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) did not unload within {Timeout}: ASP.NET
+  began to unload it {Seconds} s before, and {Count} call(s) into it were still running.` Those are requests, whose
+  pages may wait for something that doesn't come.
+
+  `The ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) did not unload within {Timeout}: ASP.NET
+  began to unload it {Seconds} s before, and with no call into it running, waits for requests of its own to end,
+  asynchronous ones say.`
 - **An AppDomain whose change ASP.NET is still waiting out,** as `httpRuntime`'s `waitChangeNotification` has it, goes
   only once that wait is over, which may be after the timeout (untested).
 - **Requests that wait for a thread** ([Threads and concurrency](threads.md#maxconcurrentthreads)) still run if the

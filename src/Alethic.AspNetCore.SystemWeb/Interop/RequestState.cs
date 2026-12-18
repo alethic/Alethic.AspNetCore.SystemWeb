@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Channels;
 
+using Alethic.AspNetCore.SystemWeb.Logging;
+
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -73,10 +75,14 @@ sealed class RequestState
     EventWaitHandle? room;
 
     /// <param name="context">The request's context.</param>
+    /// <param name="log">Where to log what becomes of the request.</param>
     /// <param name="body">The request's body, if it has one.</param>
-    public RequestState(HttpContext context, RequestBody? body = null)
+    public RequestState(HttpContext context, RequestLog log, RequestBody? body = null)
     {
         Context = context;
+        Log = log;
+        Path = PathOf(context);
+        RequestId = context.TraceIdentifier;
         Body = body;
         aborted = context.RequestAborted;
         lifetime = context.Features.Get<IHttpRequestLifetimeFeature>()!; // which asking for that puts there, if need be
@@ -92,9 +98,31 @@ sealed class RequestState
     public static RequestState FromId(long id) => (RequestState)GCHandle.FromIntPtr(new IntPtr(id)).Target!;
 
     /// <summary>
+    /// All of a request's path, as the log names it: with the path of the branch that maps the application, which tells
+    /// the applications of a host apart.
+    /// </summary>
+    public static string PathOf(HttpContext context) => context.Request.PathBase.Add(context.Request.Path).Value is { Length: > 0 } path ? path : "/";
+
+    /// <summary>
     /// The request's context, for the thread that writes the response.
     /// </summary>
     public HttpContext Context { get; }
+
+    /// <summary>
+    /// Where to log what becomes of the request, from any thread.
+    /// </summary>
+    public RequestLog Log { get; }
+
+    /// <summary>
+    /// The request's path, as <see cref="PathOf"/> gives it, for any thread.
+    /// </summary>
+    public string Path { get; }
+
+    /// <summary>
+    /// The request's ID, its <see cref="HttpContext.TraceIdentifier"/>, for any thread: ASP.NET Core's lines about the
+    /// request carry it as <c>RequestId</c>.
+    /// </summary>
+    public string RequestId { get; }
 
     /// <summary>
     /// The request's body, or <c>null</c> for none.
@@ -122,6 +150,12 @@ sealed class RequestState
     /// </summary>
     public bool IsClientConnected =>
         !closed && !failed && !aborted.IsCancellationRequested && !disconnected.IsCancellationRequested && !ServerTakesNoMore;
+
+    /// <summary>
+    /// Whether the client has gone, or the host has given the request up, as far as the server says: what
+    /// <see cref="IsClientConnected"/> also takes for that, but not ASP.NET's own close, nor a failure of the response.
+    /// </summary>
+    public bool IsClientGone => aborted.IsCancellationRequested || disconnected.IsCancellationRequested || ServerTakesNoMore;
 
 #if NET
     /// <summary>

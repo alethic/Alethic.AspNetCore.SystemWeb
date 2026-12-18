@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Threading;
 
+using Alethic.AspNetCore.SystemWeb.Shim.Interop;
+
 namespace Alethic.AspNetCore.SystemWeb.Shim;
 
 /// <summary>
@@ -31,7 +33,7 @@ readonly struct ApplicationThread
     [DllImport("advapi32.dll", ExactSpelling = true)]
     static extern bool SetThreadToken(IntPtr thread, IntPtr token);
 
-    [DllImport("advapi32.dll", ExactSpelling = true)]
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
     static extern bool RevertToSelf();
 
     readonly Thread thread;
@@ -140,9 +142,23 @@ readonly struct ApplicationThread
 
     static void StopImpersonating()
     {
-        // as .NET Framework does in this case, which has no cause anybody knows
-        if (!RevertToSelf())
-            Environment.FailFast("A thread that an ASP.NET application has run on can't stop impersonating.");
+        if (RevertToSelf())
+            return;
+
+        // As .NET Framework does in this case, which has no cause anybody knows. FailFast writes its message to the Windows
+        // Application event log, and the host's log has it too, if that can be had first. Not HttpRuntime's AppDomain ID: in
+        // the default AppDomain that would start System.Web there
+        var error = Marshal.GetLastWin32Error();
+        try
+        {
+            HostCallbacks.Log(HostCallbacks.Error, $"A thread that an ASP.NET application has run on, in AppDomain {AppDomain.CurrentDomain.FriendlyName}, can't stop impersonating (error {error}), so the process ends.");
+        }
+        catch
+        {
+            // it ends all the same
+        }
+
+        Environment.FailFast("A thread that an ASP.NET application has run on can't stop impersonating.");
     }
 
 }

@@ -86,7 +86,7 @@ public sealed class ResponseTests : IClassFixture<SharedSiteFixture>
         Assert.False(response.Headers.TryGetValues(header, out _) || response.Content.Headers.TryGetValues(header, out _), $"{header} went out.");
 
         // logged by name, never by value, which may be a secret
-        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb:", StringComparison.Ordinal) && entry.Contains(marker) && entry.Contains(header));
+        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb.Requests:", StringComparison.Ordinal) && entry.Contains(marker) && entry.Contains(header));
         Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("José") || entry.Contains("Résumé"));
     }
 
@@ -172,7 +172,7 @@ public sealed class ResponseTests : IClassFixture<SharedSiteFixture>
 
         Assert.Equal(200, response.Status);
         Assert.Equal("xy", Encoding.UTF8.GetString(response.Body));
-        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb:", StringComparison.Ordinal) && entry.Contains("/Respond.ashx/overrun"));
+        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb.Requests:", StringComparison.Ordinal) && entry.Contains("/Respond.ashx/overrun"));
     }
 
     [Fact]

@@ -11,7 +11,6 @@ using Alethic.AspNetCore.SystemWeb.Interop;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.Extensions.Logging;
 
 namespace Alethic.AspNetCore.SystemWeb;
 
@@ -42,13 +41,11 @@ sealed class SystemWebMiddleware
     static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
 
     readonly SystemWebApplication application;
-    readonly ILogger logger;
     readonly HostSlot? warming;
     readonly string mapping;
     readonly CancellationToken stopping;
 
-    /// <param name="application">The application.</param>
-    /// <param name="logger">Where to log.</param>
+    /// <param name="application">The application, whose logs have the requests' lines.</param>
     /// <param name="warming">
     /// The AppDomain to hand the requests to, for the host's own, with which it warms up, rather than the one serving the
     /// application.
@@ -57,10 +54,9 @@ sealed class SystemWebMiddleware
     /// The path that is mapped here, or <c>null</c> for the application's own root, where the host's own requests come.
     /// </param>
     /// <param name="stopping">Cancelled once the host stops.</param>
-    public SystemWebMiddleware(SystemWebApplication application, ILogger logger, HostSlot? warming = null, string? mapping = null, CancellationToken stopping = default)
+    public SystemWebMiddleware(SystemWebApplication application, HostSlot? warming = null, string? mapping = null, CancellationToken stopping = default)
     {
         this.application = application;
-        this.logger = logger;
         this.warming = warming;
         this.mapping = mapping ?? application.VirtualPath;
         this.stopping = stopping;
@@ -117,13 +113,25 @@ sealed class SystemWebMiddleware
         }
 
         var path = Combine(application.VirtualPath, ApplyDefaultDocument(relative));
-        var body = await RequestBody.StartAsync(context, application.Options.UploadReadAheadSize, logger);
+        var log = application.Logs.Requests;
+        RequestBody? body;
+        try
+        {
+            body = await RequestBody.StartAsync(context, application.Options.UploadReadAheadSize, log);
+        }
+        catch (Exception e) when (!IsGivenUp(context, e))
+        {
+            // ASP.NET never gets the request
+            RefuseBody(context, e);
+            return;
+        }
+
         var readOn = false;
         try
         {
             var (buffer, length) = RequestWriter.Write(context, path, body, rawUrl, prefix);
-            var state = new RequestState(context, body);
-            var response = new ResponseWriter(state, logger);
+            var state = new RequestState(context, log, body);
+            var response = new ResponseWriter(state);
             var writing = response.WriteAsync();
 
             // ASP.NET's side copies the request out before it returns
@@ -153,6 +161,34 @@ sealed class SystemWebMiddleware
     }
 
     /// <summary>
+    /// Whether reading a request's body failed as the request was given up, which on .NET 10 is the server's to answer, or
+    /// what gave it up: Kestrel 10 says at Debug that a client has gone, and a request timeout answers 504. Kestrel 2.3
+    /// logs whatever leaves the application as an error, a client's leaving too.
+    /// </summary>
+    static bool IsGivenUp(HttpContext context, Exception e) =>
+#if NET
+        e is OperationCanceledException && context.RequestAborted.IsCancellationRequested;
+#else
+        false;
+#endif
+
+    /// <summary>
+    /// Answers a request whose body could not be read before ASP.NET got it with the status that says why: the server's own,
+    /// which it also answers, and then closes the connection; 400 for a client that has gone, which hears nothing; or 500.
+    /// </summary>
+    void RefuseBody(HttpContext context, Exception e)
+    {
+        var status = RequestBody.StatusOf(e);
+        if (status == StatusCodes.Status500InternalServerError)
+            application.Logs.Requests.BodyReadAheadFailed(e, RequestState.PathOf(context));
+        else
+            application.Logs.Requests.BodyRefused(e, RequestState.PathOf(context), status);
+
+        if (!context.Response.HasStarted)
+            context.Response.StatusCode = status;
+    }
+
+    /// <summary>
     /// Hands the request to the AppDomain serving the application, or the one that warms up, in which ASP.NET runs it on one of
     /// <see cref="ApplicationThreads"/>, until an asynchronous one first awaits. Returns 1 accepted, 0 refused (the
     /// application has stopped, every AppDomain tried was going, there was none to call yet, or an attempt to create one
@@ -171,7 +207,7 @@ sealed class SystemWebMiddleware
             catch (Exception e)
             {
                 // GetHostAsync has logged why; no AppDomain has seen this request's ID, so the caller can free it
-                logger.LogDebug(e, "No ASP.NET AppDomain for {Path}.", state.Context.Request.Path);
+                state.Log.NoAppDomain(e, state.Path);
                 return -1;
             }
 
@@ -235,9 +271,15 @@ sealed class SystemWebMiddleware
                 // there was no thread, or an application has aborted the one there was, once its last request had ended, and
                 // this one got nowhere; or else that came as this one's call returned
                 if (RequestWriter.IsTaken(buffer))
+                {
+                    state.Log.CallFailedAfterTaken(e, application.VirtualPath, state.Path);
                     return 1;
+                }
 
+                // each, as a later attempt may end in 503 rather than in the failure's being logged
                 failure = e;
+                if (attempts < MaxAttempts)
+                    state.Log.CallFailed(e, application.VirtualPath, state.Path);
             }
             finally
             {
@@ -248,7 +290,7 @@ sealed class SystemWebMiddleware
         if (failure == null)
             return 0;
 
-        logger.LogError(failure, "A request could not be handed to the ASP.NET application for {VirtualPath}.", application.VirtualPath);
+        state.Log.NotHandedOver(failure, state.Path, application.VirtualPath, application.PhysicalPath);
         return -1;
     }
 

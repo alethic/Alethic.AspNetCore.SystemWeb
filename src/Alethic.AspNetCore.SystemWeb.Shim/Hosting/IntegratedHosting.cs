@@ -165,7 +165,8 @@ sealed class IntegratedHosting : ApplicationHosting
         // before anything of the application's runs, which may shut it down
         var runtime = Internals.Field(typeof(HttpRuntime), "_theRuntime").GetValue(null);
         var token = context.Token;
-        Internals.Field(typeof(HttpRuntime), "_appDomainUnloadallback").SetValue(runtime, new WaitCallback(_ => End(runtime, token)));
+        var application = $"{context.VirtualPath} at {context.PhysicalPath} (host {token})";
+        Internals.Field(typeof(HttpRuntime), "_appDomainUnloadallback").SetValue(runtime, new WaitCallback(_ => End(runtime, token, application)));
 
         HostAssemblies.Reference();
 
@@ -189,7 +190,10 @@ sealed class IntegratedHosting : ApplicationHosting
     /// it has added, as an unload would, and tells the host. Not the host's own handlers, as the host is still running.
     /// Throws nothing.
     /// </summary>
-    void End(object runtime, long token)
+    /// <param name="runtime">ASP.NET's runtime of the application.</param>
+    /// <param name="token">The host's token of the application.</param>
+    /// <param name="application">What the application is, as the log names it.</param>
+    void End(object runtime, long token, string application)
     {
         try
         {
@@ -198,7 +202,7 @@ sealed class IntegratedHosting : ApplicationHosting
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Error, "Ending the integrated ASP.NET application failed: ", e);
+            TryLogError("Ending the integrated ASP.NET application for {0} failed: ", application, e);
         }
 
         try
@@ -211,16 +215,32 @@ sealed class IntegratedHosting : ApplicationHosting
                 }
                 catch (Exception e)
                 {
-                    HostCallbacks.TryLog(HostCallbacks.Error, "A DomainUnload handler of the integrated ASP.NET application failed: ", e);
+                    TryLogError("A DomainUnload handler of the integrated ASP.NET application for {0} failed: ", application, e);
                 }
             }
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Error, "Calling the DomainUnload handlers of the integrated ASP.NET application failed: ", e);
+            TryLogError("Calling the DomainUnload handlers of the integrated ASP.NET application for {0} failed: ", application, e);
         }
 
         HostCallbacks.HostUnloaded(token);
+    }
+
+    /// <summary>
+    /// Logs <paramref name="format"/> as an Error, with <paramref name="application"/> for its <c>{0}</c>, followed by
+    /// <paramref name="exception"/>, throwing nothing: the message is built inside the guard.
+    /// </summary>
+    static void TryLogError(string format, string application, Exception exception)
+    {
+        try
+        {
+            HostCallbacks.Log(HostCallbacks.Error, string.Format(CultureInfo.InvariantCulture, format, application) + exception);
+        }
+        catch
+        {
+
+        }
     }
 
     static Delegate[] DomainUnloadHandlers() =>
