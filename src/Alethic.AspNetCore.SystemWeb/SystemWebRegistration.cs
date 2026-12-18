@@ -5,8 +5,9 @@ using Microsoft.AspNetCore.Http;
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
-/// A classic ASP.NET application as the host describes it: its own root, its folder, its options and how to host it. One
-/// with a name is among the host's services, where <c>MapSystemWebApplication</c> finds it.
+/// A classic ASP.NET application as the host describes it: its own root, its folder, its options and how to host it.
+/// <c>MapSystemWeb</c> makes one for each mapping. <c>AddSystemWebApplication</c> makes one with a name, from which the
+/// keyed service it registers makes the application the first time a mapping asks for it.
 /// </summary>
 sealed class SystemWebRegistration
 {

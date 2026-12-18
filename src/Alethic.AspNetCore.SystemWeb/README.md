@@ -66,7 +66,8 @@ It is one application all the same. It gets each request as from a proxy in fron
 the browser has it at in `X-Forwarded-Prefix`, and the browser's host, scheme and address in `X-Forwarded-Host`,
 `X-Forwarded-Proto` and `X-Forwarded-For`. ASP.NET does nothing with these, so the application itself has to make its
 redirects follow them, and its links unless they are relative. The repository's README shows how, and what a host does
-that is behind a proxy itself.
+that is behind a proxy itself. The application is a keyed service of the host's, so a host that has replaced the service
+provider needs one that supports keyed services.
 
 `MapSystemWeb` hosts an external application: ASP.NET creates an AppDomain for it, apart from the host's, and recycles
 it after a change to its `web.config`, `bin` or code, as under IIS: the AppDomain unloads, and the next request waits

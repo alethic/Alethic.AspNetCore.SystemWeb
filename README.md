@@ -94,6 +94,9 @@ It is one application all the same, with one AppDomain, session state and cache,
 As with `MapSystemWeb`, map a nested path before its parent, and `/` last. On .NET Framework,
 `AddIntegratedSystemWebApplication` registers an [integrated](#external-and-integrated) application.
 
+The application is a keyed service of the host's, under its name. The service provider of ASP.NET Core supports keyed
+services on both targets; a host that has replaced it needs one that does too.
+
 The application gets each request as from a proxy in front of it: at its own root, `Request.RawUrl` included, with what
 the browser asked for in headers.
 

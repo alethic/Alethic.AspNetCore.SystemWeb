@@ -126,6 +126,8 @@ public sealed class RegisteredApplicationTests
             app.MapSystemWebApplication("", "shop");
         }, register: (services, site) =>
         {
+            // a service of the host's own under the application's name takes nothing from it
+            services.AddKeyedSingleton("shop", "the host's own");
             services.AddSystemWebApplication("shop", "/shop", site);
 
             // one that nothing maps never starts, and so may lack even its folder
@@ -451,6 +453,18 @@ public sealed class RegisteredApplicationTests
         Assert.Equal("name", Assert.Throws<ArgumentException>(() => services.AddSystemWebApplication("shop", "/", @"C:\sites\other")).ParamName);
         Assert.Equal("name", Assert.Throws<ArgumentException>(() => services.AddSystemWebApplication("", "/", @"C:\sites\other")).ParamName);
         Assert.Equal("virtualPath", Assert.Throws<ArgumentException>(() => services.AddSystemWebApplication("third", "/third/", @"C:\sites\other")).ParamName);
+    }
+
+    [Fact]
+    public void HostsOwnKeyedServicesMayHaveTheNameOfAnApplication()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton("shop", "the host's own");
+        services.AddSystemWebApplication("shop", "/shop", @"C:\sites\shop");
+
+        Assert.Single(services, s => s.IsKeyedService && s.ServiceType == typeof(SystemWebApplication) && Equals(s.ServiceKey, "shop"));
+        using var provider = services.BuildServiceProvider();
+        Assert.Equal("the host's own", provider.GetRequiredKeyedService<string>("shop"));
     }
 
 }
