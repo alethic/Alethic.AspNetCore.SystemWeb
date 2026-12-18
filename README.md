@@ -68,6 +68,104 @@ the URL HTTP.sys made canonical; `RawUrl` is the canonical URL too. Middleware t
 path as Kestrel decoded it, not in canonical form, so a check on paths there must allow for that; rules in the
 application's `web.config` apply to the canonical path.
 
+## One application at several paths
+
+ASP.NET knows an application by one root, which it is given when the AppDomain starts, and makes the application's URLs
+from that: those for `~/`, those of `VirtualPathUtility`, the redirect to a login page. `MapSystemWeb` gives it the path
+it maps, so where browsers have the application at that path, its URLs are right.
+
+To have an application at any other path, or at several, register it under a name, with a root of its own, and map the
+name:
+
+```csharp
+// .NET 10
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSystemWebApplication("shop", "/shop", @"C:\sites\shop");
+
+var app = builder.Build();
+app.MapSystemWebApplication("/apps/shop", "shop");
+app.MapSystemWebApplication("/tenants/blue", "shop");
+app.Run();
+```
+
+It is one application all the same, with one AppDomain, session state and cache, which the first of its mappings starts.
+As with `MapSystemWeb`, map a nested path before its parent, and `/` last. On .NET Framework,
+`AddIntegratedSystemWebApplication` registers an [integrated](#external-and-integrated) application.
+
+The application gets each request as from a proxy in front of it: at its own root, `Request.RawUrl` included, with what
+the browser asked for in headers.
+
+| Header | What it says |
+| --- | --- |
+| `X-Forwarded-Prefix` | the path the browser has the application at, as `Request.ApplicationPath` would say it, but escaped: `/apps/shop`, or `/` |
+| `X-Forwarded-Host` | the host the browser asked for, with its port if it has one |
+| `X-Forwarded-Proto` | `http` or `https` |
+| `X-Forwarded-For` | the client's address |
+
+The application can rely on these: the host makes them itself, for every request, and passes on none that a client sent.
+
+**ASP.NET does nothing with them, so the rest is the application's job**, as behind any proxy. A relative URL in a page
+needs nothing, and most of Web Forms' controls write theirs relative to the page, a form's action included. But all of
+these name the application's own root, which is not where the browser has it:
+
+- redirects, the one to a login page and even a relative one among them, as ASP.NET fills in the whole path
+- `ResolveUrl`, `VirtualPathUtility`, and a `Menu`, `TreeView` or `SiteMapPath` with its URLs from a site map
+- MVC's `Url.Action`, `Html.ActionLink`, `Html.BeginForm` and `~/`
+- the path of a cookie the application sets for its root, which then doesn't come back, as ASP.NET's own, for `/`, do
+
+For a link, `VirtualPathUtility` takes another root:
+
+```csharp
+VirtualPathUtility.ToAbsolute("~/products.aspx", Request.Headers["X-Forwarded-Prefix"]) // /apps/shop/products.aspx
+```
+
+All its paths share ASP.NET's output cache, so a cached page with such a link needs `VaryByHeader="X-Forwarded-Prefix"`
+in its `OutputCache` directive. Otherwise browsers at one path get the links of another.
+
+For redirects, the application's `Global.asax` can see to them in one place, while its code goes on redirecting to `~/`:
+
+```csharp
+protected void Application_PreSendRequestHeaders(object sender, EventArgs e)
+{
+    string prefix = Request.Headers["X-Forwarded-Prefix"];
+    if (prefix == null || Response.RedirectLocation == null)
+        return;
+
+    Uri location, root = new Uri(Request.Url, VirtualPathUtility.AppendTrailingSlash(Request.ApplicationPath));
+    if (Uri.TryCreate(Request.Url, Response.RedirectLocation, out location) && root.IsBaseOf(location))
+        Response.RedirectLocation = VirtualPathUtility.AppendTrailingSlash(prefix) + root.MakeRelativeUri(location).OriginalString;
+}
+```
+
+That takes in the redirects ASP.NET sends to a login page and to an error page of `customErrors`. It can't change one in
+an `UpdatePanel`'s partial postback, whose URL is in the response's body by then.
+
+An application has no say in the URLs of ASP.NET's own scripts, `WebResource.axd` and `ScriptResource.axd`, which name
+its own root. If its pages use them, as those with validators or a `ScriptManager` do, map it at its own root as well,
+for browsers to get them there.
+
+**If browsers have the application at one path after all, it needs none of this.** Make that path its root, even if it
+isn't the one the host sees because a proxy in front takes a part of it off: for browsers at `/portal/shop`, register it
+with the root `/portal/shop` and map it at `/shop`. The host still has to take that part over, as below, for the
+redirects it sends itself, from a folder's URL to the one with a slash.
+
+**A host that is behind a proxy itself** first has to take over what that proxy's headers say, as the application's are
+made from the request as it is when it gets to the mapping:
+
+```csharp
+// .NET 10
+app.UseForwardedHeaders(new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.All });
+app.MapSystemWebApplication("/apps/shop", "shop");
+```
+
+That moves the proxy's `X-Forwarded-Prefix` into `Request.PathBase`, for a proxy ASP.NET Core is told to trust: by
+itself it trusts only one on the same computer. The `UseForwardedHeaders` there is for .NET Framework knows the other
+headers only, so such a host has to set `PathBase` itself.
+
+An application mapped with `MapSystemWeb` gets its requests in the same way where its path is only a part of the one the
+browser has: under an outer `Map`, after `UsePathBase`, or behind such a proxy. Otherwise it gets the headers the client
+sent, as under IIS, and shouldn't rely on these.
+
 ## External and integrated
 
 There are two ways to host an application, each with a method of its own:

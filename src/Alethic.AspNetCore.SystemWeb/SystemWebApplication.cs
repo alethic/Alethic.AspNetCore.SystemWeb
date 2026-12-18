@@ -49,7 +49,13 @@ abstract class SystemWebApplication
     }
 
     /// <summary>
-    /// The application's virtual path, for example <c>/</c> or <c>/legacy</c>.
+    /// The name the application is registered under, by which it may be mapped anywhere; <c>null</c> for one mapped with its
+    /// folder.
+    /// </summary>
+    public string? Name { get; set; }
+
+    /// <summary>
+    /// The application's virtual path, for example <c>/</c> or <c>/legacy</c>: its own root, to ASP.NET, wherever it is mapped.
     /// </summary>
     public string VirtualPath { get; }
 

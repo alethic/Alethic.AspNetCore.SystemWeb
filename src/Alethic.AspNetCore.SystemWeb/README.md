@@ -52,6 +52,22 @@ canonical URL too. Middleware that runs before `MapSystemWeb` sees the path as K
 form, so a check on paths there must allow for that; rules in the application's `web.config` apply to the canonical
 path.
 
+ASP.NET makes every URL from the application's one root, which is the path `MapSystemWeb` maps. To have an application
+at another path, or at several, register it under a name, with a root of its own, and map the name:
+
+```csharp
+builder.Services.AddSystemWebApplication("shop", "/shop", @"C:\sites\shop");
+// ...
+app.MapSystemWebApplication("/apps/shop", "shop");
+app.MapSystemWebApplication("/tenants/blue", "shop");
+```
+
+It is one application all the same. It gets each request as from a proxy in front of it: at its own root, with the path
+the browser has it at in `X-Forwarded-Prefix`, and the browser's host, scheme and address in `X-Forwarded-Host`,
+`X-Forwarded-Proto` and `X-Forwarded-For`. ASP.NET does nothing with these, so the application itself has to make its
+redirects follow them, and its links unless they are relative. The repository's README shows how, and what a host does
+that is behind a proxy itself.
+
 `MapSystemWeb` hosts an external application: ASP.NET creates an AppDomain for it, apart from the host's, and recycles
 it after a change to its `web.config`, `bin` or code, as under IIS: the AppDomain unloads, and the next request waits
 while another starts. Two other ways are an option away:

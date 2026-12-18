@@ -36,7 +36,11 @@ public static class SystemWebApplicationBuilderExtensions
     /// them, answer only if <c>UseRouting</c> and <c>UseEndpoints</c> come before this.
     /// </summary>
     /// <param name="app">The pipeline. <c>AddSystemWeb</c> must have been called on its services.</param>
-    /// <param name="virtualPath">The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>.</param>
+    /// <param name="virtualPath">
+    /// The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>. ASP.NET makes the application's
+    /// URLs from it, so it should be all of the path the browser has the application at. Where it isn't, under an outer
+    /// <c>Map</c> say, requests come to the application as <see cref="MapSystemWebApplication"/> says.
+    /// </param>
     /// <param name="physicalPath">
     /// The application's folder: where its <c>web.config</c> and <c>bin</c> folder are. A relative path is resolved
     /// against the process's current directory, not the content root, and a Windows service's is <c>System32</c>: pass
@@ -44,7 +48,33 @@ public static class SystemWebApplicationBuilderExtensions
     /// </param>
     /// <param name="configure">Further options, if any.</param>
     /// <returns><paramref name="app"/>.</returns>
-    public static IApplicationBuilder MapSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, virtualPath, physicalPath, configure, integrated: false);
+    public static IApplicationBuilder MapSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, new SystemWebRegistration(null, virtualPath, physicalPath, configure, integrated: false));
+
+    /// <summary>
+    /// Serves the classic ASP.NET application that <c>AddSystemWebApplication</c> has registered as <paramref name="name"/> at
+    /// <paramref name="path"/>, which may be any, whatever the application's own root. Mapped at several, it is still one
+    /// application, with one AppDomain, session state and cache; the first of its mappings starts it. What
+    /// <see cref="MapSystemWeb"/> says of the order of mappings, and of paths that aren't canonical, goes for this too.
+    /// <para>
+    /// Each request comes to the application as from a proxy in front of it: at its own root, <c>RawUrl</c> included, with
+    /// the path the browser has the application at in <c>X-Forwarded-Prefix</c>, such as <c>/apps/shop</c>, or <c>/</c>; and
+    /// the request's client address, host and scheme in <c>X-Forwarded-For</c>, <c>X-Forwarded-Host</c> and
+    /// <c>X-Forwarded-Proto</c>. All four are the host's own, in place of any that came with the request. ASP.NET doesn't
+    /// read them, and makes its URLs from the application's own root. So where that isn't <paramref name="path"/>, the
+    /// application must see to its redirects itself, as behind any proxy, and to its links unless they are relative.
+    /// </para>
+    /// <para>
+    /// A host that is behind a proxy itself should first take over what that proxy's headers say, with
+    /// <c>UseForwardedHeaders</c>, as the application's are made from the request as it is here.
+    /// </para>
+    /// </summary>
+    /// <param name="app">The pipeline.</param>
+    /// <param name="path">
+    /// Where to serve the application: <c>/</c>, which an empty path is too, or for example <c>/apps/shop</c>.
+    /// </param>
+    /// <param name="name">The name the application is registered under.</param>
+    /// <returns><paramref name="app"/>.</returns>
+    public static IApplicationBuilder MapSystemWebApplication(this IApplicationBuilder app, PathString path, string name) => Map(app, SystemWebRegistration.ToVirtualPath(path, nameof(path)), runtime => runtime.GetApplication(name));
 
 #if !NET
 
@@ -68,21 +98,26 @@ public static class SystemWebApplicationBuilderExtensions
     /// </param>
     /// <param name="configure">Further options, if any.</param>
     /// <returns><paramref name="app"/>.</returns>
-    public static IApplicationBuilder MapIntegratedSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, virtualPath, physicalPath, configure, integrated: true);
+    public static IApplicationBuilder MapIntegratedSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, new SystemWebRegistration(null, virtualPath, physicalPath, configure, integrated: true));
 
 #endif
 
-    static IApplicationBuilder Map(IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure, bool integrated)
+    /// <summary>
+    /// Adds an application, and maps it at its own root.
+    /// </summary>
+    static IApplicationBuilder Map(IApplicationBuilder app, SystemWebRegistration registration) => Map(app, registration.VirtualPath, runtime => runtime.AddApplication(registration));
+
+    /// <summary>
+    /// Maps the application that <paramref name="getApplication"/> returns, which it calls only for a mapping that requests
+    /// can reach.
+    /// </summary>
+    static IApplicationBuilder Map(IApplicationBuilder app, string path, Func<SystemWebRuntime, SystemWebApplication> getApplication)
     {
         if (app == null)
             throw new ArgumentNullException(nameof(app));
 
-        var path = virtualPath.HasValue ? virtualPath.Value! : "/";
-        if (!path.StartsWith("/", StringComparison.Ordinal) || (path.Length > 1 && path.EndsWith("/", StringComparison.Ordinal)))
-            throw new ArgumentException("The virtual path must start with '/' and, unless it is '/', not end with one.", nameof(virtualPath));
-
         var runtime = app.ApplicationServices.GetService<SystemWebRuntime>()
-            ?? throw new InvalidOperationException("Call services.AddSystemWeb() before mapping a classic ASP.NET application.");
+            ?? throw new InvalidOperationException("Call services.AddSystemWeb(), or services.AddSystemWebApplication(), before mapping a classic ASP.NET application.");
 
         // ASP.NET Core tries mappings in order, and each takes every request under its path. A branch's paths may lie
         // below its parent's, as under Map, so of the mappings its parent had when the branch was made, only / counts:
@@ -96,20 +131,13 @@ public static class SystemWebApplicationBuilderExtensions
                 throw new InvalidOperationException($"No request could reach the classic ASP.NET application at {path}: the one at {earlier}, mapped before it, takes every request under {earlier}. Map each path once, a nested path before its parent, and / last.");
         }
 
-        var options = new SystemWebApplicationOptions() { PhysicalPath = physicalPath };
-        configure?.Invoke(options);
+        var middleware = new SystemWebMiddleware(getApplication(runtime), app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger("Alethic.AspNetCore.SystemWeb"), mapping: path);
 
-        // once configure has run, as it may set the path
-        if (string.IsNullOrWhiteSpace(options.PhysicalPath))
-            throw new ArgumentException("The application's physical path is required.", nameof(physicalPath));
-
-        var application = runtime.AddApplication(path, options, integrated);
-        var middleware = new SystemWebMiddleware(application, app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger("Alethic.AspNetCore.SystemWeb"));
-
+        // a PathString made here, as one made of the string on the way to Map would have its escapes decoded
         if (path == "/")
             app.Run(middleware.InvokeAsync);
         else
-            app.Map(virtualPath, branch => branch.Run(middleware.InvokeAsync));
+            app.Map(new PathString(path), branch => branch.Run(middleware.InvokeAsync));
 
         // a new array, as a branch made before may have copied the properties, and with them the old one
         app.Properties[MappingsKey] = new Mappings(app, own ? mapped!.Paths.Append(path).ToArray() : new[] { path });
@@ -118,8 +146,8 @@ public static class SystemWebApplicationBuilderExtensions
     }
 
     /// <summary>
-    /// The virtual paths mapped on one pipeline, in order. They are kept among its properties, which a branch reads as
-    /// its parent's until it sets its own, so they say which pipeline they belong to.
+    /// The paths mapped on one pipeline, in order. They are kept among its properties, which a branch reads as its
+    /// parent's until it sets its own, so they say which pipeline they belong to.
     /// </summary>
     sealed class Mappings
     {

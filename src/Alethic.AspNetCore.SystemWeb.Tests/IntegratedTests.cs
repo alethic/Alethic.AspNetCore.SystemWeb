@@ -78,6 +78,21 @@ public sealed class IntegratedTests : IDisposable
     }
 
     [Fact]
+    public async Task Registered_it_may_be_mapped_at_several_paths()
+    {
+        await using var process = await IntegratedSiteProcess.StartAsync(site, IntegratedSite.Registered);
+
+        foreach (var path in new[] { "/shop", "/tenants/blue" })
+        {
+            Assert.Equal("True", Value(await process.Client.GetStringAsync(path + "/AppDomain.ashx"), "Default"));
+
+            var text = await process.Client.GetStringAsync(path + "/Echo.aspx?x=1");
+            Assert.Equal("/shop/Echo.aspx?x=1", Value(text, "rawUrl"));
+            Assert.Equal(path, Value(text, "header[X-Forwarded-Prefix]"));
+        }
+    }
+
+    [Fact]
     public async Task It_serves_on_through_changes_that_recycle_an_AppDomain()
     {
         Write("Global.asax", Events);

@@ -24,13 +24,22 @@ static class RequestWriter
 {
 
     /// <summary>
+    /// The headers that tell an application what a proxy in front of it was asked for, and by whom.
+    /// </summary>
+    static readonly string[] ForwardedHeaders = ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"];
+
+    /// <summary>
     /// Reads the whole request body, and writes the request into a buffer rented from the shared pool, which the
     /// caller returns.
     /// </summary>
     /// <param name="context">The request.</param>
     /// <param name="path">The path to give ASP.NET: the application's virtual path and the rest, decoded and canonical.</param>
     /// <param name="rawUrl">The raw URL to give it, or <c>null</c> for the path and the query.</param>
-    public static async Task<(byte[] Buffer, int Length)> WriteAsync(HttpContext context, string path, string? rawUrl = null)
+    /// <param name="prefix">
+    /// The path the browser has the application at, escaped, for a request to give it as a proxy would, with
+    /// <see cref="ForwardedHeaders"/> of the host's own; or <c>null</c> for one to give it with the headers it came with.
+    /// </param>
+    public static async Task<(byte[] Buffer, int Length)> WriteAsync(HttpContext context, string path, string? rawUrl = null, string? prefix = null)
     {
         var request = context.Request;
         var chunked = request.Headers.ContainsKey("Transfer-Encoding");
@@ -51,7 +60,7 @@ static class RequestWriter
             body = stream.ToArray();
         }
 
-        var strings = new List<string>(7 + request.Headers.Count * 2 + 2)
+        var strings = new List<string>(7 + request.Headers.Count * 2 + 10)
         {
             request.Method,
             path,
@@ -70,6 +79,10 @@ static class RequestWriter
             if (addLength && string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
                 continue;
 
+            // the application is to trust the host's, and in ASP.NET's server variables an underscore is a dash
+            if (prefix != null && ForwardedHeaders.Contains(header.Key.Replace('_', '-'), StringComparer.OrdinalIgnoreCase))
+                continue;
+
             strings.Add(header.Key);
             strings.Add(header.Value.ToString());
         }
@@ -78,6 +91,15 @@ static class RequestWriter
         {
             strings.Add("Content-Length");
             strings.Add((body?.Length ?? 0).ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (prefix != null)
+        {
+            strings.AddRange(["X-Forwarded-For", FormatAddress(context.Connection.RemoteIpAddress), "X-Forwarded-Proto", request.Scheme, "X-Forwarded-Prefix", prefix]);
+
+            // which a client of HTTP/1.0 need not send
+            if (request.Host.HasValue)
+                strings.AddRange(["X-Forwarded-Host", request.Headers["Host"].ToString()]);
         }
 
         var length = 4 + strings.Sum(s => 4 + s.Length * 2) + 12 + 4 + (body?.Length ?? 0);
