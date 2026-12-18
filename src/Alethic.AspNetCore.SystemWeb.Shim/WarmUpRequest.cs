@@ -38,8 +38,8 @@ sealed class WarmUpRequest : SystemWebWorkerRequest
     Exception[]? noted;
     bool completed;
 
-    public WarmUpRequest(SystemWebRequest request, IResponseSink sink) :
-        base(request, sink)
+    public WarmUpRequest(SystemWebRequest request, HostRequest host) :
+        base(request, host)
     {
         url = request.RawUrl;
     }
@@ -101,12 +101,15 @@ sealed class WarmUpRequest : SystemWebWorkerRequest
     }
 
     /// <summary>
-    /// Nothing to close, and the response is still to come, held back as it is.
+    /// So that ASP.NET makes a flush of every asynchronous one.
     /// </summary>
-    public override void CloseConnection()
-    {
+    public override bool SupportsAsyncFlush => false;
 
-    }
+    /// <summary>
+    /// Nothing to close, and the response is still to come, held back as it is. ASP.NET makes no final flush after a close, so
+    /// this is it.
+    /// </summary>
+    public override void CloseConnection() => base.FlushResponse(finalFlush: true);
 
     public override void EndOfRequest()
     {

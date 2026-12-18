@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Builder;
@@ -93,6 +95,24 @@ public sealed class IntegratedTests : IDisposable
     }
 
     [Fact]
+    public async Task Large_bodies_and_files_go_through_it_too()
+    {
+        var bytes = new byte[3_000_000];
+        new Random(1).NextBytes(bytes);
+        File.WriteAllBytes(Path.Combine(site, "App_Data", "file.bin"), bytes);
+        await using var process = await IntegratedSiteProcess.StartAsync(site);
+
+        using var upload = await process.Client.PostAsync("/Upload.ashx?how=bufferless", new ByteArrayContent(bytes));
+        using var hash = SHA1.Create();
+        Assert.Equal(BitConverter.ToString(hash.ComputeHash(bytes)), Value(await upload.Content.ReadAsStringAsync(), "hash"));
+
+        var download = await process.Client.GetByteArrayAsync("/Download.ashx?file=file.bin&how=transmit&then=delete");
+        Assert.True(bytes.SequenceEqual(download.Skip("before".Length).Take(bytes.Length)));
+        Assert.Equal("before".Length + bytes.Length + "after".Length, download.Length);
+        Assert.False(File.Exists(Path.Combine(site, "App_Data", "file.bin")));
+    }
+
+    [Fact]
     public async Task Registered_it_may_be_mapped_at_several_paths()
     {
         await using var process = await IntegratedSiteProcess.StartAsync(site, IntegratedSite.Registered);
@@ -159,7 +179,7 @@ public sealed class IntegratedTests : IDisposable
         await using var process = await IntegratedSiteProcess.StartAsync(site);
         await process.Client.GetStringAsync("/AppDomain.ashx");
 
-        Assert.Equal(0, await process.StopAsync());
+        await process.StopAsync();
 
         Assert.Equal(new[] { "Application_Start", "Stop", "Application_End", "DomainUnload" }, ReadEvents());
         Assert.Contains("ASP.NET for / stopped.", process.Output);
@@ -181,7 +201,7 @@ public sealed class IntegratedTests : IDisposable
         var exit = process.StopAsync();
 
         Assert.Equal("done", await response);
-        Assert.Equal(0, await exit);
+        await exit;
         Assert.Equal("DomainUnload", ReadEvents().Last());
     }
 
@@ -194,7 +214,7 @@ public sealed class IntegratedTests : IDisposable
 
         Assert.Equal("unloading", await process.Client.GetStringAsync("/Unload.ashx"));
 
-        Assert.Equal(0, await process.WaitForExitAsync());
+        await process.ExitsAsync(0);
         Assert.Equal(new[] { "Application_Start", "Stop", "Application_End", "DomainUnload" }, ReadEvents());
         Assert.Contains("Critical: The ASP.NET application for / at", process.Output);
         Assert.Contains(IntegratedSite.Stopped, process.Output);
@@ -206,7 +226,7 @@ public sealed class IntegratedTests : IDisposable
         Write("web.config", "<configuration><not closed");
         await using var process = await IntegratedSiteProcess.StartAsync(site);
 
-        Assert.Equal(1, await process.WaitForExitAsync());
+        await process.ExitsAsync(1);
         Assert.Contains(IntegratedSite.Failed + "ASP.NET could not initialize the application", process.Output);
         Assert.Contains("web.config", process.Output);
     }
@@ -220,7 +240,7 @@ public sealed class IntegratedTests : IDisposable
         using (var response = await process.Client.GetAsync("/AppDomain.ashx"))
             Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
 
-        Assert.Equal(0, await process.WaitForExitAsync());
+        await process.ExitsAsync(0);
         Assert.Contains("Critical: ", process.Output);
         Assert.Contains(IntegratedSite.Stopped, process.Output);
     }
@@ -231,7 +251,7 @@ public sealed class IntegratedTests : IDisposable
         Write("App_Code/Start.cs", "public static class Start { public static void AppInitialize() { System.Web.HttpRuntime.UnloadAppDomain(); } }");
         await using var process = await IntegratedSiteProcess.StartAsync(site);
 
-        Assert.Equal(1, await process.WaitForExitAsync());
+        await process.ExitsAsync(1);
         Assert.Contains(IntegratedSite.Failed + "The ASP.NET application for / at", process.Output);
     }
 
@@ -243,7 +263,7 @@ public sealed class IntegratedTests : IDisposable
         Configure("<customErrors mode=\"Off\" />", "<customErrors mode=\"Off\" />" + config);
         await using var process = await IntegratedSiteProcess.StartAsync(site);
 
-        Assert.Equal(1, await process.WaitForExitAsync());
+        await process.ExitsAsync(1);
         Assert.Contains(reason, process.Output);
     }
 
@@ -252,7 +272,7 @@ public sealed class IntegratedTests : IDisposable
     {
         await using var process = await IntegratedSiteProcess.StartAsync(site, IntegratedSite.Twice);
 
-        Assert.Equal(1, await process.WaitForExitAsync());
+        await process.ExitsAsync(1);
         Assert.Contains(IntegratedSite.Failed + "The process has started an integrated application", process.Output);
     }
 
@@ -316,7 +336,7 @@ public sealed class IntegratedTests : IDisposable
 
             await using var process = await IntegratedSiteProcess.StartFromAsync(executable, site);
             var answer = await process.Client.GetStringAsync("/Const.ashx");
-            Assert.Equal(0, await process.StopAsync());
+            await process.StopAsync();
             return answer;
         }
 
@@ -349,7 +369,7 @@ public sealed class IntegratedTests : IDisposable
 
         await using var process = await IntegratedSiteProcess.StartAsync(site);
 
-        Assert.Equal(1, await process.WaitForExitAsync());
+        await process.ExitsAsync(1);
         Assert.Contains("OnlyTheSites", process.Output);
     }
 
@@ -365,7 +385,7 @@ public sealed class IntegratedTests : IDisposable
 
         if (refused)
         {
-            Assert.Equal(1, await process.WaitForExitAsync());
+            await process.ExitsAsync(1);
             Assert.Contains("has the host's own folder", process.Output);
             return;
         }

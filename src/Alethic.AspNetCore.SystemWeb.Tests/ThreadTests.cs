@@ -614,6 +614,165 @@ public class StartHandler : System.Web.IHttpHandler
     }
 
     /// <summary>
+    /// Nor do clients that send slowly hold up each other, be it a page that waits for them or what follows an <c>await</c>, which
+    /// the thread pool runs.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("&later=1")]
+    public async Task ManyClientsMaySendAtOnce(string query)
+    {
+        // many more than the pool starts with, and it adds but one or two a second by itself
+        await using var host = await SiteHost.StartAsync();
+        await host.Client.GetStringAsync("/Upload.ashx?outcome=x");
+        var count = Environment.ProcessorCount * 4;
+        using var begun = new Barrier(count);
+        var answers = new string[count];
+        var threads = Enumerable.Range(0, count).Select(i => new Thread(() => answers[i] = Upload(host.Address, query, begun)) { IsBackground = true }).ToArray();
+        var stopwatch = Stopwatch.StartNew();
+        foreach (var thread in threads)
+            thread.Start();
+        foreach (var thread in threads)
+            Assert.True(thread.Join(TimeSpan.FromSeconds(60)), $"After 60 seconds not all of {count} uploads were answered.");
+
+        Assert.All(answers, answer => Assert.StartsWith("HTTP/1.1 200 ", answer));
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>
+    /// Sends 200 KB, all but the first part once the others have sent theirs too, and returns how the answer starts, or why
+    /// there is none. On a thread of its own, as on .NET Framework the tests have theirs from the server's pool.
+    /// </summary>
+    static string Upload(Uri address, string query, Barrier begun)
+    {
+        try
+        {
+            using var client = new TcpClient() { NoDelay = true, ReceiveTimeout = 60_000 };
+            client.Connect(IPAddress.Loopback, address.Port);
+            var stream = client.GetStream();
+            var head = Encoding.ASCII.GetBytes($"POST /Upload.ashx?how=whole{query} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 200000\r\n\r\n");
+            var body = new byte[200_000];
+            stream.Write(head, 0, head.Length);
+            stream.Write(body, 0, 60_000);
+            begun.SignalAndWait();
+            stream.Write(body, 60_000, 140_000);
+            var answer = new byte[100];
+            return Encoding.ASCII.GetString(answer, 0, stream.Read(answer, 0, answer.Length));
+        }
+        catch (IOException e)
+        {
+            return e.Message;
+        }
+    }
+
+    [Theory]
+
+    // a page has none of the pool's, what follows an await has, and a request that waits asynchronously has none at all
+    [InlineData("whole", 0)]
+    [InlineData("whole&later=1", 1)]
+    [InlineData("async&later=1", 0)]
+    public async Task ThreadOfThePoolThatWaitsForABodyIsMadeUpFor(string how, int threads)
+    {
+        await using var host = await SiteHost.StartAsync();
+        await AreThreadsMadeUpForAsync(host, threads,
+            connection => connection.SendAsync($"POST /Upload.ashx?how={how}&size=1000000 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n" + new string('x', 100_000)),
+            async connection =>
+            {
+                await connection.SendAsync(new string('x', 100_000));
+                Assert.StartsWith("HTTP/1.1 200 ", await connection.ReadAsync(null));
+            });
+    }
+
+    [Theory]
+    [InlineData("", 1)]
+    [InlineData("&how=async", 0)]
+    public async Task SoIsOneThatWaitsForAFileToGoOut(string query, int threads)
+    {
+        await using var host = await SiteHost.StartAsync();
+        using (var file = File.Create(Path.Combine(host.SitePath, "App_Data", "large.bin")))
+            file.SetLength(30_000_000);
+
+        await AreThreadsMadeUpForAsync(host, threads,
+            connection => connection.SendAsync($"GET /Later.ashx?file=large.bin{query} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+            connection =>
+            {
+                connection.Leave(reset: true);
+                return Task.CompletedTask;
+            });
+    }
+
+    /// <summary>
+    /// Checks that the pool has room for <paramref name="threads"/> more threads for each of a few requests, from when they
+    /// have begun to when they have ended.
+    /// </summary>
+    static async Task AreThreadsMadeUpForAsync(SiteHost host, int threads, Func<RawConnection, Task> begin, Func<RawConnection, Task> end)
+    {
+        const int Count = 20;
+
+        var before = await GetThreadsAtRestAsync(host);
+        var connections = await Task.WhenAll(Enumerable.Range(0, Count).Select(_ => RawConnection.OpenAsync(host.Address)));
+        try
+        {
+            foreach (var connection in connections)
+                await begin(connection);
+
+            // the pool starts that many more at once, and may have that many more
+            await WaitForThreadsAsync(host, now => now.Min == before.Min + threads * Count && now.Max == before.Max + threads * Count && now.Busy >= Count == (threads > 0));
+        }
+        finally
+        {
+            foreach (var connection in connections)
+            {
+                await end(connection);
+                connection.Dispose();
+            }
+        }
+
+        // until they are done
+        await WaitForThreadsAsync(host, now => now.Min == before.Min && now.Max == before.Max);
+    }
+
+    static async Task<(int Min, int Max, int Busy)> GetThreadsAsync(SiteHost host)
+    {
+        var lines = await host.Client.GetStringAsync("/Thread.ashx");
+        return (int.Parse(Lines.Get(lines, "minThreads")!), int.Parse(Lines.Get(lines, "maxThreads")!), int.Parse(Lines.Get(lines, "busyThreads")!));
+    }
+
+    /// <summary>
+    /// The thread pool once no request of another test's waits in it any more.
+    /// </summary>
+    static async Task<(int Min, int Max, int Busy)> GetThreadsAtRestAsync(SiteHost host)
+    {
+        var rest = await GetThreadsAsync(host);
+        for (var stopwatch = Stopwatch.StartNew(); stopwatch.Elapsed < TimeSpan.FromSeconds(1); await Task.Delay(50))
+        {
+            var now = await GetThreadsAsync(host);
+            if (now.Min >= rest.Min)
+                continue;
+
+            rest = now;
+            stopwatch.Restart();
+        }
+
+        return rest;
+    }
+
+    static async Task WaitForThreadsAsync(SiteHost host, Func<(int Min, int Max, int Busy), bool> done)
+    {
+        var now = await GetThreadsAsync(host);
+        for (var stopwatch = Stopwatch.StartNew(); !done(now); now = await GetThreadsAsync(host))
+        {
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(30), $"After 30 seconds the thread pool still had {now}.");
+            await Task.Delay(50);
+        }
+
+        // and stays so
+        await Task.Delay(200);
+        now = await GetThreadsAsync(host);
+        Assert.True(done(now), $"The thread pool had {now}.");
+    }
+
+    /// <summary>
     /// As many as ASP.NET's own queue would let wait, not counting those whose clients have gone, which never run.
     /// </summary>
     [Fact]

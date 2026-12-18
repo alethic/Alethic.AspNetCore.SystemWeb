@@ -9,7 +9,8 @@ namespace Alethic.AspNetCore.SystemWeb.Interop;
 /// <remarks>
 /// Compiled into both Alethic.AspNetCore.SystemWeb and Alethic.AspNetCore.SystemWeb.Shim, so the two sides of the native bridge share one layout. The host
 /// allocates it in native memory. Every call across the bridge, in either direction, is a plain unmanaged function
-/// pointer taking blittable arguments.
+/// pointer taking blittable arguments. No call into the host waits for the client: on .NET Framework, ASP.NET's side waits
+/// itself, on an event, where ASP.NET can abort the thread of a request that has run out of time.
 /// </remarks>
 [StructLayout(LayoutKind.Sequential)]
 struct NativeBridgeTable
@@ -46,11 +47,35 @@ struct NativeBridgeTable
     public const int HostingInitFailed = 4;
 
     /// <summary>
-    /// Host: <c>void (long request, int status, char* reason, int reasonLength, char* headers, int headersLength, byte* body, int bodyLength, int endOfRequest)</c>.
-    /// Headers are names and values, alternating, sent with the first flush only; each is its length in chars as two
-    /// chars, high half first, then its chars, so a value can hold any character. A negative status, with
-    /// <c>endOfRequest</c>, says ASP.NET's response could not be handed over: the host aborts what has gone out of it.
-    /// Once a call has carried <c>endOfRequest</c>, the host may free the request's ID; nothing may use it after.
+    /// <see cref="Flush"/>: ASP.NET may go on.
+    /// </summary>
+    public const int GoOn = 0;
+
+    /// <summary>
+    /// <see cref="Flush"/>: the client has gone, or the connection is closed, so nothing more will reach it.
+    /// </summary>
+    public const int ClientGone = -1;
+
+    /// <summary>
+    /// <see cref="ReadBody"/> and <see cref="Flush"/>: not now. The host has reset the event it was given, and sets it once
+    /// there is more to read, or room again.
+    /// </summary>
+    public const int Wait = int.MinValue;
+
+    /// <summary>
+    /// Host: <c>int (long request, byte* buffer, int size, HANDLE ready)</c>. Reads on in the request's body, past the part
+    /// that came with the request. Returns how many bytes it read, 0 at the end; <see cref="Wait"/> if there are none yet,
+    /// <c>ready</c> being the manual-reset event to wait for, of which the host keeps a duplicate; or, if the rest can't be
+    /// read, an HTTP status that says why, negated: 400, the client sent something malformed or has gone; 408, it sends too
+    /// slowly; 413, it sends more than the server takes; 500, the host failed.
+    /// </summary>
+    public IntPtr ReadBody;
+
+    /// <summary>
+    /// Host: <c>int (long request, NativeFlush* flush)</c>. Takes the next part of the response, to write it to the client in
+    /// its own time. Returns <see cref="GoOn"/>, <see cref="ClientGone"/>, or <see cref="Wait"/> if so much waits to be
+    /// written that ASP.NET should too, which it answers only if given <see cref="NativeFlush.Room"/>; it has the part all
+    /// the same.
     /// </summary>
     public IntPtr Flush;
 
@@ -95,6 +120,13 @@ struct NativeBridgeTable
     /// <c>LogLevel</c>.
     /// </summary>
     public IntPtr Log;
+
+    /// <summary>
+    /// .NET Framework: <c>void (int change)</c>. One more of its thread pool's threads waits for a client, 1, or one less, -1.
+    /// Called by whichever AppDomain's ASP.NET has it wait, not by the host: the process has only the one pool, whose limits
+    /// the default AppDomain keeps.
+    /// </summary>
+    public IntPtr ThreadWaits;
 
     /// <summary>
     /// .NET Framework: <c>int (int mode, char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>, the

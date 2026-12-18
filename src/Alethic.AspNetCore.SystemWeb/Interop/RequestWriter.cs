@@ -3,14 +3,11 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Features;
 
 namespace Alethic.AspNetCore.SystemWeb.Interop;
 
@@ -18,8 +15,9 @@ namespace Alethic.AspNetCore.SystemWeb.Interop;
 /// Lays a request out in the binary form the .NET Framework side's <c>NativeRequestReader</c> reads. Layout,
 /// little-endian: an <c>int</c> for that side to set, see <see cref="IsTaken"/>; <c>int</c> string count; each string as
 /// <c>int</c> length in chars then UTF-16 chars (method, path, query string, raw URL, protocol, local address, remote
-/// address, then header name and value pairs); <c>int</c> local port, remote port and is-HTTPS; <c>int</c> body length (-1
-/// for none) then the body.
+/// address, then header name and value pairs); <c>int</c> local port, remote port and is-HTTPS; <c>int</c> length of the first
+/// part of the body, -1 for a request without one; <c>int</c> whether that is all of it; <c>long</c> length of it all, -1 if
+/// not known; then that first part.
 /// </summary>
 static class RequestWriter
 {
@@ -30,36 +28,25 @@ static class RequestWriter
     static readonly string[] ForwardedHeaders = ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Prefix"];
 
     /// <summary>
-    /// Reads the whole request body, and writes the request into a buffer rented from the shared pool, which the
+    /// Writes the request, with what has been read of its body, into a buffer rented from the shared pool, which the
     /// caller returns.
     /// </summary>
     /// <param name="context">The request.</param>
     /// <param name="path">The path to give ASP.NET: the application's virtual path and the rest, decoded and canonical.</param>
+    /// <param name="body">The request's body, if it has one: what was read of it ahead goes along.</param>
     /// <param name="rawUrl">The raw URL to give it, or <c>null</c> for the path and the query.</param>
     /// <param name="prefix">
     /// The path the browser has the application at, escaped, for a request to give it as a proxy would, with
     /// <see cref="ForwardedHeaders"/> of the host's own; or <c>null</c> for one to give it with the headers it came with.
     /// </param>
-    public static async Task<(byte[] Buffer, int Length)> WriteAsync(HttpContext context, string path, string? rawUrl = null, string? prefix = null)
+    public static (byte[] Buffer, int Length) Write(HttpContext context, string path, RequestBody? body, string? rawUrl = null, string? prefix = null)
     {
         var request = context.Request;
-        var chunked = request.Headers.ContainsKey("Transfer-Encoding");
-        var hasBody = request.ContentLength > 0 || chunked;
-#if NET
-        // HTTP/2 and HTTP/3 have no chunked coding, and a body there need not come with a length
-        hasBody |= context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true;
-#endif
 
-        // the body is read whole, so one that came without a length, chunked say, goes to ASP.NET with one
-        var addLength = hasBody && (chunked || request.ContentLength == null);
-
-        byte[]? body = null;
-        if (hasBody)
-        {
-            using var stream = new MemoryStream();
-            await request.Body.CopyToAsync(stream);
-            body = stream.ToArray();
-        }
+        // ASP.NET gets the body's own length, if it is known, and not what the request says in place of it: nothing, for a
+        // chunked one say, or the length it had before middleware decompressed it
+        var bodyLength = body?.Length ?? -1;
+        var changeLength = body != null && (request.ContentLength ?? -1) != bodyLength;
 
         var strings = new List<string>(7 + request.Headers.Count * 2 + 10)
         {
@@ -74,10 +61,9 @@ static class RequestWriter
 
         foreach (var header in request.Headers)
         {
-            // in place of the framing it came with: a Content-Length beside a Transfer-Encoding counts for nothing
-            if (addLength && string.Equals(header.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+            if (changeLength && string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (addLength && string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
+            if (body is { IsAllAhead: true } && string.Equals(header.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             // the application is to trust the host's, and in ASP.NET's server variables an underscore is a dash
@@ -88,10 +74,10 @@ static class RequestWriter
             strings.Add(header.Value.ToString());
         }
 
-        if (addLength)
+        if (changeLength && bodyLength >= 0)
         {
             strings.Add("Content-Length");
-            strings.Add((body?.Length ?? 0).ToString(CultureInfo.InvariantCulture));
+            strings.Add(bodyLength.ToString(CultureInfo.InvariantCulture));
         }
 
         if (prefix != null)
@@ -103,7 +89,7 @@ static class RequestWriter
                 strings.AddRange(["X-Forwarded-Host", request.Headers["Host"].ToString()]);
         }
 
-        var length = 4 + 4 + strings.Sum(s => 4 + s.Length * 2) + 12 + 4 + (body?.Length ?? 0);
+        var length = 4 + 4 + strings.Sum(s => 4 + s.Length * 2) + 12 + 16 + (body?.AheadLength ?? 0);
         var buffer = ArrayPool<byte>.Shared.Rent(length);
         var span = buffer.AsSpan(0, length);
         var offset = 0;
@@ -126,8 +112,10 @@ static class RequestWriter
         WriteInt(span, context.Connection.LocalPort);
         WriteInt(span, context.Connection.RemotePort);
         WriteInt(span, request.IsHttps ? 1 : 0);
-        WriteInt(span, body?.Length ?? -1);
-        body?.CopyTo(span.Slice(offset));
+        WriteInt(span, body?.AheadLength ?? -1);
+        WriteInt(span, body?.IsAllAhead == false ? 0 : 1);
+        BinaryPrimitives.WriteInt64LittleEndian(span.Slice(offset), body == null ? 0 : bodyLength);
+        body?.TakeAhead(span.Slice(offset + 8));
 
         return (buffer, length);
     }

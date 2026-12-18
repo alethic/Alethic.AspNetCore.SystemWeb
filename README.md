@@ -44,8 +44,9 @@ new WebHostBuilder()
 `MapSystemWeb` takes a virtual path (`/`, or `/legacy` to mount the application under a path) and the application's
 folder, and optionally further options: default documents, hidden path segments, whether to start the AppDomain at
 once, whether a change to the application's files [recycles](#recycling) it, what a new AppDomain is asked for before it
-takes over, how many [threads](#threads) the requests may hold at once, and how long to wait for an AppDomain to unload
-when the host stops.
+takes over, how many [threads](#threads) the requests may hold at once, how much of a
+[request's body](#large-requests-and-responses) to read before the application gets it, and how long to wait for an
+AppDomain to unload when the host stops.
 
 Give the folder as an absolute path, such as `Path.Combine(AppContext.BaseDirectory, "site")`: a relative one is
 resolved against the process's current directory, not the content root, and a Windows service's is
@@ -232,6 +233,61 @@ a `bin`:
 
 On .NET 10 the two stay apart: the application's code runs on .NET Framework, so it can't be compiled into the host.
 
+## Large requests and responses
+
+As under IIS, an application gets a request once the first 48 KB of its body have come, or all of a shorter one, and the
+rest as the client sends it. `Request.InputStream`, `Form` and `Files` wait for all of it; a stream from
+`GetBufferlessInputStream` hands it on as it comes. The `UploadReadAheadSize` option says how much comes first:
+
+```csharp
+app.MapSystemWeb("/", @"C:\sites\legacy", options => options.UploadReadAheadSize = 0);
+```
+
+With `0` an application can answer before any of the body has come, to refuse it say. With more than the longest body it
+gets every request whole: a client that sends slowly then holds no [thread](#threads), but its body is all in memory.
+
+Of a request's body:
+
+- **Two limits apply to it**: ASP.NET's `maxRequestLength`, 4 MB by default, which only `GetBufferlessInputStream(true)`
+  does without, and Kestrel's `MaxRequestBodySize`, 30 MB by default, over which the client gets a 413.
+  `requestFiltering`'s `maxAllowedContentLength` is not read.
+- **One that breaks off is an error** to whoever reads it, where `Request.InputStream` under IIS just ends early.
+- **What the application leaves of it** is read all the same, and dropped, so a client that looks for the answer only
+  once it has sent everything gets it: for up to 2 minutes after the response, as under IIS, and then the connection
+  closes. But an application that answers at length while it still reads such a client's body gets stuck with it, as
+  under IIS, once what lies between the two is full: here after some 5 MB.
+- **Middleware that changes it** before the application gets it has to change its `Content-Length` too, or remove it, as
+  ASP.NET reads no further than that. ASP.NET Core's own request decompression doesn't, and is allowed for.
+- **Over HTTP/2**, which .NET 10 speaks, the bodies of all of a connection's requests share a limit on how much may come
+  before anybody has read it, 1 MB by default. ASP.NET runs the requests of a session one at a time, and the bodies of
+  those that wait would keep the one that runs from getting the rest of its own. So the library raises that limit to
+  what a connection's requests may send in all, 75 MB by default, unless the host sets Kestrel's
+  `Http2.InitialConnectionWindowSize` itself.
+
+Of a response:
+
+- **A flush waits for a client that reads slowly**, once over 256 KB are on their way to it, and throws an
+  `HttpException` once the client has gone, as under IIS. A request that flushes nothing has all of its response in
+  memory until it ends, and then holds no thread for the client.
+- **`FlushAsync` holds no thread while it waits**, in an asynchronous handler, or in a task that a page has registered
+  with `RegisterAsyncTask`. Await it before you write on: what is written meanwhile is lost, as under IIS's classic
+  pipeline.
+- **Files** sent with `TransmitFile` or `WriteFile`, and static ones, are read as they go out. Until then one over 64 KB
+  can't be written to, but it can be deleted, or replaced by another. Once the flush that sends a file has returned, it
+  may be changed too. What the application doesn't flush goes out after the request has ended. ASP.NET sends nothing
+  beyond a file's first 2 GB here, as it takes lengths and offsets over that from IIS only: the request fails.
+- **One that can't go out whole**, as a file in it is gone, say, is answered with a 500, or ends with the connection if
+  it has begun, and never looks whole. One whose `Content-Length` the application sets ends there: what comes after
+  that is dropped, with a warning in the log.
+- **Middleware that cancels `HttpContext.RequestAborted`**, as ASP.NET Core's request timeouts do, ends the request as a
+  client that goes does. The next flush throws, `Response.IsClientConnected` says `false`, and the response breaks off.
+  If it hadn't begun, request timeouts answer with 504, once the application has ended the request.
+
+**A client that stalls** is Kestrel's to give up on: see its `MinRequestBodyDataRate` and `MinResponseDataRate`, each
+240 bytes a second by default. But that is an average over the whole body. A client that has sent 1 MB at once, and then
+stops, has over an hour before it falls below that. `executionTimeout` ends a request whose thread waits for it sooner,
+after 110 seconds by default, but not with `debug="true"`.
+
 ## Recycling
 
 An external application recycles as under IIS, unless you choose otherwise. ASP.NET watches its files, and after a
@@ -326,8 +382,9 @@ integrated application never has them watched. Either way:
 ## Threads
 
 An application's code runs on threads of the library's own, not on the server's. A page holds one while its code runs or
-waits, for a database say. An asynchronous page, handler or action gives it back at its first `await`. So pages that
-wait hold up neither the server nor the host's own endpoints, though pages that compute share the processors with them.
+waits, for a database say, or for its client to send more or to take more. An asynchronous page, handler or action gives
+it back at its first `await`. So pages that wait hold up neither the server nor the host's own endpoints, though pages
+that compute share the processors with them.
 
 Up to 100 requests hold one at once per processor the process may run on, though no more than 500 in a 32-bit process.
 Further ones wait until one is free, and the log says so: as many as the application's `appRequestQueueLimit` lets wait,
@@ -348,8 +405,9 @@ is what each page that waits takes there.
 
 What follows an `await` runs on .NET Framework's thread pool, and so do the tasks that pages start. On .NET Framework
 the server has its threads from there too. The pool starts as many threads as there are processors without delay, then
-one or two a second at best. An application that holds many of them there, waiting, can have it start more at once, in
-its `Application_Start` say:
+one or two a second at best; for one that waits for a request's client it starts another at once, up to 100 per
+processor. An application that has many of them wait for something else can have it start more at once, in its
+`Application_Start` say:
 
 ```csharp
 ThreadPool.SetMinThreads(100, 100);

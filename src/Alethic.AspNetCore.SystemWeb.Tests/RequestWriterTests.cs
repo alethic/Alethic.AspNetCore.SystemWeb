@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Alethic.AspNetCore.SystemWeb.Interop;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
 
 #if NET
 using Microsoft.AspNetCore.Http.Features;
@@ -75,6 +76,44 @@ public sealed class RequestWriterTests
         Assert.Empty(Headers(strings, "Transfer-Encoding"));
     }
 
+    [Theory]
+    [InlineData(1000, "13")]
+    [InlineData(10, null)]
+    public async Task BodyOfAnotherLengthThanItCameWithGoesWithItsOwn(int readAhead, string? contentLength)
+    {
+        // as middleware has decompressed it, say; with none if not all of it has come yet
+        var data = Encoding.UTF8.GetBytes("{\"json\":true}");
+        var context = Create("PUT");
+        context.Request.Body = new MemoryStream(data);
+        context.Request.ContentLength = 9;
+
+        var (strings, body) = await WriteAsync(context, readAhead, whole: contentLength != null, contentLength == null ? -1 : 13);
+
+        Assert.Equal(data.Take(readAhead), body);
+        Assert.Equal(contentLength == null ? [] : new[] { contentLength }, Headers(strings, "Content-Length"));
+    }
+
+    [Theory]
+    [InlineData(null, 5, -1)]
+    [InlineData(13L, 5, 13)]
+    [InlineData(13L, 0, 13)]
+    [InlineData(null, 0, -1)]
+    public async Task LongBodyGoesInPartWithItsHeadersAsSent(long? contentLength, int readAhead, long length)
+    {
+        var data = Encoding.UTF8.GetBytes("{\"json\":true}");
+        var context = Create("PUT");
+        context.Request.Body = new MemoryStream(data);
+        context.Request.ContentLength = contentLength;
+        if (contentLength == null)
+            context.Request.Headers["Transfer-Encoding"] = "chunked";
+
+        var (strings, body) = await WriteAsync(context, readAhead, whole: false, length);
+
+        Assert.Equal(data.Take(readAhead), body);
+        Assert.Equal(contentLength == null ? [] : new[] { "13" }, Headers(strings, "Content-Length"));
+        Assert.Equal(contentLength == null ? new[] { "chunked" } : [], Headers(strings, "Transfer-Encoding"));
+    }
+
 #if NET
     [Theory]
     [InlineData(false)]
@@ -117,7 +156,7 @@ public sealed class RequestWriterTests
         foreach (var name in new[] { "X-Forwarded-For", "x-forwarded-host", "X_Forwarded_Proto", "X-Forwarded-Prefix" })
             context.Request.Headers[name] = "sent";
 
-        var (strings, _) = await WriteAsync(context, "/apps/shop");
+        var (strings, _) = await WriteAsync(context, prefix: "/apps/shop");
 
         Assert.Equal(new[] { "192.168.200.250" }, Headers(strings, "X-Forwarded-For"));
         Assert.Equal(host == null ? [] : new[] { host }, Headers(strings, "X-Forwarded-Host"));
@@ -147,12 +186,13 @@ public sealed class RequestWriterTests
     }
 
     /// <summary>
-    /// Writes the request, forwarded from <paramref name="prefix"/> if there is one, and reads back its strings and its body
-    /// (<c>null</c> for none).
+    /// Writes the request, forwarded from <paramref name="prefix"/> if there is one, and reads back its strings and what it has
+    /// of its body (<c>null</c> for none).
     /// </summary>
-    static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context, string? prefix = null)
+    static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context, int readAhead = 1000, bool whole = true, long? bodyLength = null, string? prefix = null)
     {
-        var (buffer, length) = await RequestWriter.WriteAsync(context, "/Echo.aspx", prefix: prefix);
+        var requestBody = await RequestBody.StartAsync(context, readAhead, NullLogger.Instance);
+        var (buffer, length) = RequestWriter.Write(context, "/Echo.aspx", requestBody, prefix: prefix);
         try
         {
             var offset = 0;
@@ -175,9 +215,12 @@ public sealed class RequestWriterTests
 
             // local port, remote port and is-HTTPS
             offset += 12;
-            var bodyLength = ReadInt();
-            var body = bodyLength < 0 ? null : buffer.AsSpan(offset, bodyLength).ToArray();
-            Assert.Equal(length, offset + Math.Max(bodyLength, 0));
+            var ahead = ReadInt();
+            Assert.Equal(whole ? 1 : 0, ReadInt());
+            Assert.Equal(bodyLength ?? Math.Max(ahead, 0), BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(offset, 8)));
+            offset += 8;
+            var body = ahead < 0 ? null : buffer.AsSpan(offset, ahead).ToArray();
+            Assert.Equal(length, offset + Math.Max(ahead, 0));
             return (strings, body);
         }
         finally

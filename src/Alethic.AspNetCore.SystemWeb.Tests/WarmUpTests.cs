@@ -324,7 +324,11 @@ public sealed class WarmUpTests : OverlappedTests
     /// <summary>
     /// Ends a request with a status, or -1 for a response that can't be handed over.
     /// </summary>
-    static unsafe void End(long id, int status) => RequestState.FromId(id).OnFlush(status, null, 0, null, 0, null, 0, true);
+    static unsafe void End(long id, int status)
+    {
+        var flush = new NativeFlush() { StatusCode = status, End = 1 };
+        RequestState.FromId(id).OnFlush(&flush);
+    }
 
     async Task TheNewOneTakesOverAsync()
     {

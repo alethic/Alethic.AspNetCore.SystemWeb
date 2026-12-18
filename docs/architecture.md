@@ -11,9 +11,10 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
              │ write request into one buffer         ASP.NET AppDomain (one per application, two during an overlapped recycle)
              │ ProcessRequest(ptr, len, id) ───────►   NativeHost.ProcessRequest
              │                                           └► HttpRuntime.ProcessRequest(SystemWebWorkerRequest)
-             │   Flush(id, status, headers, body) ◄────── one call per flush; the final flush comes with the end
-             │   copy → bounded channel
-             └ pump channel → response (async)
+             │   ReadBody(id, buffer, event) ◄─────────── the rest of a large body, as the application reads it
+             │   Flush(id, part) ◄─────────────────────── one call per flush; the final flush comes with the end
+             │   copy → queue
+             └ queue → response (async)
 ```
 
 ## The two assemblies
@@ -146,17 +147,66 @@ AppDomain take over before the last goes.
 
 ## A request
 
-- **Handing over.** The middleware reads the body and writes the request into one pooled buffer (the format is in
-  `RequestWriter`). It calls `ProcessRequest` with a pointer to the buffer and an ID, a GC handle to the request's state.
-  A body that came without a length, chunked over HTTP/1.1 or with no `Content-Length` over HTTP/2 or HTTP/3, which
-  have no chunked coding, goes to ASP.NET with a `Content-Length`, in place of any `Transfer-Encoding`.
+- **Handing over.** The middleware reads the first part of the body, as IIS does: 48 KB, unless `UploadReadAheadSize`
+  says otherwise, or all of a shorter one. It writes the request with that part into one pooled buffer (the format is in
+  `RequestWriter`), and calls `ProcessRequest` with a pointer to the buffer and an ID, a GC handle to the request's
+  state. A body that came without a length, chunked over HTTP/1.1 or with no `Content-Length` over HTTP/2 or HTTP/3,
+  which have no chunked coding, goes to ASP.NET with a `Content-Length`, in place of any `Transfer-Encoding`, if that
+  part is all of it. So does one with the length of another: ASP.NET Core's request decompression leaves the compressed
+  body's. ASP.NET reads no further than a `Content-Length` says, so the host goes by the end of the body itself, and
+  passes on no length that has proved wrong.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
   `SystemWebWorkerRequest`, on the thread the host calls on, one of the library's own (see Threads). The worker request
-  buffers the response and calls the host's `Flush` once per flush, with pointers into pinned arrays. The final flush is
-  held back and sent with the end of the request, so a buffered response costs one call back.
-- **Back in the host.** The host copies each flush into pooled buffers and queues it on a bounded channel. The
-  middleware drains the channel into the response asynchronously, so a page that writes faster than its client reads
-  waits, on its own thread.
+  buffers the response and calls the host's `Flush` once per flush, and once more for each large file in it, with
+  pointers into pinned arrays. The final flush is held back and sent with the end of the request, so a buffered response
+  costs one call back.
+- **Back in the host.** The host copies each flush into pooled buffers and queues it. The middleware writes the queue to
+  the response asynchronously.
+- **The rest of the body.** ASP.NET asks for it with `ReadBody`, as the application reads. The host reads a block of it
+  from the server, 64 KB at most, only once ASP.NET has taken the last one, so a client sends no faster than the
+  application reads. If the rest can't be read, as the client has gone, say, or has sent something malformed or too
+  much, the worker request throws, as ASP.NET would take an end for the end of the body.
+- **Large files.** What ASP.NET sends of a file, if it is over 64 KB, crosses as a handle, which ASP.NET's side has
+  opened, as whoever the request impersonates, and the host duplicates. The host reads the file as it writes it. The
+  handle is a synchronous one: .NET Framework binds an asynchronous one to its own completion port as it opens it, and
+  no other runtime could use it.
+
+No call into the host waits for the client. Where there is nothing to read yet, or over 256 KB still to be written, the
+host says so, and ASP.NET's side waits for an event, which the host sets once there is something to read, or no more
+than half of that left to write. ASP.NET aborts the thread of a request that has run out of `executionTimeout`, wherever
+it is. On .NET Framework that would be in the host's own code, as the two share a runtime, and could leave its queue or
+its pooled buffers in pieces; so a thread waits where it may be aborted, and every call into the host is made in a
+`finally`, which no abort interrupts. And what asks asynchronously, with `BeginRead` or `BeginFlush`, then holds no
+thread while it waits.
+
+Nor does such a call touch the request's `HttpContext`, which is for one thread at a time, and belongs to the one that
+writes the response. Two that look something up in it at once can each clear what the other has just found: under load
+on .NET Framework, one response in some hundred thousand failed on a `RequestAborted` that was null for a moment. So
+`RequestState` and `RequestBody` take what ASP.NET's threads need, the server's body, the tokens that say the client has
+gone and the means to abort the connection, before ASP.NET gets the request. Those tokens are two, `RequestAborted` and
+the connection's own: Kestrel no longer cancels the first once it has the last of a response whose length it knows, and
+an application may go on after that, and ask.
+
+A flush that has handed over a large file also waits until all of it has been read, as the application may change or
+delete the file once the flush has returned. Until it has been read nobody can write to the file, as it is to go out
+with the length it had; but it may be deleted, or replaced by another. A flush that finds the client gone throws the
+`HttpException` IIS's does (`0x800704CD`), by which an application that sends for as long as there is someone to send to
+knows when to stop. Kestrel takes without a word what is written once the client has gone, and cancels its tokens only
+later, on the thread pool, in turn with all else that waits there. So the host asks after each piece, before ASP.NET is
+given room again, which would otherwise go on as if all had gone out. A flush of Kestrel 10's writer says so at once,
+where middleware has left that writer in place. Kestrel 2.3's says nothing, but a private field of its own does,
+`_ioCompleted`, which the host also reads whenever ASP.NET asks whether the client is connected. With another server, or
+a version of Kestrel without that field, only the tokens tell. Not once a response is as long as its `Content-Length`
+says: its client may well leave then. The last flush of a request never waits: what is left is the host's, and a slow
+client holds no thread for it.
+
+Over HTTP/2 the requests of a connection share a window, which is how much the client may send before anybody has read
+it: 1 MB by default with Kestrel, of which each request may take 768 KB. ASP.NET runs the requests of a session one at a
+time, and nobody reads the bodies of those that wait for it. Two of those fill the window, and the request that runs
+then never gets the rest of its own. So `AddSystemWeb` widens it to what all of a connection's requests may send
+(`Http2ConnectionWindow`), and twice that, as Kestrel gives back what has been read only once that is half of it. The
+requests' own windows still limit what a client can have unread, to 75 MB by default. HTTP/3 needs nothing, as Kestrel
+there takes what each request sends into a buffer of its own.
 
 The library supplies what IIS would otherwise:
 
@@ -223,11 +273,13 @@ it checks for HTTP/1.1, so a flushed response goes out in the protocol's own fra
 
 `Response.Close()` takes effect after the flushes before it, which may still be on their way to the client: the host
 queues the close behind them, and tells ASP.NET from then on that the client has gone. If nothing has gone out, the
-connection is aborted, as IIS resets it. Otherwise the response ends in order, as Kestrel's abort would drop what is
-still on its way; the host has read the whole request body, so the connection is still in step. Where ASP.NET framed
-the chunks itself, the host adds the last chunk, which ASP.NET leaves out after a close. Over HTTP/1.x, Kestrel 10 then
-closes the connection; Kestrel 2.3 can't once the head has gone out, and keeps it. ASP.NET takes this path itself for a
-request body over `maxRequestLength`: it flushes its error page, then closes the connection.
+connection is aborted, as IIS resets it, and middleware before the library's sees a status of 499, as a cache would keep
+a 200. Otherwise the response ends in order, as Kestrel's abort would drop what is still on its way. The connection
+stays in step, as what the application left of the request's body is read before the next request. Where
+ASP.NET framed the chunks itself, the host adds the last chunk, which ASP.NET leaves out after a close. Over HTTP/1.x,
+Kestrel 10 then closes the connection; Kestrel 2.3 can't once the head has gone out, and keeps it. ASP.NET takes this
+path itself for a request body whose `Content-Length` is over `maxRequestLength`: it flushes its error page, then closes
+the connection.
 
 Kestrel checks the response head, where IIS sends on what ASP.NET gives it:
 
@@ -240,13 +292,49 @@ Kestrel checks the response head, where IIS sends on what ASP.NET gives it:
   an application can set Kestrel's `ResponseHeaderEncodingSelector` to UTF-8 to send such values as IIS does.
 - **Control characters.** With `enableHeaderChecking` off, ASP.NET passes a NUL, CR or LF in a header value on as it
   is. Headers cross the bridge length-prefixed, so each stays in its value, and Kestrel refuses that header.
+- **`Content-Length`.** Kestrel refuses what a response has beyond it, at the cost of the connection. So a response ends
+  where its own says, and the log has a warning. ASP.NET's error page comes there, for one, if the application has run
+  out of `executionTimeout` by the time a large file has gone out.
 
-If writing the response fails in any other way, the client gets a 500 if nothing has gone out yet, and an aborted
-connection if something has: never what looks like a whole response.
+If writing the response fails in any other way, as a file in it has become shorter, say, the client gets a 500 if
+nothing has gone out yet, and an aborted connection if something has: never what looks like a whole response. Nor does
+middleware before the library's take it for one, a cache say, which an aborted connection tells nothing: once ASP.NET
+has ended the request, the library's middleware throws where nothing else shows that the response was cut short. A
+request that has been given up (`RequestAborted`), as its client has gone or as it took the host too long, ends like
+that too. If nothing has gone out by then, whoever gave it up can still answer it, as ASP.NET Core's request timeouts do
+with 504.
 
-A flush the host cannot take, out of memory say, aborts the connection, rather than the response going on without it.
-If the .NET Framework side cannot hand over the end of a response, it reports the response as failed instead, and the
-host aborts the connection too. Either way the request ends, rather than waiting for an end that never comes.
+An application may answer before it has read the body, to refuse it say, while many a client looks at the answer only
+once it has sent all of it, and takes nothing of a long one until then. So once ASP.NET has ended the request, the
+middleware reads the rest of the body and drops it, beside the writing of the response. Once that is complete it reads
+on for up to 2 minutes, as HTTP.sys does for IIS, or 5 seconds once the host stops; then the connection closes. Kestrel
+by itself would read on for 5 seconds, then close the connection, and such a client would never see the answer.
+
+The client has to see the end of the response for that, while the request goes on. Kestrel 10 can be told that a
+response is complete. Kestrel 2.3 writes the last of its own chunks only as the request ends. So there the library
+frames the chunks itself, for a request with a body, if the response has neither a `Content-Length` nor ASP.NET's own
+chunks. Kestrel's 5 seconds do where nothing shows the client the end, as reading on would only delay it: over HTTP/1.0
+without a `Content-Length`, and behind middleware that holds the response back. Over HTTP/2 and HTTP/3 the server asks
+the client to send no more instead.
+
+A client that sends `Expect: 100-continue`, as .NET Framework's own do with every POST, may wait to be told to send the
+body. Kestrel tells it as the application reads a body that hasn't come, unless the response has started, which it looks
+at without a lock, as an application does one thing after the other. Here reading the body and writing the response go
+on at once, and a `100 Continue` could land in the middle of the answer. So with such a client each read of the body,
+and the start of the response, waits for its turn (`RequestBody.Turn`), in the order in which ASP.NET asked for them.
+
+Middleware may have put streams of its own in the place of the server's, to decompress, buffer or cache. What the
+library knows of Kestrel's doesn't hold for those: whether there is a body, how long it is, or that the client sees the
+end of a response that is complete. `ServerStream` tells the two apart, by the assembly a stream comes from.
+
+A flush the host cannot take, out of memory say, aborts the connection, rather than the response going on without it. If
+the .NET Framework side cannot hand over the end of a response, it reports the response as failed instead, and the host
+cuts it short as above. So it does where ASP.NET ends a request without a final flush, as one that failed on a file that
+is gone. After any other flush that fails ASP.NET goes on, with its error page if the application has nothing else to
+send, though it may have said already how long the chunk is that it could not finish. A client would take what follows
+for the rest of that, be it the next response on the connection. So once part of a flush could not be handed over,
+nothing more is, and the response ends as failed too. In any case the request ends, rather than waiting for an end that
+never comes.
 
 ### An application at another path than its root
 
@@ -352,6 +440,15 @@ On .NET Framework's pool remains what follows an `await`, and the tasks. Each ti
 sets how many threads that pool starts without delay, for the whole process: one per processor. An application may have
 raised that, or a host on .NET Framework, and the step `KeepMinimumOfThreads` puts it back once the AppDomain has been
 created. While it is, the pool has ASP.NET's.
+
+A thread may also wait for the request's client, to send more of the body or to take more of the response. One of the
+library's is there for that. But what follows an `await` may do it on the pool, and as many slow clients as there are
+processors would then hold up everything else there, and on .NET Framework the server too, which could not even read
+what they wait for: 40 uploads of 200 KB at once took 14 seconds. So whenever a thread of the pool begins to wait for a
+client, and when it has done, ASP.NET's side says so (`ThreadWaits` in the bridge table), and `ThreadPoolLimits` has the
+pool start, and have, one more meanwhile, up to 100 per processor. The limits are the process's, whatever the AppDomain,
+so that is in the default one. ASP.NET sets them too, and so may the host and the applications: what has changed since
+`ThreadPoolLimits` last looked is theirs, and its own comes on top.
 
 ## Recycling
 
@@ -702,6 +799,4 @@ These come from the spikes that led here.
 
 ## Not done yet
 
-- **Streaming.** Request bodies are read whole before ASP.NET sees them, and a file response is held in memory until
-  the next flush.
 - **Unsupported:** Windows authentication, client certificates, and most server variables.

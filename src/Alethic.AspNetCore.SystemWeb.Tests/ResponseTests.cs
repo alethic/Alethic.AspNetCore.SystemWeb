@@ -40,6 +40,29 @@ public sealed class ResponseTests : IClassFixture<SharedSiteFixture>
         Assert.Equal("done", Encoding.UTF8.GetString(response.Body));
     }
 
+    [Fact]
+    public async Task FlushBegunInAStageOfAPageMayEndAfterIt()
+    {
+        // ASP.NET flushes there and then, as it may abort the thread in a page's own stages, and has a result of its own for that
+        File.WriteAllText(Path.Combine(host.SitePath, "Staged.aspx"), """
+            <%@ Page Language="C#" Async="true" %>
+            <script runat="server">
+                void Page_Load(object sender, EventArgs e)
+                {
+                    Response.Write("begun ");
+                    IAsyncResult flush = Response.BeginFlush(null, null);
+                    RegisterAsyncTask(new PageAsyncTask(async () =>
+                    {
+                        await System.Threading.Tasks.Task.Delay(1);
+                        Response.EndFlush(flush);
+                        Response.Write("ended ");
+                    }));
+                }
+            </script>
+            """);
+        Assert.StartsWith("begun ended ", await host.Client.GetStringAsync("/Staged.aspx"));
+    }
+
     [Theory]
     [InlineData("header=Content-Disposition&value=attachment%3B%20filename%3DR%C3%A9sum%C3%A9.pdf", "Content-Disposition", false)]
     [InlineData("header=Content-Disposition&value=attachment%3B%20filename%3DR%C3%A9sum%C3%A9.pdf", "Content-Disposition", true)]
@@ -142,14 +165,14 @@ public sealed class ResponseTests : IClassFixture<SharedSiteFixture>
     }
 
     [Fact]
-    public async Task ResponseKestrelRefusesToWriteIsA500()
+    public async Task ResponseEndsAtItsContentLength()
     {
-        // a length shorter than the body: Kestrel refuses the first write, before anything has gone out
-        var response = await RawHttp.GetAsync(host.Address, "/Respond.ashx/overrun?header=Content-Length&value=1&body=xyz");
+        // a client reads no further under IIS either, which sends the rest all the same; Kestrel refuses it
+        var response = await RawHttp.GetAsync(host.Address, "/Respond.ashx/overrun?header=Content-Length&value=2&body=xyz");
 
-        Assert.Equal(500, response.Status);
-        Assert.Empty(response.Body);
-        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Error Alethic.AspNetCore.SystemWeb:", StringComparison.Ordinal) && entry.Contains("/Respond.ashx/overrun"));
+        Assert.Equal(200, response.Status);
+        Assert.Equal("xy", Encoding.UTF8.GetString(response.Body));
+        Assert.Contains(host.Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb:", StringComparison.Ordinal) && entry.Contains("/Respond.ashx/overrun"));
     }
 
     [Fact]
@@ -245,8 +268,8 @@ public sealed class ResponseTests : IClassFixture<SharedSiteFixture>
     [Fact]
     public async Task RequestOverTheLengthLimitGetsItsErrorPage()
     {
-        // over ASP.NET's default 4 MB and under Kestrel's 30 MB: ASP.NET refuses the body the host has read, flushes its
-        // error page and closes the connection, as it must where it has not read the body itself
+        // over ASP.NET's default 4 MB and under Kestrel's 30 MB: ASP.NET refuses the body by its length, flushes its error
+        // page and closes the connection, as it has not read the body
         using var client = host.CreateClient();
         var response = await client.PostAsync("/Echo.aspx", new ByteArrayContent(new byte[5 * 1024 * 1024]));
 

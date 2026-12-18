@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Web;
 
+using Alethic.AspNetCore.SystemWeb.Interop;
 using Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 using Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
@@ -13,18 +14,23 @@ using Microsoft.Win32.SafeHandles;
 namespace Alethic.AspNetCore.SystemWeb.Shim;
 
 /// <summary>
-/// Presents a <see cref="SystemWebRequest"/> to the classic ASP.NET pipeline and hands what it produces to an
-/// <see cref="IResponseSink"/>. Lives in the ASP.NET AppDomain.
+/// Presents a <see cref="SystemWebRequest"/> to the classic ASP.NET pipeline and hands what it produces to the host,
+/// through a <see cref="HostRequest"/>. Lives in the ASP.NET AppDomain.
 /// </summary>
 /// <remarks>
-/// The response is buffered here and handed over once per flush. The final flush is held back and handed over
-/// with the end of the request, so a buffered response costs one call.
+/// The response is buffered here and handed over once per flush, but for what it sends of large files, which the host reads
+/// itself. The final flush is held back and handed over with the end of the request, so a buffered response costs one call.
 /// </remarks>
 class SystemWebWorkerRequest : HttpWorkerRequest
 {
 
+    /// <summary>
+    /// The most of a file that is read into the response here; the host reads more as it sends it.
+    /// </summary>
+    const int SmallFileLength = 64 * 1024;
+
     readonly SystemWebRequest request;
-    readonly IResponseSink sink;
+    readonly HostRequest host;
     readonly string filePath;
     readonly string pathInfo;
     readonly string?[] knownRequestHeaders = new string?[RequestHeaderMaximum];
@@ -35,17 +41,23 @@ class SystemWebWorkerRequest : HttpWorkerRequest
     readonly List<string> responseHeaderNames = new List<string>();
     readonly List<string> responseHeaderValues = new List<string>();
     readonly MemoryStream responseBody = new MemoryStream();
+    readonly List<FilePart> responseFiles = new List<FilePart>();
     bool headersSent;
     bool finalFlushPending;
+    bool closed;
     bool ended;
+
+    // what kept ASP.NET from handing over part of a flush. It goes on as if it had, having said the length of that part, so that
+    // nothing more may go out, and the response must not end as a whole one
+    Exception? sendError;
 
     EndOfSendNotification? endOfSendCallback;
     object? endOfSendExtraData;
 
-    public SystemWebWorkerRequest(SystemWebRequest request, IResponseSink sink)
+    public SystemWebWorkerRequest(SystemWebRequest request, HostRequest host)
     {
         this.request = request ?? throw new ArgumentNullException(nameof(request));
-        this.sink = sink ?? throw new ArgumentNullException(nameof(sink));
+        this.host = host ?? throw new ArgumentNullException(nameof(host));
 
         var unknown = new List<string[]>();
         for (var i = 0; i < request.HeaderNames.Length; i++)
@@ -201,15 +213,74 @@ class SystemWebWorkerRequest : HttpWorkerRequest
     }
 
     /// <summary>
-    /// The host reads the whole body before handing the request over, so it is all preloaded.
+    /// What the host read of the body before it handed the request over: all of a small one.
     /// </summary>
     public override byte[]? GetPreloadedEntityBody() => request.Body;
 
-    public override bool IsEntireEntityBodyIsPreloaded() => true;
+    public override bool IsEntireEntityBodyIsPreloaded() => request.IsBodyWhole;
 
-    public override int GetTotalEntityBodyLength() => request.Body?.Length ?? 0;
+    public override int GetTotalEntityBodyLength() => (int)Math.Min(request.BodyLength, int.MaxValue);
 
-    public override int ReadEntityBody(byte[] buffer, int size) => 0;
+    public override int ReadEntityBody(byte[] buffer, int size) => ReadEntityBody(buffer, 0, size);
+
+    /// <summary>
+    /// Reads on in the body after the part that was preloaded, waiting for at least one byte, and returns 0 at its end only:
+    /// throws if the client has gone before that, as ASP.NET would take what came for the whole body.
+    /// </summary>
+    public override int ReadEntityBody(byte[] buffer, int offset, int size)
+    {
+        CheckRange(buffer, offset, size);
+        while (true)
+        {
+            var read = TryReadEntityBody(buffer, offset, size);
+            if (read != NativeBridgeTable.Wait)
+                return read;
+
+            HostRequest.Wait(host.BodyReady);
+        }
+    }
+
+    public override bool SupportsAsyncRead => true;
+
+    public override IAsyncResult BeginRead(byte[] buffer, int offset, int count, AsyncCallback callback, object state)
+    {
+        CheckRange(buffer, offset, count);
+        return HostAsyncResult.Begin(again => TryReadEntityBody(buffer, offset, count), host.BodyReady, callback, state);
+    }
+
+    public override int EndRead(IAsyncResult asyncResult) => ((HostAsyncResult)asyncResult).End();
+
+    static void CheckRange(byte[] buffer, int offset, int size)
+    {
+        if (buffer == null)
+            throw new ArgumentNullException(nameof(buffer));
+        if (offset < 0 || offset > buffer.Length)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        if (size < 0 || size > buffer.Length - offset)
+            throw new ArgumentOutOfRangeException(nameof(size));
+    }
+
+    /// <summary>
+    /// Reads what there is, if any, into a range that has been checked. Returns how much, 0 at the end, or
+    /// <see cref="NativeBridgeTable.Wait"/>.
+    /// </summary>
+    int TryReadEntityBody(byte[] buffer, int offset, int size)
+    {
+        if (request.IsBodyWhole || size == 0)
+            return 0;
+
+        var read = host.ReadBody(buffer, offset, size);
+        if (read >= 0 || read == NativeBridgeTable.Wait)
+            return read;
+
+        throw new HttpException(-read, -read switch
+        {
+            408 => "The client sends the request's body too slowly for the server, whose limit is Kestrel's MinRequestBodyDataRate.",
+            413 => "The request's body is larger than the server takes, whose limit is Kestrel's MaxRequestBodySize.",
+            500 => "The server could not read the request's body. Its log has the details.",
+            _ => "The client has gone, or has sent something malformed, before the end of the request's body.",
+        });
+    }
 
     #endregion
 
@@ -244,8 +315,18 @@ class SystemWebWorkerRequest : HttpWorkerRequest
 
     public override void SendResponseFromMemory(byte[] data, int length)
     {
-        if (length > 0)
+        if (length <= 0)
+            return;
+
+        try
+        {
             responseBody.Write(data, 0, length);
+        }
+        catch (Exception e)
+        {
+            sendError = e;
+            throw;
+        }
     }
 
     public override void SendResponseFromFile(string filename, long offset, long length)
@@ -253,8 +334,33 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         if (length == 0)
             return;
 
-        using (var stream = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        FileStream? stream = null;
+        try
+        {
+            // opened now, as whoever the request impersonates, whenever the host comes to read it, and until then nobody
+            // changes it, as under IIS; it may be deleted, or another put in its place
+            stream = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (length < 0)
+                length = stream.Length - offset;
+
+            if (length > SmallFileLength)
+            {
+                responseFiles.Add(new FilePart(stream, offset, length, (int)responseBody.Length));
+                stream = null;
+                return;
+            }
+
             SendResponseFromStream(stream, offset, length);
+        }
+        catch (Exception e)
+        {
+            sendError = e;
+            throw;
+        }
+        finally
+        {
+            stream?.Dispose();
+        }
     }
 
     public override void SendResponseFromFile(IntPtr handle, long offset, long length)
@@ -262,22 +368,28 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         if (length == 0)
             return;
 
-        using (var stream = new FileStream(new SafeFileHandle(handle, false), FileAccess.Read))
-            SendResponseFromStream(stream, offset, length);
+        try
+        {
+            // the caller's, which may be closed once this returns
+            using var stream = new FileStream(new SafeFileHandle(handle, false), FileAccess.Read);
+            SendResponseFromStream(stream, offset, length < 0 ? stream.Length - offset : length);
+        }
+        catch (Exception e)
+        {
+            sendError = e;
+            throw;
+        }
     }
 
     void SendResponseFromStream(FileStream stream, long offset, long length)
     {
-        if (length < 0)
-            length = stream.Length - offset;
-
         stream.Seek(offset, SeekOrigin.Begin);
         var buffer = new byte[(int)Math.Min(length, 64 * 1024)];
         while (length > 0)
         {
             var read = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, length));
             if (read <= 0)
-                break;
+                throw new EndOfStreamException($"A file in the response has become shorter: it ended {length} bytes early.");
 
             responseBody.Write(buffer, 0, read);
             length -= read;
@@ -291,9 +403,44 @@ class SystemWebWorkerRequest : HttpWorkerRequest
 
         // the final flush goes out with EndOfRequest, in the same call
         if (finalFlush)
+        {
             finalFlushPending = true;
-        else
-            Send(false);
+            return;
+        }
+
+        if (TryFlush(again: false) == NativeBridgeTable.Wait)
+        {
+            HostRequest.Wait(host.Room);
+            TryFlush(again: true);
+        }
+    }
+
+    public override bool SupportsAsyncFlush => true;
+
+    public override IAsyncResult BeginFlush(AsyncCallback callback, object state) => HostAsyncResult.Begin(TryFlush, host.Room, callback, state);
+
+    /// <summary>
+    /// Ends a flush <see cref="BeginFlush"/> began; or one that System.Web began by itself, synchronously, as it does in
+    /// the stages of a page where it may abort the thread, and may end only after them.
+    /// </summary>
+    public override void EndFlush(IAsyncResult asyncResult) => (asyncResult as HostAsyncResult)?.End();
+
+    /// <summary>
+    /// Hands over what there is of the response, or, called <paramref name="again"/> once the host has had room, finishes
+    /// that. Returns <see cref="NativeBridgeTable.Wait"/> if there is none yet. Throws what IIS does, with the same error
+    /// code, once the client has gone: an application that sends for as long as there is someone to send to ends by it. So does
+    /// one whose response can't be whole any more.
+    /// </summary>
+    int TryFlush(bool again)
+    {
+        if (sendError != null)
+            throw new HttpException("The response can't go on, as part of it could not be sent: " + sendError.Message, sendError);
+
+        var outcome = again ? (host.IsClientConnected() ? NativeBridgeTable.GoOn : NativeBridgeTable.ClientGone) : Send(false);
+        if (outcome == NativeBridgeTable.ClientGone)
+            throw new HttpException("The remote host closed the connection. The error code is 0x800704CD.", unchecked((int)0x800704CD));
+
+        return outcome;
     }
 
     /// <summary>
@@ -312,23 +459,6 @@ class SystemWebWorkerRequest : HttpWorkerRequest
             HttpRuntime.ProcessRequest(this);
     }
 
-    /// <summary>
-    /// Ends the request, if it has not ended, as one whose response is incomplete: ASP.NET could not process it. Throws
-    /// nothing.
-    /// </summary>
-    public void Fail()
-    {
-        ended = true;
-        try
-        {
-            sink.Flush(-1, null, null, null, null, true);
-        }
-        catch
-        {
-            // the host has ended the request all the same
-        }
-    }
-
     public override void EndOfRequest()
     {
         if (ended)
@@ -337,48 +467,144 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         ended = true;
         try
         {
-            Send(true);
+            if (sendError == null && (finalFlushPending || closed))
+                Send(true);
+            else
+                EndUnfinished();
         }
         catch (Exception e)
         {
             // the host must hear the end all the same, or the request never finishes there: as a failure, the response
-            // being incomplete. The sink sends no second end, should the first have reached the host. ASP.NET reports
-            // the exception too, to its own health monitoring
-            Fail();
+            // being incomplete. There is no second end, should the first have reached the host. ASP.NET reports the
+            // exception too, to its own health monitoring
+            host.Fail();
             HostCallbacks.TryLog(HostCallbacks.Error, "Handing the end of a response to the host failed: ", e);
             throw;
         }
         finally
         {
+            CloseFiles();
             endOfSendCallback?.Invoke(this, endOfSendExtraData);
         }
     }
 
     /// <summary>
-    /// Hands over what ASP.NET has produced since the last flush. Allocates everything before the call, and changes
-    /// nothing unless the call returns: a Send that fails leaves the response as it was.
+    /// Ends the request so that the response isn't taken for a whole one. ASP.NET was told that the client had gone, and sent no
+    /// more, not even its final flush; or a flush failed, which ASP.NET tells nobody if it was the final one.
     /// </summary>
-    void Send(bool endOfRequest)
+    void EndUnfinished()
     {
-        var body = responseBody.Length > 0 ? responseBody.ToArray() : null;
-        if (headersSent)
-            sink.Flush(0, null, null, null, body, endOfRequest);
-        else
-            sink.Flush(statusCode, statusDescription, responseHeaderNames.ToArray(), responseHeaderValues.ToArray(), body, endOfRequest);
+        if (sendError != null)
+            HostCallbacks.TryLog(HostCallbacks.Error, $"The response of AppDomain {HttpRuntime.AppDomainId} to {GetUriPath()} is not whole, as part of it could not be sent: ", sendError);
 
-        headersSent = true;
-        responseBody.SetLength(0);
+        host.Fail();
+    }
+
+    /// <summary>
+    /// Hands over what ASP.NET has produced since the last flush, in one call for each large file and one for what comes
+    /// after the last. Returns what the host answered to that one. Allocates everything before the first call, after which
+    /// nothing interrupts it: a Send that fails leaves the response as it was, and no part of it goes twice.
+    /// </summary>
+    unsafe int Send(bool endOfRequest)
+    {
+        var reason = headersSent ? null : statusDescription;
+        var headers = headersSent ? null : GetHeaderBlock();
+        var room = endOfRequest ? null : host.Room;
+        var outcome = NativeBridgeTable.GoOn;
+        try
+        {
+
+        }
+        finally
+        {
+            fixed (char* r = reason)
+            fixed (char* h = headers)
+            fixed (byte* body = responseBody.GetBuffer())
+            {
+                var sent = 0;
+                for (var i = 0; i <= responseFiles.Count; i++)
+                {
+                    var file = i < responseFiles.Count ? responseFiles[i] : null;
+                    var length = (file?.Position ?? (int)responseBody.Length) - sent;
+                    var flush = new NativeFlush() { Body = body + sent, BodyLength = length };
+                    if (!headersSent)
+                    {
+                        flush.StatusCode = statusCode;
+                        flush.Reason = r;
+                        flush.ReasonLength = reason?.Length ?? 0;
+                        flush.Headers = h;
+                        flush.HeadersLength = headers!.Length;
+                    }
+
+                    if (file != null)
+                    {
+                        flush.File = file.Stream.SafeFileHandle.DangerousGetHandle();
+                        flush.FileOffset = file.Offset;
+                        flush.FileLength = file.Length;
+                    }
+                    else if (endOfRequest)
+                    {
+                        flush.End = 1;
+                    }
+                    else
+                    {
+                        flush.Room = room!.SafeWaitHandle.DangerousGetHandle();
+                    }
+
+                    outcome = host.Flush(&flush);
+                    headersSent = true;
+                    sent += length;
+                }
+            }
+
+            responseBody.SetLength(0);
+            CloseFiles();
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// The response's headers as the bridge holds them: see <see cref="NativeFlush.Headers"/>.
+    /// </summary>
+    string GetHeaderBlock()
+    {
+        // lengths, not delimiters: with header checking off, ASP.NET passes any character on, NUL included
+        var b = new StringBuilder();
+        for (var i = 0; i < responseHeaderNames.Count; i++)
+        {
+            AppendString(b, responseHeaderNames[i]);
+            AppendString(b, responseHeaderValues[i]);
+        }
+
+        return b.ToString();
+    }
+
+    static void AppendString(StringBuilder b, string? s)
+    {
+        var length = s?.Length ?? 0;
+        b.Append((char)(length >> 16)).Append((char)(length & 0xFFFF)).Append(s);
+    }
+
+    /// <summary>
+    /// The host has handles of its own to those it was handed.
+    /// </summary>
+    void CloseFiles()
+    {
+        foreach (var file in responseFiles)
+            file.Dispose();
+
+        responseFiles.Clear();
     }
 
     public override bool HeadersSent() => headersSent || finalFlushPending;
 
-    public override bool IsClientConnected() => !ended && sink.IsClientConnected();
+    public override bool IsClientConnected() => host.IsClientConnected();
 
-    // after the end the host may have freed the request
     public override void CloseConnection()
     {
-        if (!ended)
-            sink.CloseConnection();
+        closed = true;
+        host.CloseConnection();
     }
 
     public override void SetEndOfSendNotification(EndOfSendNotification callback, object extraData)

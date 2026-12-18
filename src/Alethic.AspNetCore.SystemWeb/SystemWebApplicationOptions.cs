@@ -115,6 +115,15 @@ public sealed class SystemWebApplicationOptions
     internal TimeSpan OverlapTimeout { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
+    /// How many bytes of a request's body to read before ASP.NET gets the request; a longer body it then reads as the client
+    /// sends it. With <c>0</c> an application can answer before the client has sent any of the body, to refuse it say. With
+    /// more than the longest body, ASP.NET gets every request whole, so a client that sends slowly holds no thread of
+    /// ASP.NET's, but its body is all in memory. Kestrel's <c>MaxRequestBodySize</c> applies either way. Defaults to 49152,
+    /// which is also IIS's <c>uploadReadAheadSize</c>.
+    /// </summary>
+    public int UploadReadAheadSize { get; set; } = 49152;
+
+    /// <summary>
     /// How long to wait, when the host stops, for the application's requests to finish and its AppDomains to unload,
     /// one still being created included. Defaults to 30 seconds.
     /// </summary>
