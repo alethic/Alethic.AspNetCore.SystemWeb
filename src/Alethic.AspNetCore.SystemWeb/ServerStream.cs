@@ -22,4 +22,13 @@ static class ServerStream
     public static bool IsResponseBody(HttpContext context) =>
         context.Response.Body.GetType().Assembly == context.Features.Get<IHttpResponseFeature>()?.GetType().Assembly;
 
+#if NET
+    /// <summary>
+    /// Whether the response goes straight to the server's own writer, whose flush says when the connection takes no more,
+    /// and costs nothing: middleware that compresses would flush what it has compressed so far.
+    /// </summary>
+    public static bool IsResponseWriter(HttpContext context) =>
+        context.Features.Get<IHttpResponseBodyFeature>()?.GetType().Assembly == context.Features.Get<IHttpResponseFeature>()?.GetType().Assembly;
+#endif
+
 }

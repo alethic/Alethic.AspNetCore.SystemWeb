@@ -1,6 +1,10 @@
 using System;
 using System.Buffers;
+using System.Globalization;
 using System.IO;
+#if NET
+using System.IO.Pipelines;
+#endif
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,7 +90,49 @@ public sealed class ResponseWriterTests : IDisposable
         Assert.False(state.Chunks.Reader.TryRead(out _));
         Assert.Equal(2, body.Writes);
         Assert.Equal(logged, log.Entries.Any(entry => !entry.StartsWith("Debug", StringComparison.Ordinal)));
+
+        // and from the first failure on, ASP.NET takes the client for gone, before it has room to go on
+        Assert.False(state.IsClientConnected);
     }
+
+#if NET
+    [Fact]
+    public async Task ClientCountsAsGoneOnceTheServerTakesNoMore()
+    {
+        // which Kestrel says in what a flush returns, and with its tokens only later, from the thread pool: meanwhile it takes
+        // what is written without a word, and ASP.NET must not be given room as if all of it had gone out
+        const int Length = 1_000_000;
+        var body = new ResponseStream();
+        var server = new ServersWriter(body, completedFrom: 2);
+        context.Features.Set<IHttpResponseFeature>(server);
+        context.Features.Set<IHttpResponseBodyFeature>(server);
+        state.Chunks.Writer.TryWrite(new ResponseChunk() { StatusCode = 200, Headers = [], Body = ArrayPool<byte>.Shared.Rent(Length), BodyLength = Length, Remaining = Length, End = true });
+        state.Chunks.Writer.TryComplete();
+        await writer.WriteAsync();
+
+        Assert.Equal(2, body.Writes);
+        Assert.False(state.IsClientConnected);
+        Assert.False(lifetime.RequestAborted.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task ClientMayLeaveOnceTheResponseIsWhole()
+    {
+        // as it has all of it: Kestrel says that the connection takes no more then too
+        const int Length = 1_000_000;
+        var body = new ResponseStream();
+        var server = new ServersWriter(body, completedFrom: 8);
+        context.Features.Set<IHttpResponseFeature>(server);
+        context.Features.Set<IHttpResponseBodyFeature>(server);
+        state.Chunks.Writer.TryWrite(new ResponseChunk() { StatusCode = 200, Headers = ["Content-Length", Length.ToString(CultureInfo.InvariantCulture)], Body = ArrayPool<byte>.Shared.Rent(Length), BodyLength = Length, Remaining = Length, End = true });
+        state.Chunks.Writer.TryComplete();
+        await writer.WriteAsync();
+
+        Assert.Equal(Length, body.Length);
+        Assert.True(state.IsClientConnected);
+        Assert.True(await writer.TryCompleteAsync());
+    }
+#endif
 
     [Fact]
     public async Task NothingIsWrittenForAClientThatHasGone()
@@ -259,6 +305,69 @@ public sealed class ResponseWriterTests : IDisposable
         public override bool HasStarted => true;
 
     }
+
+#if NET
+    /// <summary>
+    /// A response as Kestrel has it, whose writer's flush says from the given write of the body on that the connection takes
+    /// no more, as Kestrel's does once the client has gone.
+    /// </summary>
+    sealed class ServersWriter(ResponseStream body, int completedFrom) : ServersResponse, IHttpResponseBodyFeature
+    {
+
+        bool started;
+
+        // as Kestrel's, once anything has been written
+        public override bool HasStarted => started || body.Writes > 0;
+
+        public Stream Stream => body;
+
+        public PipeWriter Writer { get; } = new FlushingWriter(() => body.Writes >= completedFrom);
+
+        public void DisableBuffering()
+        {
+
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken = default)
+        {
+            started = true;
+            return Task.CompletedTask;
+        }
+
+        public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task CompleteAsync() => Task.CompletedTask;
+
+    }
+
+    /// <summary>
+    /// Takes nothing itself, and says what <c>completed</c> says when flushed.
+    /// </summary>
+    sealed class FlushingWriter(Func<bool> completed) : PipeWriter
+    {
+
+        public override void Advance(int bytes) => throw new NotSupportedException();
+
+        public override void CancelPendingFlush()
+        {
+
+        }
+
+        public override void Complete(Exception? exception = null)
+        {
+
+        }
+
+        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) =>
+            new ValueTask<FlushResult>(new FlushResult(false, completed()));
+
+        public override Memory<byte> GetMemory(int sizeHint = 0) => throw new NotSupportedException();
+
+        public override Span<byte> GetSpan(int sizeHint = 0) => throw new NotSupportedException();
+
+    }
+#endif
 
     sealed class Lifetime : IHttpRequestLifetimeFeature
     {

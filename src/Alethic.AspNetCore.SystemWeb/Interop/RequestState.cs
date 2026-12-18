@@ -30,6 +30,7 @@ sealed class RequestState
     readonly CancellationToken aborted;
     readonly CancellationToken disconnected;
     volatile bool closed;
+    volatile bool failed;
 
     // guards the fields below it
     readonly object queueLock = new object();
@@ -80,7 +81,14 @@ sealed class RequestState
     /// failed, whatever there still is to write. Once a response is as long as its <c>Content-Length</c> says, Kestrel cancels
     /// nothing any more, though ASP.NET may be at work for the client still: so the connection counts as well.
     /// </summary>
-    public bool IsClientConnected => !closed && !aborted.IsCancellationRequested && !disconnected.IsCancellationRequested;
+    public bool IsClientConnected => !closed && !failed && !aborted.IsCancellationRequested && !disconnected.IsCancellationRequested;
+
+    /// <summary>
+    /// Writing the response has failed, or the server takes no more of it: ASP.NET takes the client for gone from here on.
+    /// Called before what was being written is taken, which gives ASP.NET room to go on, as Kestrel cancels its tokens only
+    /// later, on the thread pool.
+    /// </summary>
+    public void OnWriteFailed() => failed = true;
 
     /// <summary>
     /// ASP.NET's <c>Response.Close()</c>, queued behind the flushes before it, which are still to be written. The

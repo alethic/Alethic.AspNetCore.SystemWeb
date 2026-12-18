@@ -86,6 +86,9 @@ sealed class ResponseWriter
                 catch (Exception e)
                 {
                     broken = true;
+
+                    // before the part is taken, which lets ASP.NET go on: so it goes on knowing
+                    state.OnWriteFailed();
                     Fail(e);
                 }
                 finally
@@ -336,6 +339,15 @@ sealed class ResponseWriter
 #if !NET
         if (framing)
             await response.Body.WriteAsync(LineEnd, 0, LineEnd.Length);
+#else
+        // Kestrel takes without a word what is written once the client has gone, and cancels its tokens only later, on the
+        // thread pool, while ASP.NET would be given room and go on as if all had gone out. A flush of its writer says so at
+        // once. Not once the response is whole, though: a client may well leave then
+        if (left != 0 && ServerStream.IsResponseWriter(context)
+            && await response.BodyWriter.FlushAsync() is { IsCompleted: true } or { IsCanceled: true })
+        {
+            throw new OperationCanceledException("The client has gone: the server takes no more of the response.");
+        }
 #endif
         state.OnWritten(chunk, count);
     }
