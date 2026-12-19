@@ -137,8 +137,8 @@ See [starting and stopping](starting-and-stopping.md#startimmediately).
   on. See [reverse proxies](reverse-proxies.md#requesturl-and-the-forwarded-host).
 - **`StatusDescription`** reaches HTTP/1.x clients only: HTTP/2 and HTTP/3 have no reason phrase. See
   [responses](responses.md#status-line-and-headers).
-- **Behind a proxy**, the host applies the proxy's headers before the mapping, so the application sees the client's
-  address and scheme. See [reverse proxies](reverse-proxies.md#the-rules).
+- **Behind a proxy**, the application sees the client's address and scheme only if the host's code applies the proxy's
+  headers, before the mapping: nothing does by default. See [reverse proxies](reverse-proxies.md#the-rules).
 - **Static files go through ASP.NET**, as every request under a mapping does. See
   [the request](the-request.md#static-files).
 - **The statuses the library answers itself**, 503 and 500, have no body. See
