@@ -43,8 +43,8 @@ static unsafe class HostBridge
     internal static TimeSpan StillLoadedAfter { get; set; } = TimeSpan.FromMinutes(1);
 
     // the loggers of the hosts that run, the latest last. The bridge outlives any one of them: what can't be told apart by
-    // host, what the .NET Framework side logs and a callback's lines for what it can't find, goes to the latest. One that
-    // stops is forgotten, unless no other runs
+    // host, what the .NET Framework side logs about no AppDomain of an application, and a callback's lines for what it can't
+    // find, goes to the latest. One that stops is forgotten, unless no other runs
     static readonly List<SystemWebLogs> hosts = new List<SystemWebLogs>();
 
     static NativeBridgeTable* table;
@@ -96,6 +96,12 @@ static unsafe class HostBridge
             table = t;
         }
     }
+
+    /// <summary>
+    /// The logs of the host that started last and still runs, for a line that can't be told apart by host; <c>null</c>
+    /// before any has started.
+    /// </summary>
+    internal static SystemWebLogs? Logs => logs;
 
     /// <summary>
     /// Forgets a host that has stopped, whose loggers may be disposed of: what <see cref="EnsureStarted"/> said goes to
@@ -340,11 +346,30 @@ static unsafe class HostBridge
         }
     }
 
-    static void OnLog(int level, char* message, int length)
+    static void OnLog(int level, int eventId, long token, char* message, int length, char* exception, int exceptionLength)
     {
         try
         {
-            logs?.Framework.Log((LogLevel)level, "{Message}", new string(message, 0, length));
+            LogFromFramework(level, eventId, token, new string(message, 0, length), exception == null || exceptionLength <= 0 ? null : new string(exception, 0, exceptionLength));
+        }
+        catch
+        {
+
+        }
+    }
+
+    /// <summary>
+    /// Logs a line of the .NET Framework side's, as <see cref="NativeBridgeTable.Log"/> says: in the log of the host of the
+    /// application whose AppDomain the token is of, whichever host started last; else, for a line about none, or about one
+    /// of an application that the host has no more, in the latest host's. Throws nothing.
+    /// </summary>
+    internal static void LogFromFramework(int level, int eventId, long token, string message, string? exception)
+    {
+        try
+        {
+            var application = token != 0 && slots.TryGetValue(token, out var slot) ? slot.Application : null;
+            var target = application?.Logs ?? logs;
+            target?.Framework.Log((LogLevel)level, new EventId(eventId), new FrameworkMessage(message, token, application), exception == null ? null : new FrameworkException(exception), FrameworkMessage.Format);
         }
         catch
         {
@@ -379,7 +404,7 @@ static unsafe class HostBridge
     static void HostUnloaded(long token) => OnHostUnloaded(token);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-    static void Log(int level, char* message, int length) => OnLog(level, message, length);
+    static void Log(int level, int eventId, long token, char* message, int length, char* exception, int exceptionLength) => OnLog(level, eventId, token, message, length, exception, exceptionLength);
 
     static void SetCallbacks(NativeBridgeTable* t)
     {
@@ -391,7 +416,7 @@ static unsafe class HostBridge
         t->HostLeaving = (IntPtr)(delegate* unmanaged[Stdcall]<long, int, int>)&HostLeaving;
         t->HostStopping = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&HostStopping;
         t->HostUnloaded = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostUnloaded;
-        t->Log = (IntPtr)(delegate* unmanaged[Stdcall]<int, char*, int, void>)&Log;
+        t->Log = (IntPtr)(delegate* unmanaged[Stdcall]<int, int, long, char*, int, char*, int, void>)&Log;
     }
 
 #else
@@ -412,7 +437,7 @@ static unsafe class HostBridge
     delegate void TokenCallback(long token);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate void LogCallback(int level, char* message, int length);
+    delegate void LogCallback(int level, int eventId, long token, char* message, int length, char* exception, int exceptionLength);
 
     // the delegates behind the published pointers live as long as the process
     static readonly ReadBodyCallback readBody = OnReadBody;

@@ -65,13 +65,13 @@ public static unsafe class NativeEntry
             bridge->CreateHost = Marshal.GetFunctionPointerForDelegate(createHost);
             bridge->StopHost = Marshal.GetFunctionPointerForDelegate(stopHost);
 
-            HostCallbacks.Log(HostCallbacks.Information, $".NET Framework {Environment.Version} ready in the default AppDomain, from {typeof(NativeEntry).Assembly.Location}");
+            HostCallbacks.Log(HostCallbacks.Information, LogEvents.Ready, 0, $".NET Framework {Environment.Version} ready in the default AppDomain, from {typeof(NativeEntry).Assembly.Location}");
             ThreadPoolProbe.Start();
             return 0;
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Error, "Bootstrap failed: ", e);
+            HostCallbacks.TryLog(HostCallbacks.Error, LogEvents.BootstrapFailed, 0, "Bootstrap failed.", e);
             return Marshal.GetHRForException(e);
         }
     }
@@ -87,6 +87,19 @@ public static unsafe class NativeEntry
         var thread = ApplicationThread.Enter();
         try
         {
+            // as NativeHost.LogCancelled says of a request
+            if (thread.Cancelled != null)
+            {
+                try
+                {
+                    HostCallbacks.Log(HostCallbacks.Debug, LogEvents.PendingCancelled, ((NativeHostTable*)hostTable)->Token, $"A thread came to start the ASP.NET application for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)} with {thread.Cancelled} still pending from before; it was cancelled, and the start goes on as usual.");
+                }
+                catch
+                {
+
+                }
+            }
+
             var context = new HostingContext((IntPtr)bridge, hostTable, Marshal.PtrToStringUni(appId), Marshal.PtrToStringUni(virtualPath), Marshal.PtrToStringUni(physicalPath));
             var result = ApplicationHosting.For(mode).Start(context);
             if (context.Host != null)
@@ -105,7 +118,11 @@ public static unsafe class NativeEntry
             try
             {
                 var where = $"for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)}";
-                HostCallbacks.Log(HostCallbacks.Error, mode == HostingMode.Integrated ? $"Starting the ASP.NET application {where} in the host's AppDomain failed: {e}" : $"Creating the ASP.NET AppDomain {where} failed: {e}");
+                var token = ((NativeHostTable*)hostTable)->Token;
+                if (mode == HostingMode.Integrated)
+                    HostCallbacks.Log(HostCallbacks.Error, LogEvents.StartFailed, token, $"Starting the ASP.NET application {where} in the host's AppDomain failed.", e);
+                else
+                    HostCallbacks.Log(HostCallbacks.Error, LogEvents.CreateFailed, token, $"Creating the ASP.NET AppDomain {where} failed.", e);
             }
             catch
             {
@@ -142,7 +159,7 @@ public static unsafe class NativeEntry
             // the message built inside the guard, out of memory included: nothing may escape into native code
             try
             {
-                HostCallbacks.Log(HostCallbacks.Error, $"Stopping the ASP.NET AppDomain of host {token} failed: {e}");
+                HostCallbacks.Log(HostCallbacks.Error, LogEvents.StopFailed, token, $"Stopping the ASP.NET AppDomain of host {token} failed.", e);
             }
             catch
             {
@@ -169,7 +186,7 @@ public static unsafe class NativeEntry
                 if (limitsFailures.IsDue(out var skipped))
                 {
                     var again = skipped == 0 ? "" : $", as it did {skipped} more time(s) since the last line like this";
-                    HostCallbacks.Log(HostCallbacks.Error, $"Changing the .NET Framework thread pool's limits for a thread that waits for its client failed{again}: {e}");
+                    HostCallbacks.Log(HostCallbacks.Error, LogEvents.LimitsFailed, 0, $"Changing the .NET Framework thread pool's limits for a thread that waits for its client failed{again}.", e);
                 }
             }
             catch

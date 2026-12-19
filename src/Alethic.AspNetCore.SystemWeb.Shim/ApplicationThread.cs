@@ -44,7 +44,7 @@ readonly struct ApplicationThread
     // of whom the host impersonates; 0 for nobody
     readonly IntPtr token;
 
-    ApplicationThread(Thread thread)
+    ApplicationThread(Thread thread, string? cancelled)
     {
         this.thread = thread;
         name = thread.Name;
@@ -52,36 +52,49 @@ readonly struct ApplicationThread
         isBackground = thread.IsBackground;
         if (!OpenThreadToken(GetCurrentThread(), TokenAccessLevels.Impersonate, true, out token))
             token = IntPtr.Zero;
+
+        Cancelled = cancelled;
     }
 
     /// <summary>
-    /// For the beginning of an entry point. Cancels an abort or an interrupt that an application has asked for since the last
-    /// request on this thread ended: it is not for this one. Throws nothing.
+    /// What <see cref="Enter"/> cancelled, as the log names it: <c>an abort</c>, <c>an interrupt</c>, or both; <c>null</c> for
+    /// nothing.
+    /// </summary>
+    public string? Cancelled { get; }
+
+    /// <summary>
+    /// For the beginning of an entry point. Cancels an abort or an interrupt still pending from before, which an application
+    /// asked for during or after the last request on this thread: it is not for this one. <see cref="Cancelled"/> says what
+    /// was. Throws nothing.
     /// </summary>
     public static ApplicationThread Enter()
     {
         // first, as the wait that cancels an interrupt would have an abort begin
-        CancelAbort();
-        CancelInterrupt();
-        return new ApplicationThread(Thread.CurrentThread);
+        var aborted = CancelAbort();
+        var interrupted = CancelInterrupt();
+        return new ApplicationThread(Thread.CurrentThread, aborted ? interrupted ? "an abort and an interrupt" : "an abort" : interrupted ? "an interrupt" : null);
     }
 
     /// <summary>
     /// For the <c>catch</c> of an entry point: ends an abort that the application has made of the thread itself, as IIS's entry
     /// point does. Some do to end a response. ASP.NET cancels only its own, <c>Response.End()</c>'s say. Any other goes on at the
-    /// end of each <c>catch</c>, into native code from here, and on .NET Framework through the host's code after that. Throws
-    /// nothing.
+    /// end of each <c>catch</c>, into native code from here, and on .NET Framework through the host's code after that. Returns
+    /// whether there was one. Throws nothing.
     /// </summary>
-    public static void CancelAbort()
+    public static bool CancelAbort()
     {
         try
         {
-            if ((Thread.CurrentThread.ThreadState & ThreadState.AbortRequested) != 0)
-                Thread.ResetAbort();
+            if ((Thread.CurrentThread.ThreadState & ThreadState.AbortRequested) == 0)
+                return false;
+
+            Thread.ResetAbort();
+            return true;
         }
         catch (ThreadStateException)
         {
             // cancelled since
+            return false;
         }
     }
 
@@ -89,18 +102,20 @@ readonly struct ApplicationThread
     /// Cancels an interrupt that is still to come: one has the thread's next wait in the .NET Framework runtime throw, in
     /// whatever runs on the thread by then. On .NET Framework a thread of the host's waits for its next request in that runtime,
     /// and an interrupt ends that wait. On .NET 10 the thread waits outside it, where no interrupt reaches it, so one would come
-    /// in the next request, which may be another application's. Throws nothing.
+    /// in the next request, which may be another application's. Returns whether there was one. Throws nothing.
     /// </summary>
-    static void CancelInterrupt()
+    static bool CancelInterrupt()
     {
         try
         {
             // a wait that ends at once, though first it throws for an interrupt
             alwaysSet.WaitOne(0);
+            return false;
         }
         catch (ThreadInterruptedException)
         {
             // and that was it
+            return true;
         }
     }
 
@@ -151,7 +166,7 @@ readonly struct ApplicationThread
         var error = Marshal.GetLastWin32Error();
         try
         {
-            HostCallbacks.Log(HostCallbacks.Error, $"A thread that an ASP.NET application has run on, in AppDomain {AppDomain.CurrentDomain.FriendlyName}, can't stop impersonating (error {error}), so the process ends.");
+            HostCallbacks.Log(HostCallbacks.Error, LogEvents.CannotStopImpersonating, HostCallbacks.Token, $"A thread that an ASP.NET application has run on, in AppDomain {AppDomain.CurrentDomain.FriendlyName}, can't stop impersonating (error {error}), so the process ends.");
         }
         catch
         {

@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -19,7 +18,7 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// ASP.NET's answer alone doesn't tell: with the application's <c>customErrors</c> on, an error becomes a redirect to a
 /// page that says sorry, or that page itself, with a status of 200; and nobody sees what the error was. The same goes for an
 /// <c>Application_Error</c> that clears the error. One that says the request was at fault, a 404 say, goes out as it is,
-/// unless ASP.NET says so of what the application itself asked for: see <see cref="StatusOf"/>.
+/// unless ASP.NET says so of what the application itself asked for: see <see cref="ErrorStatus.Of"/>.
 /// </remarks>
 sealed class WarmUpRequest : SystemWebWorkerRequest
 {
@@ -28,8 +27,6 @@ sealed class WarmUpRequest : SystemWebWorkerRequest
     /// Set on the request's context as ASP.NET begins to answer it with an error, and at no other time.
     /// </summary>
     static readonly PropertyInfo answeredWithError = Internals.Property(typeof(HttpContext), "DisableCustomHttpEncoder");
-
-    static readonly FieldInfo ownStatus = Internals.Field(typeof(HttpException), "_httpCode");
 
     readonly string url;
     HttpContext? context;
@@ -59,6 +56,11 @@ sealed class WarmUpRequest : SystemWebWorkerRequest
     }
 
     bool HasFailed => context != null && (bool)answeredWithError.GetValue(context);
+
+    /// <summary>
+    /// The host is not told: this logs the error itself, and the application's cleared errors with it.
+    /// </summary>
+    protected override bool HandsOverError => false;
 
     /// <summary>
     /// Keeps the last exception thrown on the request's way before ASP.NET answers with it. Its context has the error of
@@ -118,12 +120,12 @@ sealed class WarmUpRequest : SystemWebWorkerRequest
             // the context keeps an error the application has cleared too, but isn't told of one from before there was an
             // application to run, whose end it would otherwise have heard of
             Exception[] errors = (completed ? noted : context?.AllErrors) ?? (HasFailed ? [thrown ?? new HttpException()] : []);
-            var error = errors.FirstOrDefault(e => StatusOf(e) >= 500);
+            var error = errors.FirstOrDefault(e => ErrorStatus.Of(e) >= 500);
             if (error != null)
             {
-                var status = StatusOf(error);
+                var status = ErrorStatus.Of(error);
                 SendStatus(status, HttpWorkerRequest.GetStatusDescription(status));
-                HostCallbacks.Log(HostCallbacks.Error, $"The request for {url} that AppDomain {HttpRuntime.AppDomainId} was to warm up with failed: {error}");
+                HostCallbacks.Log(HostCallbacks.Error, LogEvents.WarmUpFailed, Token, $"The request for {url} that AppDomain {HttpRuntime.AppDomainId} was to warm up with failed.", error);
             }
         }
         finally
@@ -131,39 +133,5 @@ sealed class WarmUpRequest : SystemWebWorkerRequest
             base.EndOfRequest();
         }
     }
-
-    /// <summary>
-    /// The status an error names itself, or else 500: where it names none, ASP.NET goes by the error inside, and a page whose
-    /// master page isn't there it answers with 404. And 500 for what ASP.NET has a 404 or 401 for, though it is the
-    /// application that asked for what isn't there, or was denied it.
-    /// </summary>
-    static int StatusOf(Exception error)
-    {
-        // What a page throws comes inside one of these; and that, or what it throws at an asynchronous end, inside another, if
-        // it has AspCompat, or is asynchronous without httpRuntime's targetFramework
-        if (error is HttpException { InnerException: { } rethrown } && error.TargetSite is { Name: "End", DeclaringType.FullName: "System.Web.HttpAsyncResult" })
-            error = rethrown;
-
-        // a control, say, or a master page, that the page names in code
-        var isOfThePage = error is HttpUnhandledException { InnerException: not null };
-        if (isOfThePage)
-            error = error.InnerException!;
-
-        // or a file or an assembly that its constructor needs, which ASP.NET takes for the page itself
-        if (error is HttpException && IsOfAspNet(error) && (isOfThePage || error.InnerException is FileNotFoundException or DirectoryNotFoundException))
-            return 500;
-
-        // httpRuntime's enable="false", which ASP.NET finds as it starts the application, but doesn't take for an error in that
-        if (error is HttpException { InnerException: HttpException { TargetSite.Name: "CheckApplicationEnabled" } disabled })
-            error = disabled;
-
-        var status = error is HttpException ? (int)ownStatus.GetValue(error) : 0;
-        return status is 0 or 401 ? 500 : status;
-    }
-
-    /// <summary>
-    /// Whether ASP.NET threw it, rather than code of the application's.
-    /// </summary>
-    static bool IsOfAspNet(Exception error) => error.TargetSite?.DeclaringType?.Assembly == typeof(HttpException).Assembly;
 
 }

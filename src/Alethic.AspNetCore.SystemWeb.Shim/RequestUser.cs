@@ -46,7 +46,7 @@ sealed class RequestUser : IDisposable
             // the message built inside the guard, out of memory included
             try
             {
-                HostCallbacks.Log(HostCallbacks.Warning, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} gets no account for requests without a signed-in user: {e}");
+                HostCallbacks.Log(HostCallbacks.Warning, LogEvents.NoAnonymousAccount, HostCallbacks.Token, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} gets no account for requests without a signed-in user.", e);
             }
             catch
             {

@@ -92,7 +92,7 @@ sealed class UnloadHold
             // is built inside the guard
             try
             {
-                HostCallbacks.Log(HostCallbacks.Error, $"Holding off the unloading of {name()} failed, so it unloads: {e}");
+                HostCallbacks.Log(HostCallbacks.Error, LogEvents.HoldOffFailed, HostCallbacks.Token, $"Holding off the unloading of {name()} failed, so it unloads.", e);
             }
             catch
             {

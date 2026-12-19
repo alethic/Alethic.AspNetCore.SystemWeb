@@ -122,17 +122,17 @@ With it on:
 
   `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.`
 
-  The .NET Framework side's Error in the log has ASP.NET's own:
+  The .NET Framework side's Error in the log has ASP.NET's own, as its exception:
 
-  `ASP.NET could not initialize the application in AppDomain {id} (host {token}): {error}`
+  `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`
 - **An AppDomain that can't be created fails it too,** as for an application that asks for partial trust, which can't
   load the library, with an `InvalidOperationException`:
 
   `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
 
-  The .NET Framework side's Error in the log has the reason, a `SecurityException` for partial trust:
+  The .NET Framework side's Error in the log has the reason as its exception, a `SecurityException` for partial trust:
 
-  `Creating the ASP.NET AppDomain for {vp} at {pp} failed: {e}`
+  `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`
 
   For an integrated application, both messages begin `Starting the ASP.NET application for …` instead.
 - **Several applications start one after another,** as a process creates one AppDomain at a time

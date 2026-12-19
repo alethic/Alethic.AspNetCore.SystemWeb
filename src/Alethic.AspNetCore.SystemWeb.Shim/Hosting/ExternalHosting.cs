@@ -147,7 +147,7 @@ sealed class ExternalHosting : ApplicationHosting
             context.Host = null;
             try
             {
-                HostCallbacks.Log(HostCallbacks.Information, $"The ASP.NET AppDomain for {context.VirtualPath} at {context.PhysicalPath} began to unload while it was created, and was let go.");
+                HostCallbacks.Log(HostCallbacks.Information, LogEvents.LetGo, context.Token, $"The ASP.NET AppDomain for {context.VirtualPath} at {context.PhysicalPath} began to unload while it was created, and was let go.");
             }
             catch
             {
@@ -235,7 +235,7 @@ sealed class ExternalHosting : ApplicationHosting
         catch (Exception e)
         {
             // ASP.NET stops a registered ISAPIRuntime with the other objects
-            TryLog(HostCallbacks.Warning, "Unregistering the ISAPIRuntime of the ASP.NET AppDomain {0} failed: ", context, e);
+            TryLog(HostCallbacks.Warning, LogEvents.UnregisterFailed, "Unregistering the ISAPIRuntime of the ASP.NET AppDomain {0} failed.", context, e);
         }
     }
 
@@ -255,7 +255,7 @@ sealed class ExternalHosting : ApplicationHosting
         }
         catch (Exception e)
         {
-            TryLog(HostCallbacks.Error, "The ASP.NET AppDomain {0} failed to start, and starting to unload it failed too: ", context, e);
+            TryLog(HostCallbacks.Error, LogEvents.UnloadAfterFailureFailed, "The ASP.NET AppDomain {0} failed to start, and starting to unload it failed too.", context, e);
         }
     }
 
@@ -265,14 +265,14 @@ sealed class ExternalHosting : ApplicationHosting
     static bool IsGone(Exception e) => e is AppDomainUnloadedException or RemotingException;
 
     /// <summary>
-    /// Logs <paramref name="format"/>, with what the AppDomain is for in its <c>{0}</c>, followed by
-    /// <paramref name="exception"/>, throwing nothing: the message is built inside the guard.
+    /// Logs <paramref name="format"/>, with what the AppDomain is for in its <c>{0}</c>, and <paramref name="exception"/> as
+    /// its exception, throwing nothing: the message is built inside the guard.
     /// </summary>
-    static void TryLog(int level, string format, HostingContext context, Exception exception)
+    static void TryLog(int level, int eventId, string format, HostingContext context, Exception exception)
     {
         try
         {
-            HostCallbacks.Log(level, string.Format(CultureInfo.InvariantCulture, format, $"for {context.VirtualPath} at {context.PhysicalPath} (host {context.Token})") + exception);
+            HostCallbacks.Log(level, eventId, context.Token, string.Format(CultureInfo.InvariantCulture, format, $"for {context.VirtualPath} at {context.PhysicalPath} (host {context.Token})"), exception);
         }
         catch
         {

@@ -96,8 +96,8 @@ client gets 500, with an empty body. Otherwise the host aborts the connection.
 - **A file in the response** fails it the same way, with the same messages, if it has become shorter, or can't be read
   to its end, as part of it is locked, say. For a file that is gone when the response is to send it, and for any file
   of 64 KB or less, it is the .NET Framework side that finds the failure, and logs the Error instead: `The response of
-  ASP.NET AppDomain {id} (host {token}) to {path} is not whole, as part of it could not be sent: {e}`. The host then
-  adds, at Debug only, `ASP.NET could not finish its response to {Path}, ...`.
+  ASP.NET AppDomain {id} (host {token}) to {path} is not whole, as part of it could not be sent.`, with the reason as
+  its exception. The host then adds, at Debug only, `ASP.NET could not finish its response to {Path}, ...`.
 - **A `Content-Length` that the application sets** ends the response there. What comes after it is dropped, and the
   host logs the Warning `ASP.NET's response to {Path} is longer than its Content-Length says, and ends there.`
 - **A response that its client cut short** is logged at Debug only: `The response to {Path} was cut short.`

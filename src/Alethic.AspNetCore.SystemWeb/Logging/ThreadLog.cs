@@ -29,4 +29,7 @@ sealed partial class ThreadLog
     [LoggerMessage(303, LogLevel.Error, "No thread could be started to start the ASP.NET application for {VirtualPath} at {PhysicalPath} on, so requests that find no AppDomain of it are answered with 500: {Count} since the last of these lines.")]
     public partial void NoThread(Exception exception, string virtualPath, string physicalPath, int count);
 
+    [LoggerMessage(304, LogLevel.Debug, "One of the threads that run ASP.NET's requests ended by {Cause}, which came after its last call into ASP.NET had returned; nothing it was given is lost.")]
+    public partial void ThreadEnded(string cause);
+
 }

@@ -44,6 +44,8 @@ abstract class SystemWebApplication
     Stopwatch? sinceQueueFull;
     Stopwatch? sinceNoThread;
     int noThreads;
+    Stopwatch? sinceFailed;
+    int failed;
 
     // when, by the clock, a request that finds no AppDomain may have the application start in another
     readonly Stopwatch clock = Stopwatch.StartNew();
@@ -329,6 +331,45 @@ abstract class SystemWebApplication
     {
         if (IsMinuteSince(ref sinceThreadsTaken))
             Logs.Threads.ThreadsTaken(VirtualPath, PhysicalPath, Options.MaxConcurrentThreads);
+    }
+
+    /// <summary>
+    /// Says in the log what error ASP.NET answered a request with, if the application left it one: at Error once a minute at
+    /// most, with how many failed since, as an application that fails on every request would fill the log; at Debug, one that
+    /// says the request was at fault, a page that isn't there say, and one whose client has gone, which may be why, as when a
+    /// flush throws once ASP.NET has been told so.
+    /// </summary>
+    public void OnFailed(RequestState state)
+    {
+        if (state.Error == null)
+            return;
+
+        var error = new FrameworkException(state.Error);
+        var method = state.Context.Request.Method;
+        if (state.ErrorStatus < 500)
+        {
+            state.Log.RequestAtFault(error, VirtualPath, PhysicalPath, method, state.Path, state.ErrorStatus);
+            return;
+        }
+
+        if (state.HasLostClient)
+        {
+            state.Log.FailedForGoneClient(error, VirtualPath, PhysicalPath, method, state.Path);
+            return;
+        }
+
+        int count;
+        lock (stateLock)
+        {
+            count = ++failed;
+            if (sinceFailed != null && sinceFailed.Elapsed < TimeSpan.FromMinutes(1))
+                return;
+
+            sinceFailed = Stopwatch.StartNew();
+            failed = 0;
+        }
+
+        state.Log.ApplicationFailed(error, VirtualPath, PhysicalPath, method, state.Path, state.Context.Response.StatusCode, count);
     }
 
     /// <summary>

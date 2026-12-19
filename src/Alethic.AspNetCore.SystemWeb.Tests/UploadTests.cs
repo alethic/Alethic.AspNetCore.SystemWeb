@@ -369,6 +369,7 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
         // which ASP.NET sends at once, and then closes the connection: the rest is read all the same, for longer than Kestrel
         // would, as a client that still sends when the connection goes never sees the page
         const int Length = 5 * 1024 * 1024;
+        host.Log.Expect("Maximum request length exceeded");
         using var connection = await RawConnection.OpenAsync(host.Address);
         await connection.SendAsync(Head("/Upload.ashx?how=whole", "Content-Length: " + Length, close: false));
         for (var i = 0; i < 8; i++)
@@ -386,7 +387,9 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
     [Fact]
     public async Task BodyOverAspNetsLimitIsRefusedAsItIsRead()
     {
-        // 4 MB, unless httpRuntime's maxRequestLength says otherwise; of a length nobody knows before
+        // 4 MB, unless httpRuntime's maxRequestLength says otherwise; of a length nobody knows before. The host's log has the
+        // error, as ASP.NET's 500
+        host.Log.Expect("Maximum request length exceeded");
         using var request = new HttpRequestMessage(HttpMethod.Post, "/Upload.ashx?how=whole") { Content = new ByteArrayContent(new byte[5 * 1024 * 1024]) };
         request.Headers.TransferEncodingChunked = true;
         using var response = await host.Client.SendAsync(request);
@@ -426,7 +429,8 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
             await sending;
         }
 
-        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("Upload.ashx") && (entry.StartsWith("Error", StringComparison.Ordinal) || entry.StartsWith("Warning", StringComparison.Ordinal)));
+        // but for the errors of the bodies over ASP.NET's limit that other tests send it
+        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("Upload.ashx") && !entry.Contains("Maximum request length exceeded") && (entry.StartsWith("Error", StringComparison.Ordinal) || entry.StartsWith("Warning", StringComparison.Ordinal)));
     }
 
     [Theory]

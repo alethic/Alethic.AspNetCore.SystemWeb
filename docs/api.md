@@ -329,7 +329,7 @@ The rest come from a mapping, or from the first mapping of a registered applicat
     load or start the .NET Framework runtime. The machine needs .NET Framework 4.8: see
     [getting started](getting-started.md#what-you-need).
 21. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
-    start. Its error, `Bootstrap failed: {e}`, is in the log, or on standard error.
+    start. Its error, `Bootstrap failed.`, with the reason as the entry's exception, is in the log, or on standard error.
 22. **`InvalidOperationException`**, on .NET Framework, for a mapping that breaks
     [one mode per process](hosting-modes.md#one-mode-per-process): `A process starts one integrated application, once,
     and this one already has: start it again in a new process.`, `The process has started an integrated application,

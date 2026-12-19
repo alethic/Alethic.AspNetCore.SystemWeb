@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 
 using Alethic.AspNetCore.SystemWeb.Logging;
@@ -18,7 +19,8 @@ public sealed class LogCapture : ILoggerProvider
 {
 
     /// <summary>
-    /// The category of what the .NET Framework side logs, which goes through the host started last.
+    /// The category of what the .NET Framework side logs, which goes to the host of the application a line is about, and
+    /// a line about none to the host started last.
     /// </summary>
     const string FrameworkCategory = "Alethic.AspNetCore.SystemWeb.Shim";
 
@@ -33,6 +35,7 @@ public sealed class LogCapture : ILoggerProvider
     static readonly ConcurrentQueue<string> everyHosts = new ConcurrentQueue<string>();
 
     readonly ConcurrentQueue<string> entries = new ConcurrentQueue<string>();
+    readonly ConcurrentQueue<Record> records = new ConcurrentQueue<Record>();
     readonly ConcurrentQueue<string> expected = new ConcurrentQueue<string>();
 
     /// <summary>
@@ -44,6 +47,11 @@ public sealed class LogCapture : ILoggerProvider
     /// The entries so far.
     /// </summary>
     public string[] Entries => entries.ToArray();
+
+    /// <summary>
+    /// The entries so far as they were logged, for a test of more than their text.
+    /// </summary>
+    public Record[] Records => records.ToArray();
 
     /// <summary>
     /// The app ID of the application the host serves, as the host logged it when it started the application: the first, if
@@ -65,8 +73,8 @@ public sealed class LogCapture : ILoggerProvider
 
     /// <summary>
     /// The entries about the AppDomains of the application with <paramref name="appId"/>, which are named after it. From
-    /// every host's log: the .NET Framework side logs through the host started last, which, with tests running in parallel,
-    /// need not be the host of the application an entry is about.
+    /// every host's log: a line of the .NET Framework side's about an AppDomain goes to the host started last once the
+    /// host has let go of that AppDomain, which, with tests running in parallel, need not be the host of its application.
     /// </summary>
     public static string[] EntriesFor(string appId) => everyHosts.Where(entry => entry.Contains(appId + "-")).ToArray();
 
@@ -87,13 +95,14 @@ public sealed class LogCapture : ILoggerProvider
 
     /// <summary>
     /// The errors, and worse, that the host has logged and no <see cref="Expect"/> covers: its own lines, and those of the
-    /// .NET Framework side about its applications' AppDomains, whichever host they went to.
+    /// .NET Framework side about its applications, which name the application, or one of its AppDomains, whichever host they
+    /// went to; not that side's lines about no application, which go to the host started last.
     /// </summary>
     public string[] Unexpected
     {
         get
         {
-            var own = Entries.Where(e => CategoryOf(e) != FrameworkCategory);
+            var own = Records.Where(r => r.Category != FrameworkCategory || r.Values.Any(v => v.Key == "AppId")).Select(r => r.Entry);
             var framework = AppIds.SelectMany(EntriesFor).Where(e => CategoryOf(e) == FrameworkCategory);
             return own.Concat(framework).Distinct().Where(e => e.StartsWith("Error ", StringComparison.Ordinal) || e.StartsWith("Critical ", StringComparison.Ordinal)).Where(e => !expected.Any(e.Contains)).ToArray();
         }
@@ -140,6 +149,45 @@ public sealed class LogCapture : ILoggerProvider
 
     }
 
+    /// <summary>
+    /// An entry as it was logged.
+    /// </summary>
+    public sealed class Record
+    {
+
+        public Record(LogLevel level, string category, EventId eventId, string message, Exception? exception, IReadOnlyList<KeyValuePair<string, object?>> values, string entry)
+        {
+            Level = level;
+            Category = category;
+            EventId = eventId;
+            Message = message;
+            Exception = exception;
+            Values = values;
+            Entry = entry;
+        }
+
+        public LogLevel Level { get; }
+
+        public string Category { get; }
+
+        public EventId EventId { get; }
+
+        public string Message { get; }
+
+        public Exception? Exception { get; }
+
+        /// <summary>
+        /// The named values of its message, if it has any.
+        /// </summary>
+        public IReadOnlyList<KeyValuePair<string, object?>> Values { get; }
+
+        /// <summary>
+        /// Its text, as <see cref="Entries"/> has it.
+        /// </summary>
+        public string Entry { get; }
+
+    }
+
     sealed class Logger : ILogger
     {
 
@@ -160,6 +208,7 @@ public sealed class LogCapture : ILoggerProvider
         {
             var message = formatter(state, exception);
             var entry = exception == null ? $"{logLevel} {category}: {message}" : $"{logLevel} {category}: {message} {exception}";
+            capture.records.Enqueue(new Record(logLevel, category, eventId, message, exception, state as IReadOnlyList<KeyValuePair<string, object?>> ?? [], entry));
             capture.entries.Enqueue(entry);
             everyHosts.Enqueue(entry);
             if (capture.FailsOn is { } text && entry.Contains(text))
