@@ -458,7 +458,7 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
     [InlineData(200_000)]
     public async Task FileIsReadAsWhomTheApplicationImpersonates(int length)
     {
-        host.Log.Expect($" to /Impersonating{length}.ashx is not whole, as part of it could not be sent: System.UnauthorizedAccessException");
+        host.Log.Expect($" to /Impersonating{length}.ashx is not whole, as part of it could not be sent. System.UnauthorizedAccessException");
         File.WriteAllText(Path.Combine(host.SitePath, $"Impersonating{length}.ashx"), Impersonating);
         CreateFile(host, $"App_Data/secret{length}.bin", length);
         using var connection = await RawConnection.OpenAsync(host.Address);

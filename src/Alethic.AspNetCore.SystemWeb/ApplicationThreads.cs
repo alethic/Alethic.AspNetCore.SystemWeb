@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
+using Alethic.AspNetCore.SystemWeb.Interop;
+
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
@@ -199,9 +201,19 @@ static class ApplicationThreads
                 }
                 while (WaitForWork());
             }
-            catch
+            catch (Exception e)
             {
-                // an application's doing: see ApplicationThreads. There are others
+                // an application's doing, mostly: see ApplicationThreads. Said for no host in particular, as the thread is the
+                // process's, and its last request may have been any application's. Nothing may leave the thread, which would end
+                // the process
+                try
+                {
+                    HostBridge.Logs?.Threads.ThreadEnded(e is ThreadAbortException ? "a thread abort" : e is ThreadInterruptedException ? "a thread interrupt" : e.GetType().FullName!);
+                }
+                catch
+                {
+
+                }
             }
             finally
             {

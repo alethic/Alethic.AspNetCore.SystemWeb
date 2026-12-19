@@ -21,10 +21,10 @@ namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 static unsafe class HostCallbacks
 {
 
-    public const int Debug = 1;
-    public const int Information = 2;
-    public const int Warning = 3;
-    public const int Error = 4;
+    public const int Debug = NativeBridgeTable.LogDebug;
+    public const int Information = NativeBridgeTable.LogInformation;
+    public const int Warning = NativeBridgeTable.LogWarning;
+    public const int Error = NativeBridgeTable.LogError;
 
     static IntPtr readBody;
     static IntPtr flush;
@@ -38,10 +38,18 @@ static unsafe class HostCallbacks
     static IntPtr threadWaits;
 
     /// <summary>
-    /// Reads the callbacks out of the bridge table, for this AppDomain.
+    /// The host token of this AppDomain, for the lines about it that code with no token of its own logs: an ASP.NET
+    /// AppDomain's, once its <see cref="NativeHost"/> is attached; 0 in the default AppDomain, whose lines are about the
+    /// process unless they name a host themselves.
     /// </summary>
-    public static void Initialize(NativeBridgeTable* bridge)
+    public static long Token { get; private set; }
+
+    /// <summary>
+    /// Reads the callbacks out of the bridge table, for this AppDomain, and its host token, if it is an ASP.NET AppDomain.
+    /// </summary>
+    public static void Initialize(NativeBridgeTable* bridge, long token = 0)
     {
+        Token = token;
         readBody = bridge->ReadBody;
         flush = bridge->Flush;
         isClientConnected = bridge->IsClientConnected;
@@ -165,13 +173,20 @@ static unsafe class HostCallbacks
     }
 
     /// <summary>
-    /// Logs through the host's logger; to standard error before the bridge is up.
+    /// Logs through the host's logger, with <paramref name="exception"/> as the line's exception, if there is one; to standard
+    /// error before the bridge is up. See <see cref="NativeBridgeTable.Log"/>.
     /// </summary>
-    public static void Log(int level, string message)
+    /// <param name="level">One of <see cref="Debug"/> to <see cref="Error"/>.</param>
+    /// <param name="eventId">The line's event ID, one of <see cref="LogEvents"/>.</param>
+    /// <param name="token">The host token of the AppDomain the line is about, whose host's log it goes to; 0 for none.</param>
+    /// <param name="message">The line.</param>
+    /// <param name="exception">What the line reports, or <c>null</c>.</param>
+    public static void Log(int level, int eventId, long token, string message, Exception? exception = null)
     {
+        var text = exception?.ToString();
         if (log == IntPtr.Zero)
         {
-            Console.Error.WriteLine(message);
+            Console.Error.WriteLine(text == null ? message : message + Environment.NewLine + text);
             return;
         }
 
@@ -182,20 +197,21 @@ static unsafe class HostCallbacks
         finally
         {
             fixed (char* p = message)
-                ((delegate* unmanaged[Stdcall]<int, char*, int, void>)log)(level, p, message.Length);
+            fixed (char* e = text)
+                ((delegate* unmanaged[Stdcall]<int, int, long, char*, int, char*, int, void>)log)(level, eventId, token, p, message.Length, e, text?.Length ?? 0);
         }
     }
 
     /// <summary>
-    /// Logs <paramref name="text"/>, followed by <paramref name="exception"/> if there is one, throwing nothing: for a
-    /// catch in an entry point or a callback, which nothing may escape into native code. The message is built inside
-    /// the guard, out of memory included, so callers pass a literal and a reference, which allocate nothing.
+    /// <see cref="Log"/>, throwing nothing: for a catch in an entry point or a callback, which nothing may escape into native
+    /// code. Callers pass a literal and references, which allocate nothing, so what is built is built inside the guard, out of
+    /// memory included.
     /// </summary>
-    public static void TryLog(int level, string text, Exception? exception = null)
+    public static void TryLog(int level, int eventId, long token, string message, Exception? exception = null)
     {
         try
         {
-            Log(level, exception == null ? text : text + exception);
+            Log(level, eventId, token, message, exception);
         }
         catch
         {

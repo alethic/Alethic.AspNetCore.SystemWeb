@@ -117,7 +117,8 @@ two a second.
   Framework side says so once, as a Warning that begins `The .NET Framework thread pool keeps its minimum at {kept}
   worker threads, though the library asked for {wanted}`.
 - **If changing the pool's limits fails,** the .NET Framework side logs the Error `Changing the .NET Framework thread
-  pool's limits for a thread that waits for its client failed: {e}`, at most once a minute.
+  pool's limits for a thread that waits for its client failed.`, with the reason as its exception, at most once a
+  minute.
 - **The log has the pool's limits** as ASP.NET first comes up in the process, at Information: `The .NET Framework thread
   pool starts {min} worker threads and {minIo} for I/O without delay, and has at most {max} and {maxIo}, ...`. And
   whenever the library has put back a minimum that ASP.NET lowered: `ASP.NET lowered how many threads the .NET
@@ -161,10 +162,16 @@ two a second.
   in ASP.NET AppDomain {id} (host {token}), ...`. It names the request, not whatever aborted the thread.
 - **An abort that comes after its request has ended,** from a thread that watches over the request, say, strikes no
   other request. Under IIS the next request on that thread would bear it. On .NET 10, if the thread has nothing to run
-  by then, the `Thread.Abort` call waits until the thread is next used, up to 20 seconds.
+  by then, the `Thread.Abort` call waits until the thread is next used, up to 20 seconds. A late `Thread.Interrupt`,
+  which would have the next wait on the thread throw, strikes no other request either. The library cancels either as the
+  thread comes to its next request, or, on .NET Framework, the thread ends of it as it waits for one. The log says so at
+  Debug only, and names no application, as the code that asked may be any's: `A thread came into ASP.NET AppDomain {id}
+  (host {token}) with {what} still pending from before this request; ...` or `One of the threads that run ASP.NET's
+  requests ended by {Cause}, ...`. See [logging](logging.md#debug).
 - **`executionTimeout`,** in `httpRuntime`, ends a synchronous page or handler that runs too long, as under IIS: 110
   seconds by default, but not with `debug="true"`. ASP.NET looks about every 15 seconds, aborts the request's thread,
-  and answers 500 with `Request timed out.` A thread aborted as it waits for its client takes nothing else with it: the
-  application's other requests go on, in the same AppDomain.
+  and answers 500 with `Request timed out.`, which the host's log has as an application's failure, at most once a
+  minute. A thread aborted as it waits for its client takes nothing else with it: the application's other requests go
+  on, in the same AppDomain.
 
 [Troubleshooting](troubleshooting.md#requests-wait) starts from requests that wait.

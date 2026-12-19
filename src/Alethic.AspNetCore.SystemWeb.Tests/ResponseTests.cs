@@ -269,7 +269,8 @@ public sealed class ResponseTests : IClassFixture<SharedSiteFixture>
     public async Task RequestOverTheLengthLimitGetsItsErrorPage()
     {
         // over ASP.NET's default 4 MB and under Kestrel's 30 MB: ASP.NET refuses the body by its length, flushes its error
-        // page and closes the connection, as it has not read the body
+        // page and closes the connection, as it has not read the body. The host's log has the error, as ASP.NET's 500
+        host.Log.Expect("Maximum request length exceeded");
         using var client = host.CreateClient();
         var response = await client.PostAsync("/Echo.aspx", new ByteArrayContent(new byte[5 * 1024 * 1024]));
 

@@ -51,7 +51,7 @@ static class ThreadPoolProbe
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Warning, "Nothing watches whether the .NET Framework thread pool runs what is queued to it without delay: ", e);
+            HostCallbacks.TryLog(HostCallbacks.Warning, LogEvents.ProbeNotStarted, 0, "Nothing watches whether the .NET Framework thread pool runs what is queued to it without delay.", e);
         }
     }
 
@@ -90,18 +90,18 @@ static class ThreadPoolProbe
 
         var told = starved.IsDue(out var skipped);
         if (told)
-            Log(HostCallbacks.Warning, "What is queued to the .NET Framework thread pool has waited over a second for a thread: all of its threads are busy, and it adds one or two a second. What runs on it waits meanwhile: what follows an await in ASP.NET, the tasks pages start and, on a .NET Framework host, the server's own work. Do pages block, on a task's Result say? Raising how many threads the pool starts without delay, with ThreadPool.SetMinThreads in Application_Start, lets more of them run at once." + OncePerMinute.Since(skipped));
+            Log(HostCallbacks.Warning, LogEvents.ThreadPoolWaits, "What is queued to the .NET Framework thread pool has waited over a second for a thread: all of its threads are busy, and it adds one or two a second. What runs on it waits meanwhile: what follows an await in ASP.NET, the tasks pages start and, on a .NET Framework host, the server's own work. Do pages block, on a task's Result say? Raising how many threads the pool starts without delay, with ThreadPool.SetMinThreads in Application_Start, lets more of them run at once." + OncePerMinute.Since(skipped));
 
         ran.WaitOne();
         if (told)
-            Log(HostCallbacks.Information, string.Format(CultureInfo.InvariantCulture, "What was queued to the .NET Framework thread pool ran after {0:0.0} s.", (Stopwatch.GetTimestamp() - queued) / (double)Stopwatch.Frequency));
+            Log(HostCallbacks.Information, LogEvents.ThreadPoolRan, string.Format(CultureInfo.InvariantCulture, "What was queued to the .NET Framework thread pool ran after {0:0.0} s.", (Stopwatch.GetTimestamp() - queued) / (double)Stopwatch.Frequency));
     }
 
-    static void Log(int level, string message)
+    static void Log(int level, int eventId, string message)
     {
         try
         {
-            HostCallbacks.Log(level, message);
+            HostCallbacks.Log(level, eventId, 0, message);
         }
         catch
         {

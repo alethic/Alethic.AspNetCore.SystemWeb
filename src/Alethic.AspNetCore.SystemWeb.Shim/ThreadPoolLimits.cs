@@ -75,9 +75,10 @@ static class ThreadPoolLimits
     /// that; and at Information what ASP.NET lowered that had to be put back.
     /// </summary>
     /// <param name="start">What has ASP.NET come up.</param>
+    /// <param name="token">The host token of what ASP.NET comes up for, in whose host's log the limits go.</param>
     /// <param name="virtualPath">The virtual path of the application ASP.NET comes up for, which the log names.</param>
     /// <param name="physicalPath">And its physical path.</param>
-    public static int KeepMinimum(Func<int> start, string virtualPath, string physicalPath)
+    public static int KeepMinimum(Func<int> start, long token, string virtualPath, string physicalPath)
     {
         int kept;
         lock (limitsLock)
@@ -111,7 +112,7 @@ static class ThreadPoolLimits
             }
 
             if (up)
-                LogLimits(lowered, loweredPorts, virtualPath, physicalPath);
+                LogLimits(lowered, loweredPorts, token, virtualPath, physicalPath);
 
             if (wanted != 0)
                 LogRefused(wanted, pinned);
@@ -155,7 +156,7 @@ static class ThreadPoolLimits
     /// Logs the limits the pool has once ASP.NET has come up for an application, and what it had to have put back of them.
     /// Throws nothing.
     /// </summary>
-    static void LogLimits(int lowered, int loweredPorts, string virtualPath, string physicalPath)
+    static void LogLimits(int lowered, int loweredPorts, long token, string virtualPath, string physicalPath)
     {
         try
         {
@@ -164,11 +165,11 @@ static class ThreadPoolLimits
             if (lowered != 0 || loweredPorts != 0)
             {
                 var to = lowered == 0 ? $"{loweredPorts} for I/O" : loweredPorts == 0 ? $"{lowered} worker threads" : $"{lowered} worker threads and {loweredPorts} for I/O";
-                HostCallbacks.Log(HostCallbacks.Information, $"ASP.NET lowered how many threads the .NET Framework thread pool starts without delay to {to} as it came up for {virtualPath} at {physicalPath}; it is back at {min} worker threads and {minIo} for I/O.");
+                HostCallbacks.Log(HostCallbacks.Information, LogEvents.MinimumPutBack, token, $"ASP.NET lowered how many threads the .NET Framework thread pool starts without delay to {to} as it came up for {virtualPath} at {physicalPath}; it is back at {min} worker threads and {minIo} for I/O.");
             }
 
             var first = Interlocked.Exchange(ref limitsLogged, 1) == 0;
-            HostCallbacks.Log(first ? HostCallbacks.Information : HostCallbacks.Debug, $"The .NET Framework thread pool starts {min} worker threads and {minIo} for I/O without delay, and has at most {max} and {maxIo}, as it stands once ASP.NET has come up for {virtualPath} at {physicalPath}.");
+            HostCallbacks.Log(first ? HostCallbacks.Information : HostCallbacks.Debug, LogEvents.ThreadPoolLimits, token, $"The .NET Framework thread pool starts {min} worker threads and {minIo} for I/O without delay, and has at most {max} and {maxIo}, as it stands once ASP.NET has come up for {virtualPath} at {physicalPath}.");
         }
         catch
         {
@@ -187,7 +188,7 @@ static class ThreadPoolLimits
                 return;
 
             ThreadPool.GetMaxThreads(out var max, out _);
-            HostCallbacks.Log(HostCallbacks.Warning, $"The .NET Framework thread pool keeps its minimum at {kept} worker threads, though the library asked for {wanted}, its maximum being {max}: a minimum forced on the pool does that, by ThreadPool_ForceMinWorkerThreads say, or a maximum that can't be raised. The library can then make no room beyond that minimum for threads that wait for their clients: should more wait, what else runs on the pool waits for it to add threads, one or two a second, on a .NET Framework host the server's own work too.");
+            HostCallbacks.Log(HostCallbacks.Warning, LogEvents.MinimumKeptLower, 0, $"The .NET Framework thread pool keeps its minimum at {kept} worker threads, though the library asked for {wanted}, its maximum being {max}: a minimum forced on the pool does that, by ThreadPool_ForceMinWorkerThreads say, or a maximum that can't be raised. The library can then make no room beyond that minimum for threads that wait for their clients: should more wait, what else runs on the pool waits for it to add threads, one or two a second, on a .NET Framework host the server's own work too.");
         }
         catch
         {
@@ -202,7 +203,7 @@ static class ThreadPoolLimits
     {
         try
         {
-            HostCallbacks.Log(HostCallbacks.Warning, $"{waiting} of the .NET Framework thread pool's threads wait for their clients at once, more than the {MostWaiting} the pool is given room for: what runs on the pool next waits for it to add threads, one or two a second, on a .NET Framework host the server's own work too. Are many clients slow, or gone without closing?{OncePerMinute.Since(skipped)}");
+            HostCallbacks.Log(HostCallbacks.Warning, LogEvents.TooManyWaiting, 0, $"{waiting} of the .NET Framework thread pool's threads wait for their clients at once, more than the {MostWaiting} the pool is given room for: what runs on the pool next waits for it to add threads, one or two a second, on a .NET Framework host the server's own work too. Are many clients slow, or gone without closing?{OncePerMinute.Since(skipped)}");
         }
         catch
         {

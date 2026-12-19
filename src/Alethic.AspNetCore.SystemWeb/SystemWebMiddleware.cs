@@ -150,6 +150,7 @@ sealed class SystemWebMiddleware
             // ASP.NET may finish after ProcessRequest returns; the end of the request completes the response
             await writing;
             state.Free();
+            application.OnFailed(state);
             response.ThrowIfCut();
             readOn = body is { IsLeft: true } && await response.TryCompleteAsync();
         }

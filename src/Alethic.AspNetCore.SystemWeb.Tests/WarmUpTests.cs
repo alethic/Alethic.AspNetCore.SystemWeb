@@ -204,6 +204,9 @@ public sealed class WarmUpTests : OverlappedTests
         await using var host = await StartAsync();
         Write("Global.asax", $"<%@ Application Language=\"C#\" %><script runat=\"server\">{HidesTheServer}</script>");
         await TheNewOneTakesOverAsync();
+
+        // though the host's log says so, of a client's request, as for any error ASP.NET answers with
+        host.Log.Expect("failed on GET /start/, and answered 200");
         Assert.Equal("started", await host.Client.GetStringAsync("/start/"));
     }
 

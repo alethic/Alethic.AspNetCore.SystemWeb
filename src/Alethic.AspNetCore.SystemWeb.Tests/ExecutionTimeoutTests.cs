@@ -86,6 +86,8 @@ public sealed class ExecutionTimeoutTests
             app.MapSystemWeb("/", site);
         });
 
+        // which the host's log has as the application's failure, as ASP.NET answers with 500
+        host.Log.Expect("Request timed out.");
         var appDomain = Lines.Get(await host.Client.GetStringAsync("/Echo.aspx"), "appDomain");
         using var reader = await RawConnection.OpenAsync(host.Address, slow: true);
         await reader.SendAsync("GET /Wait.ashx HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");

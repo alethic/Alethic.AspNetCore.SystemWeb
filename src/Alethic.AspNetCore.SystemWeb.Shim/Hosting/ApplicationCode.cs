@@ -187,7 +187,7 @@ static class ApplicationCode
         }
         catch (Exception e)
         {
-            HostCallbacks.TryLog(HostCallbacks.Debug, "Something an AppDomain compiled before it unloaded stays in Temporary ASP.NET Files: ", e);
+            HostCallbacks.TryLog(HostCallbacks.Debug, LogEvents.CompiledKept, HostCallbacks.Token, "Something an AppDomain compiled before it unloaded stays in Temporary ASP.NET Files.", e);
         }
     }
 

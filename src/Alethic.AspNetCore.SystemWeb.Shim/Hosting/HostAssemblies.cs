@@ -23,12 +23,13 @@ static class HostAssemblies
     /// when the assemblies change. What <see cref="BuildManager.AddReferencedAssembly"/> and
     /// <see cref="BuildManager.AddCompilationDependency"/> do, which ASP.NET takes only from such a method.
     /// </summary>
-    public static void Reference()
+    /// <param name="token">The host token of the integrated application, which its lines are about.</param>
+    public static void Reference(long token)
     {
         var files = Files().ToArray();
 
         var references = (HashSet<Assembly>)Internals.Field(typeof(BuildManager), "s_dynamicallyAddedReferencedAssembly").GetValue(null);
-        foreach (var assembly in files.Select(Load))
+        foreach (var assembly in files.Select(file => Load(file, token)))
             if (assembly != null)
                 references.Add(assembly);
 
@@ -49,7 +50,7 @@ static class HostAssemblies
     /// Loads an assembly by its name, as the application's own references to it do. <c>null</c> for a file that has none,
     /// a native library say, and for one that doesn't load, which is logged: whatever needs it says so itself.
     /// </summary>
-    static Assembly? Load(FileInfo file)
+    static Assembly? Load(FileInfo file, long token)
     {
         AssemblyName name;
         try
@@ -70,7 +71,7 @@ static class HostAssemblies
             // the message built inside the guard, out of memory included
             try
             {
-                HostCallbacks.Log(HostCallbacks.Warning, $"{file.Name}, in the host's folder, does not load, so the application's pages can't use it: {e}");
+                HostCallbacks.Log(HostCallbacks.Warning, LogEvents.HostAssemblyNotLoaded, token, $"{file.Name}, in the host's folder, does not load, so the application's pages can't use it.", e);
             }
             catch
             {

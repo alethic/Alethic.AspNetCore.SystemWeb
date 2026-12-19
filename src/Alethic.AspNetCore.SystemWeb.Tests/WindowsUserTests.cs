@@ -168,7 +168,7 @@ public sealed class WindowsUserTests
     public async Task FileGoesOutOnlyIfTheImpersonatedAccountMayReadIt()
     {
         await using var host = await StartAsync(open: true);
-        host.Log.Expect(" to /Download.ashx is not whole, as part of it could not be sent: System.UnauthorizedAccessException");
+        host.Log.Expect(" to /Download.ashx is not whole, as part of it could not be sent. System.UnauthorizedAccessException");
         var content = new string('x', 200000);
         var file = new FileInfo(Path.Combine(host.SitePath, "App_Data", "file.txt"));
         File.WriteAllText(file.FullName, content);
