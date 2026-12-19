@@ -271,7 +271,7 @@ sealed class SystemWebMiddleware
 
                 try
                 {
-                    var result = await ApplicationThreads.RunAsync(() => Call(slot, buffer, length, state.Id), onNewThread: failure != null);
+                    var result = await ApplicationThreads.RunAsync(() => Call(slot, buffer, length, state), onNewThread: failure != null);
                     if (result != 0)
                         return result;
 
@@ -312,10 +312,23 @@ sealed class SystemWebMiddleware
         return -1;
     }
 
-    unsafe int Call(HostSlot slot, byte[] buffer, int length, long id)
+    /// <summary>
+    /// Calls into the AppDomain, on the thread that is to run the request there. For the tests, it compares that thread before
+    /// and after: see <see cref="ThreadSnapshot.CompareEveryCall"/>.
+    /// </summary>
+    unsafe int Call(HostSlot slot, byte[] buffer, int length, RequestState state)
     {
-        fixed (byte* p = buffer)
-            return warming == null ? slot.ProcessRequest(p, length, id) : slot.WarmUp(p, length, id);
+        var before = ThreadSnapshot.TakeForCall();
+        try
+        {
+            fixed (byte* p = buffer)
+                return warming == null ? slot.ProcessRequest(p, length, state.Id) : slot.WarmUp(p, length, state.Id);
+        }
+        finally
+        {
+            if (before?.ChangesIn(ThreadSnapshot.Take()) is { } changes)
+                application.Logs.Threads.ThreadChanged(application.VirtualPath, state.Path, changes);
+        }
     }
 
     /// <summary>

@@ -135,13 +135,20 @@ two a second.
 
 - **What it starts with:** a thread with no name, `Normal` priority, in the background, that impersonates nobody, with
   nothing in its context.
-- **What is put back:** after each request, and after the application's start-up code, the library restores the
-  thread's impersonation, name, priority and background flag. A page that impersonates a user and forgets to undo it
-  doesn't have the next request run as that user. If undoing an impersonation fails, the process ends: the .NET
-  Framework side logs the Error `A thread that an ASP.NET application has run on, in AppDomain {name}, can't stop
-  impersonating (error {code}), so the process ends.`, if it can, and `Environment.FailFast` writes its message to the
-  Windows Application event log.
-- **ASP.NET sees to the rest,** the culture and `Thread.CurrentPrincipal`, as ever.
+- **What is put back:** after each request, and after the application's start-up code, the library restores the thread's
+  impersonation, name, priority and background flag, its culture and UI culture, Windows' locale for it, and its
+  `SynchronizationContext`. A page that impersonates a user and forgets to undo it doesn't have the next request run as
+  that user. A culture that the application's `Init` sets, which ASP.NET leaves on the thread, stays with the request
+  for which ASP.NET made that `HttpApplication`, not the next, which may be another application's. A thread with no
+  culture of its own has its AppDomain's default, which `Application_Start` can set with
+  `CultureInfo.DefaultThreadCurrentCulture`: the next request has that default, though the request that started the
+  application goes on with the culture it had, as ASP.NET puts that back. If undoing an impersonation fails, the process
+  ends: the .NET Framework side logs the Error `A thread that an ASP.NET application has run on, in AppDomain {name},
+  can't stop impersonating (error {code}), so the process ends.`, if it can, and `Environment.FailFast` writes its
+  message to the Windows Application event log.
+- **ASP.NET sees to the rest,** `Thread.CurrentPrincipal`, as ever, though only one that a page sets. One that `Init` or
+  `Application_Start` sets lives in the call's `ExecutionContext`, which the runtime discards as a call into the
+  application's AppDomain returns.
 
 ## Whose context a page runs in
 

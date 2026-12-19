@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -18,6 +19,12 @@ readonly struct ApplicationThread
 
     static readonly FieldInfo? nameField = typeof(Thread).GetField("m_Name", BindingFlags.NonPublic | BindingFlags.Instance);
 
+    // The thread's own cultures, null for none, as a new thread has: it then has its AppDomain's default,
+    // CultureInfo.DefaultThreadCurrentCulture's or else the user's. The setter takes no null, and one given the culture the
+    // thread read would keep that culture whatever the default became
+    static readonly FieldInfo? cultureField = typeof(Thread).GetField("m_CurrentCulture", BindingFlags.NonPublic | BindingFlags.Instance);
+    static readonly FieldInfo? uiCultureField = typeof(Thread).GetField("m_CurrentUICulture", BindingFlags.NonPublic | BindingFlags.Instance);
+
     // so that a wait for it ends at once: see CancelInterrupt
     static readonly ManualResetEvent alwaysSet = new ManualResetEvent(true);
 
@@ -36,10 +43,25 @@ readonly struct ApplicationThread
     [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
     static extern bool RevertToSelf();
 
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern int GetThreadLocale();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern bool SetThreadLocale(int locale);
+
     readonly Thread thread;
     readonly string? name;
     readonly ThreadPriority priority;
     readonly bool isBackground;
+    readonly CultureInfo? culture;
+    readonly CultureInfo? uiCulture;
+
+    // Windows', which setting the culture sets too
+    readonly int locale;
+
+    // ASP.NET's own, which has what follows a page's await go on in the request, comes and goes with each request; but where
+    // the thread had none, ASP.NET leaves a plain one behind
+    readonly SynchronizationContext? synchronizationContext;
 
     // of whom the host impersonates; 0 for nobody
     readonly IntPtr token;
@@ -50,6 +72,10 @@ readonly struct ApplicationThread
         name = thread.Name;
         priority = thread.Priority;
         isBackground = thread.IsBackground;
+        culture = (CultureInfo?)cultureField?.GetValue(thread);
+        uiCulture = (CultureInfo?)uiCultureField?.GetValue(thread);
+        locale = GetThreadLocale();
+        synchronizationContext = SynchronizationContext.Current;
         if (!OpenThreadToken(GetCurrentThread(), TokenAccessLevels.Impersonate, true, out token))
             token = IntPtr.Zero;
 
@@ -120,8 +146,10 @@ readonly struct ApplicationThread
     }
 
     /// <summary>
-    /// For the <c>finally</c> of an entry point: has the thread be as it was. ASP.NET sees to the culture and the principal
-    /// itself. Throws nothing.
+    /// For the <c>finally</c> of an entry point: has the thread be as it was. ASP.NET puts back the principal itself, but not a
+    /// culture that the application's <c>Init</c> sets as ASP.NET makes it an <c>HttpApplication</c>; and one that a request
+    /// sets, it puts back as the culture it read, which on a thread with none of its own is its AppDomain's default of the
+    /// moment, from then on. Throws nothing.
     /// </summary>
     public void Leave()
     {
@@ -136,6 +164,33 @@ readonly struct ApplicationThread
                 StopImpersonating();
 
             CloseHandle(token);
+        }
+
+        try
+        {
+            if (SynchronizationContext.Current != synchronizationContext)
+                SynchronizationContext.SetSynchronizationContext(synchronizationContext);
+        }
+        catch
+        {
+            // as it is, then
+        }
+
+        try
+        {
+            // the fields themselves, none included, where the call has changed them
+            if (cultureField != null && !ReferenceEquals(cultureField.GetValue(thread), culture))
+                cultureField.SetValue(thread, culture);
+
+            if (uiCultureField != null && !ReferenceEquals(uiCultureField.GetValue(thread), uiCulture))
+                uiCultureField.SetValue(thread, uiCulture);
+
+            if (GetThreadLocale() != locale)
+                SetThreadLocale(locale);
+        }
+        catch
+        {
+            // as it is, then
         }
 
         try
