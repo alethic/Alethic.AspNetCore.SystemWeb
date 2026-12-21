@@ -5,8 +5,8 @@ using System.IO;
 namespace Alethic.AspNetCore.SystemWeb.Tests;
 
 /// <summary>
-/// Compiles .NET Framework assemblies for a host or a site's <c>bin</c>, with the compiler that comes with .NET
-/// Framework, which ASP.NET compiles pages with.
+/// Compiles .NET Framework assemblies for a site's <c>bin</c>, with the compiler that comes with .NET Framework, which
+/// ASP.NET compiles pages with.
 /// </summary>
 static class Compiler
 {

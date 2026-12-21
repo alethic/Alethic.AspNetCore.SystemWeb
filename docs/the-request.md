@@ -182,9 +182,9 @@ application needs.
 
 ## Context and threads
 
-A page runs in its request's context. It runs as whatever account the host's middleware impersonates, and an integrated
-application's page (.NET Framework only) also sees the host request's `AsyncLocal` values. The application's start-up
-runs in no request's context. [Threads](threads.md#whose-context-a-page-runs-in) has the details.
+A page runs in its request's context, as whatever account the host's middleware impersonates, but without the host
+request's `AsyncLocal` values, such as `Activity.Current`. The application's start-up runs in no request's context.
+[Threads](threads.md#whose-context-a-page-runs-in) has the details.
 
 ## Application state, session and cache
 

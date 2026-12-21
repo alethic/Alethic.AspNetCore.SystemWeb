@@ -22,8 +22,7 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// and the AppDomain is released (unregistered) only once the calls already under way have returned. ASP.NET goes on
 /// without that if it takes too long, and then <see cref="LastCall"/> has it wait before it unloads the AppDomain. Until it
 /// is stopped the AppDomain serves, as under IIS. ASP.NET stops only registered objects, and this one registers only once
-/// <see cref="Attach"/> has wired it to the host. <see cref="IntegratedHosting"/> puts one in the default AppDomain, which
-/// never unloads; the rest is the same there, as ASP.NET ends the application the same way.
+/// <see cref="Attach"/> has wired it to the host.
 /// </remarks>
 public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
 {
@@ -49,7 +48,6 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     LastCall? lastCall;
     bool ignoresFileChanges;
     bool cannotOverlap;
-    bool unloads;
     long token;
     volatile bool stopping;
     int stopped;
@@ -136,18 +134,11 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     /// </summary>
     /// <param name="bridgeAddress">The address of the bridge table.</param>
     /// <param name="hostTableAddress">The address of the host table.</param>
-    /// <param name="unloads">
-    /// Whether this AppDomain unloads when the application ends, which tells the host it has. The default AppDomain
-    /// doesn't: <see cref="IntegratedHosting"/> tells the host then.
-    /// </param>
-    public int Attach(long bridgeAddress, long hostTableAddress, bool unloads)
+    public int Attach(long bridgeAddress, long hostTableAddress)
     {
         var table = (NativeHostTable*)hostTableAddress;
         token = table->Token;
-        this.unloads = unloads;
-
-        // the default AppDomain, which an integrated application has, keeps its own: its lines are the process's
-        HostCallbacks.Initialize((NativeBridgeTable*)bridgeAddress, unloads ? token : 0);
+        HostCallbacks.Initialize((NativeBridgeTable*)bridgeAddress, token);
 
         processRequest = ProcessRequest;
         warmUp = WarmUp;
@@ -164,21 +155,18 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         table->RequestQueueLimit = ReadRequestQueueLimit();
 
         // the last thing this AppDomain says: after this the host may free what it keeps for it
-        if (unloads)
+        var unloadedToken = token;
+        AppDomain.CurrentDomain.DomainUnload += (s, e) =>
         {
-            var unloadedToken = token;
-            AppDomain.CurrentDomain.DomainUnload += (s, e) =>
+            try
             {
-                try
-                {
-                    HostCallbacks.HostUnloaded(unloadedToken);
-                }
-                catch
-                {
+                HostCallbacks.HostUnloaded(unloadedToken);
+            }
+            catch
+            {
 
-                }
-            };
-        }
+            }
+        };
 
         HostCallbacks.Log(HostCallbacks.Information, LogEvents.AppDomainUp, token, $"ASP.NET AppDomain {HttpRuntime.AppDomainId} up for {HttpRuntime.AppDomainAppVirtualPath} (host {token}){(ignoresFileChanges ? "; it ignores changes to its files" : "")}");
         if (cannotOverlap)
@@ -191,16 +179,13 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             HostCallbacks.Log(HostCallbacks.Error, LogEvents.NotInitialized, token, $"ASP.NET could not initialize the application in AppDomain {HttpRuntime.AppDomainId} (host {token}).", error);
 
         // from here on ASP.NET's last step waits for this object to be stopped, which it is only once it is registered
-        if (unloads)
+        try
         {
-            try
-            {
-                lastCall = new LastCall();
-            }
-            catch (Exception e)
-            {
-                HostCallbacks.Log(HostCallbacks.Warning, LogEvents.NoLastCall, token, $"ASP.NET may unload AppDomain {HttpRuntime.AppDomainId} (host {token}) before a request has left it that takes longer than its shutdownTimeout.", e);
-            }
+            lastCall = new LastCall();
+        }
+        catch (Exception e)
+        {
+            HostCallbacks.Log(HostCallbacks.Warning, LogEvents.NoLastCall, token, $"ASP.NET may unload AppDomain {HttpRuntime.AppDomainId} (host {token}) before a request has left it that takes longer than its shutdownTimeout.", e);
         }
 
         // last, so that ASP.NET stops this object only with its callbacks wired
@@ -571,13 +556,9 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     {
         try
         {
-            string then;
-            if (!unloads)
-                then = "ASP.NET ends the integrated application once its requests have ended.";
-            else if (lastCall != null)
-                then = "It unloads once they have returned, however long that takes.";
-            else
-                then = "Nothing holds its unloading back until they have returned, as was logged when it came up, so ASP.NET may unload it while one is still in it, which ends the process.";
+            var then = lastCall != null
+                ? "It unloads once they have returned, however long that takes."
+                : "Nothing holds its unloading back until they have returned, as was logged when it came up, so ASP.NET may unload it while one is still in it, which ends the process.";
 
             HostCallbacks.Log(HostCallbacks.Warning, LogEvents.ShutdownTimeout, token, $"ASP.NET's shutdownTimeout has run out with {active} call(s) of the host's still running in {Name}, for {HttpRuntime.AppDomainAppVirtualPath} at {HttpRuntime.AppDomainAppPath}. {then}");
         }

@@ -6,9 +6,9 @@ using System.Web;
 namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 
 /// <summary>
-/// What hosting an application needs of System.Web, and of the runtime, that they don't make public, by reflection: the
-/// .NET Framework 4.8 they are in no longer changes. Throws for a member that isn't there, as nothing can do without it.
-/// What only some better knowledge depends on, <see cref="HostingInternals"/> reads instead.
+/// What hosting an application needs of System.Web that it doesn't make public, by reflection: the .NET Framework 4.8 it
+/// is in no longer changes. Throws for a member that isn't there, as nothing can do without it. What only some better
+/// knowledge depends on, <see cref="HostingInternals"/> reads instead.
 /// </summary>
 static class Internals
 {

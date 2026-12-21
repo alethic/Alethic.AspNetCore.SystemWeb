@@ -230,48 +230,6 @@ public sealed class MappingTests
         }
     }
 
-#if !NET
-    [Fact]
-    public async Task IntegratedApplicationServesPathThatIsNotCanonicalInPlaceToo()
-    {
-        var site = SiteHost.CopySite();
-        try
-        {
-            await using var process = await IntegratedSiteProcess.StartAsync(site);
-            var address = process.Client.BaseAddress!;
-
-            foreach (var target in new[] { "//folder/index.html", "/folder%5Cindex.html", "/x%2F..%5Cfolder//" })
-            {
-                var file = await RawHttp.GetAsync(address, target);
-                Assert.Equal(200, file.Status);
-                Assert.Contains("folder-index-marker", Encoding.UTF8.GetString(file.Body));
-            }
-
-            var page = await RawHttp.SendAsync(address, "POST", "/folder%5C..%5CEcho.aspx//extra?a=1", "alpha=1");
-            var text = Encoding.UTF8.GetString(page.Body);
-            Assert.Equal(200, page.Status);
-            Assert.Equal("POST", Lines.Get(text, "method"));
-            Assert.Equal("/Echo.aspx/extra", Lines.Get(text, "path"));
-            Assert.Equal("/Echo.aspx", Lines.Get(text, "filePath"));
-            Assert.Equal("/extra", Lines.Get(text, "pathInfo"));
-            Assert.Equal("/Echo.aspx/extra?a=1", Lines.Get(text, "rawUrl"));
-            Assert.Equal("alpha=1", Lines.Get(text, "body"));
-
-            Assert.Equal(404, (await RawHttp.GetAsync(address, "/folder%5C..%5Cbin/secret.txt")).Status);
-            Assert.Equal(400, (await RawHttp.GetAsync(address, "/..%5Cfolder/")).Status);
-
-            var redirect = await RawHttp.GetAsync(address, "//folder?x=1");
-            Assert.Equal(301, redirect.Status);
-            Assert.Equal("/folder/?x=1", redirect.Headers["Location"]);
-        }
-        finally
-        {
-            SiteHost.Delete(site);
-        }
-    }
-
-#endif
-
     /// <summary>
     /// A folder's <c>web.config</c> that lets no one in.
     /// </summary>

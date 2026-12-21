@@ -20,8 +20,7 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
 ## The two assemblies
 
 - **`Alethic.AspNetCore.SystemWeb`** (net48 and net10.0) is the host side: `AddSystemWeb`,
-  `AddSystemWebApplication`, `MapSystemWeb`, `MapSystemWebApplication`, on .NET Framework
-  `AddIntegratedSystemWebApplication` and `MapIntegratedSystemWeb`, the middleware, and the bridge.
+  `AddSystemWebApplication`, `MapSystemWeb`, `MapSystemWebApplication`, the middleware, and the bridge.
   It depends on Kestrel 2.3 on .NET Framework and on the ASP.NET Core shared framework on .NET 10.
 - **`Alethic.AspNetCore.SystemWeb.Shim`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the
   default AppDomain, and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced.
@@ -38,8 +37,7 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
   looks for a dependency by name in the application's `bin`, among the application's own versions, and would find the
   wrong one or none. Earlier versions copied it into `bin`, and a copy may still be there. Each AppDomain runs the one
   in `systemweb` all the same, but a lookup by name finds the copy, before anyone is asked. So what System.Web keeps by
-  its name, the type of a module, goes by an alias only the running build answers to (`OwnAssembly`). If an integrated
-  application's host has a copy in its own folder, the pages don't compile, as ASP.NET references both.
+  its name, the type of a module, goes by an alias only the running build answers to (`OwnAssembly`).
 - **Both are strong-named**, like every assembly in the repository, with the checked-in `Alethic.AspNetCore.SystemWeb.snk`. Each
   AppDomain that loads `Alethic.AspNetCore.SystemWeb.Shim`, the default one and each ASP.NET one, answers a lookup by name for it
   with an `AssemblyResolve` handler, only for the same name, version and public key token, or for its alias, so two
@@ -77,15 +75,15 @@ native memory and puts the host's callbacks in it. Then it calls `NativeEntry.Bo
 - **On .NET Framework**, by loading the assembly into the host's own default AppDomain and calling it.
 
 `Bootstrap` puts its entry points in the table: `CreateHost` and `StopHost`. `CreateHost` is told which way to host the
-application, a `HostingMode`, and runs that way's pipeline (below). An external application's creates an ASP.NET
-AppDomain with `ApplicationManager.CreateObject`, under the application's app ID (below). `CreateObject` creates an
-AppDomain only around an object of a type the new AppDomain looks up by name, and an ASP.NET AppDomain looks only in the
-GAC, the application's `bin` and its codegen folder. So the AppDomain is created around a
-`System.Web.Hosting.ISAPIRuntime`, the object IIS's classic mode creates in every ASP.NET AppDomain, and the library's
-`NativeHost` is then created in it with `AppDomain.CreateInstanceFromAndUnwrap`, from the file the default AppDomain
-loaded. A static constructor first gives the AppDomain an `AssemblyResolve` handler for the library. Remoting's calls on
-the `NativeHost` find their methods through the object itself and need none, but anything else that looks the library up
-by name, the application's own reflection say, finds it there.
+application, a `HostingMode`, and runs that way's pipeline (below). The pipeline creates an ASP.NET AppDomain with
+`ApplicationManager.CreateObject`, under the application's app ID (below). `CreateObject` creates an AppDomain only
+around an object of a type the new AppDomain looks up by name, and an ASP.NET AppDomain looks only in the GAC, the
+application's `bin` and its codegen folder. So the AppDomain is created around a `System.Web.Hosting.ISAPIRuntime`, the
+object IIS's classic mode creates in every ASP.NET AppDomain, and the library's `NativeHost` is then created in it with
+`AppDomain.CreateInstanceFromAndUnwrap`, from the file the default AppDomain loaded. A static constructor first gives
+the AppDomain an `AssemblyResolve` handler for the library. Remoting's calls on the `NativeHost` find their methods
+through the object itself and need none, but anything else that looks the library up by name, the application's own
+reflection say, finds it there.
 
 The `NativeHost` then publishes `ProcessRequest`, `WarmUp` and `Release`. Those are function pointers made from
 delegates created *in that AppDomain*, and in .NET Framework such a pointer belongs to its delegate's AppDomain, so
@@ -130,16 +128,16 @@ same folder and path afterwards gets it again.
 
 ### The ways to host
 
-What the ways to host an application have in common is large, and what sets them apart is which AppDomain it is, how
-ASP.NET comes up there, and what ends it. So each is a list of steps, some its own and some shared, in a class deriving
-from `Hosting/ApplicationHosting.cs` on the .NET Framework side, which runs them:
+What the ways to host an application have in common is large, and what sets them apart is what ends the AppDomain, and
+when. So each is a list of steps, some its own and some shared, in a class deriving from `Hosting/ApplicationHosting.cs`
+on the .NET Framework side, which runs them. All three are in one class, `ExternalHosting`, which is given the step
+that sets each apart:
 
 | `HostingMode` | Steps |
 | --- | --- |
 | `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `KeepMinimumOfThreads`, `CreateAppDomain`, `EnterAppDomain`, `HeedFileChanges`, `Attach` |
 | `ExternalUnwatched` | the same, with `IgnoreFileChanges` for `HeedFileChanges` |
 | `ExternalOverlapped` | the same, with `AskBeforeUnloading` for `HeedFileChanges` |
-| `Integrated` | `ClaimAppDomain`, `IdentifyApplication`, `ApplyConfiguration`, `KeepMinimumOfThreads`, `InitializeHosting`, `IgnoreFileChanges`, `Attach` |
 
 As with ASP.NET Core's middleware, each step is around the ones after it, which it runs by calling `next`. So
 `OneAtATime` holds its lock until the rest is done, `CreateAppDomain` unloads its AppDomain if anything after it fails,
@@ -148,9 +146,9 @@ what comes out is a `NativeHost` in the application's AppDomain, attached to the
 requests and stopping alike, is the same code for all.
 
 The host side is split the same way. `SystemWebApplication` starts an application, finds each request its AppDomain,
-holds off after a failure, and stops it; `ExternalApplication` and `IntegratedApplication`, which derive from it, say
-where an AppDomain comes from and what follows when it goes; and `OverlappedApplication`, an external one, has the next
-AppDomain take over before the last goes.
+holds off after a failure, and stops it; `ExternalApplication`, which derives from it, says where an AppDomain comes
+from and what follows when it goes; and `OverlappedApplication`, which derives from that, has the next AppDomain take
+over before the last goes.
 
 ## A request
 
@@ -402,10 +400,10 @@ starts with the pipeline, which that is there to wait for. On any others it woul
 
 A thread of the library's is there at once. One with nothing to run waits 20 seconds for something, and the last to
 begin waiting goes first, so there are about as many as the last while has needed. They are the process's, for all its
-applications. What runs on one has the execution context of whoever asked for that: so a page of an integrated
-application finds what the host's middleware has put in an `AsyncLocal`, `Activity.Current` say, and any page runs as
-whom the host impersonates. Only an application starts in no context, as it is not to start as the user whose request
-happens to be the first.
+applications. What runs on one has the execution context of whoever asked for that: so a page runs as whom the host
+impersonates, though what that context has in an `AsyncLocal` or in the logical call context stays in the host's
+AppDomain. Only an application starts in no context, as it is not to start as the user whose request happens to be the
+first.
 
 How many requests may hold a thread at once is counted for each AppDomain (`HostSlot.TakeThreadAsync`), up to
 `MaxConcurrentThreads`. The other requests wait without a thread, and if the AppDomain begins to unload before it is
@@ -587,8 +585,8 @@ is over, which may be after the timeout.
 
 ## Overlapped recycling
 
-With `SystemWebRecycling.Overlapped` an external application runs under `ExternalOverlapped`: an AppDomain that ASP.NET
-has decided to unload serves until another has taken over.
+With `SystemWebRecycling.Overlapped` an application runs under `ExternalOverlapped`: an AppDomain that ASP.NET has
+decided to unload serves until another has taken over.
 
 **Holding the old one.** ASP.NET ends an AppDomain in two parts. First it waits for changes to settle, and takes the
 AppDomain out of ApplicationManager's table, which frees the app ID for another. Then, in a work item, it stops the
@@ -694,8 +692,8 @@ is still at another application's AppDomain, which the old one can't be holding 
 
 ## Not recycling
 
-With `SystemWebRecycling.Never` an external application runs under `ExternalUnwatched`: once its AppDomain is up, and
-before its first request, `IgnoreFileChanges` has ASP.NET stop watching its files. ASP.NET has a setting for that,
+With `SystemWebRecycling.Never` an application runs under `ExternalUnwatched`: once its AppDomain is up, and before
+its first request, `IgnoreFileChanges` has ASP.NET stop watching its files. ASP.NET has a setting for that,
 `<httpRuntime fcnMode="Disabled">`, but it is `web.config`'s: `ApplicationManager` can be given one too, only through
 its internal methods, and one in `web.config` wins over it. So `FileChanges` does in the new AppDomain what the setting
 would have done from the start, by reflection. It stops `HttpRuntime`'s `FileChangesMonitor`, which waits out a change
@@ -748,50 +746,6 @@ the application that request was given, which doesn't have the module. And it gi
 alias of its assembly (see The two assemblies), as ASP.NET looks the type up by name for every instance of the
 application.
 
-## Integrated applications
-
-All of the above is how external applications run. An integrated one, which only a .NET Framework host can have, runs in
-the host's own AppDomain, the default one, where `NativeEntry` is, and no other is created. Requests take the same way in
-and out, as the pipeline of `Integrated` too ends with a `NativeHost` attached to the host, in that AppDomain.
-
-ASP.NET has no public way to do this. `ApplicationManager` does three things: it creates an AppDomain with the right
-setup, gives it the data System.Web reads its own identity from (`.appDomain`, `.appId`, `.appPath`, `.appVPath`,
-`.domainId`), and calls the internal `HostingEnvironment.Initialize` in it. `IntegratedHosting` does the same to the
-AppDomain that is there, through System.Web's and the runtime's internals:
-
-- **What `ApplicationManager` reads from `web.config`** before there is an AppDomain is read as XML (`SiteConfiguration`),
-  as using ASP.NET's own configuration this early would start `HttpRuntime` without its identity: `targetFramework`,
-  `defaultRegexMatchTimeout`, `AppContext` switches. Partial trust, the legacy CAS model and a custom default cache
-  provider only a new AppDomain can have: ASP.NET is handed an error that says so, and fails the application with it as
-  with one of its own.
-- **The folder** stays the host's, whose assemblies the AppDomain must go on finding, and is the application's `bin`.
-- **The host's assemblies.** The runtime finds them by itself, but ASP.NET compiles pages against what
-  it lists in the site's `bin`, and looks there for types and start-up methods. `BuildManager.AddReferencedAssembly` adds
-  an assembly to those, and `AddCompilationDependency` adds to the hash by which ASP.NET throws away what it compiled
-  before. Both may only be called from a `PreApplicationStartMethod`, which ASP.NET would have to find first, so
-  `HostAssemblies` fills in what they do before the application initializes: each assembly in the host's folder, and the
-  name, size and time of its file.
-- **`ConfigurationManager`** takes one configuration system per AppDomain. If the host has used it already, it
-  is set back to its start, and ASP.NET's goes in.
-- **The `AppDomainManager`** ASP.NET gives its AppDomains from 4.5 on is set. Its `HostExecutionContextManager` has the
-  request's `HttpContext.User` be `Thread.CurrentPrincipal` after an `await`; without it, code resumes with the principal
-  from before.
-- **File changes** are not watched, not even while the application starts, as it could not start again:
-  `HostingEnvironmentParameters.FcnMode` is `Disabled`, which is what decides. `web.config`'s `fcnMode` only tells
-  `ApplicationManager` what to put there. Static files get the same check as in an external application that never
-  recycles (see Not recycling).
-
-The default AppDomain can't unload, and ASP.NET ends every shutdown by unloading its AppDomain. If that fails with
-`CannotUnloadAppDomainException`, as here it always would, `HttpRuntime` tries again at once, for ever, keeping a
-processor busy. So `HttpRuntime`'s callback for that last step is replaced, before any of the application's code runs.
-All before it is ASP.NET's own: it stops the registered objects, the `NativeHost` among them. The replacement disposes
-`HttpRuntime`, which waits for the requests and raises `Application_End`; calls the handlers of `DomainUnload` added since
-the application started, ASP.NET's and the application's own; and calls `HostUnloaded`.
-
-No other application can follow in the process, as System.Web's statics can't be taken back. So `AppDomainUse` lets a
-process have either one integrated application or external ones, and when the slot is retired without the host having asked,
-the host is stopped, rather than left to answer 503.
-
 ## CET
 
 Since .NET 9, an application's executable is marked compatible with CET hardware shadow stacks, and Windows enforces
@@ -843,20 +797,29 @@ These come from the spikes that led here.
   at a time.
 - **Not watching files is more than not recycling.** ASP.NET's output cache keeps a file's path and length, and reads
   the file when it sends the response: with `fcnMode="Disabled"` it sent changed static files cut to their old length,
-  for up to a day (see Not recycling). The first integrated applications did. The first remedy, a validation callback on
-  every response that sends a file, had the cache take responses it would have left alone, and one visitor could get
-  another's file.
+  for up to a day (see Not recycling). The first applications here that watched no files did. The first remedy, a
+  validation callback on every response that sends a file, had the cache take responses it would have left alone, and
+  one visitor could get another's file.
 - **The classic pipeline runs `Application_Start` once, even if it throws.** That request gets the error, and the next
   ones an application that started halfway, for as long as its AppDomain lives. IIS's integrated pipeline takes it for a
   failure to initialize, and unloads the AppDomain.
 - **On Windows, a connection to a closed loopback port takes about 2 s to be refused**, so a client of `localhost`
   pays 2 s per new connection when the server listens on IPv4 only. That distorted early benchmarks.
 
-- **One AppDomain can't have two sets of assemblies.** The default AppDomain of a .NET Framework host at first also found
-  what was in the site's `bin`, by `web.config`'s redirects, where the host's own lookup had failed. An application with
-  some of the host's libraries in other versions then got both, and failed far from the cause: a `PhysicalFileProvider`
-  that was no `IFileProvider`, an entry point not found. So the host's folder is the only `bin`, and its build settles the
-  versions.
+- **ASP.NET takes over `ConfigurationManager` in the AppDomain it comes up in.** Hosting an application in a .NET
+  Framework host's own AppDomain ("integrated" hosting) was tried, and removed for that. `HostingEnvironment.Initialize`
+  always installs ASP.NET's configuration system in `ConfigurationManager` (`HttpConfigurationSystem.EnsureInit`). .NET
+  Framework refuses that once anything in the AppDomain has read its configuration, which a host that reads its
+  `App.config` at start-up has by then: `ConfigurationManager.SetConfigurationSystem` throws. So the library reset
+  `ConfigurationManager`'s private state, by reflection. Keeping ASP.NET's configuration system out was tried too, and
+  fails its start-up instead: `HttpRuntime.HostingInit` always calls `HttpConfigurationSystem.CompleteInit`, which
+  throws without it. The rest of integrated hosting did what `ApplicationManager` does for an AppDomain it creates,
+  through System.Web's and the runtime's internals: the AppDomain's data, the internal `HostingEnvironment.Initialize`,
+  ASP.NET's `AppDomainManager` and `BuildManager`'s referenced assemblies; and, as the default AppDomain can't unload,
+  it replaced the last step of ASP.NET's shutdown. It had also shown that one AppDomain can't have two sets of
+  assemblies: the host's AppDomain at first found what was in the site's `bin` too, by `web.config`'s redirects, and an
+  application with some of the host's libraries in other versions got both, and failed far from the cause. Now every
+  application runs in an AppDomain that ASP.NET creates for it, as under IIS.
 - **HTTP.sys's kernel cache** keeps any response that is `public` and has an `Expires`, if the server lets it, and the
   ASP.NET Core one does by default. ASP.NET gives every static file both, a day ahead, and nothing here takes one out of
   that cache again when it changes or goes: clients get it as it was. Hence the README's `EnableResponseCaching = false`.

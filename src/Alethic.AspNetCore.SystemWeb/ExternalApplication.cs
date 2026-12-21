@@ -8,9 +8,9 @@ using Alethic.AspNetCore.SystemWeb.Logging;
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
-/// An application in external AppDomains, which ASP.NET creates for it, as under IIS. After ASP.NET unloads one, on a
-/// <c>web.config</c> edit say, or because the application asked, it creates another for the next request, under the same
-/// app ID.
+/// An application in AppDomains that ASP.NET creates for it, as under IIS. After ASP.NET unloads one, on a
+/// <c>web.config</c> edit say, or because the application asked, it creates another for the next request, under the
+/// same app ID.
 /// </summary>
 class ExternalApplication : SystemWebApplication
 {
@@ -56,12 +56,6 @@ class ExternalApplication : SystemWebApplication
             _ => throw new ArgumentOutOfRangeException(nameof(options), options.Recycling, "Not a way for an application to recycle."),
         };
     }
-
-#if !NET
-
-    protected override void ClaimProcess() => AppDomainUse.Claim(false);
-
-#endif
 
     /// <summary>
     /// Creates an AppDomain, or returns <c>null</c> if there is none to call yet; nothing has failed then. While the last

@@ -157,8 +157,8 @@ See [starting and stopping](starting-and-stopping.md#startimmediately).
 
 ## The process
 
-- **There are no application pools.** One host process serves any number of external applications, or exactly one
-  integrated application (.NET Framework only). See [hosting modes](hosting-modes.md#the-two-modes).
+- **There are no application pools.** One host process serves any number of applications, each in an AppDomain of its
+  own. See [mapping](mapping.md#several-applications-and-their-order).
 - **The process's rules hold for all its applications:**
   - one .NET Framework runtime;
   - one AppDomain created at a time, so one application's slow start-up delays the next;
@@ -167,8 +167,7 @@ See [starting and stopping](starting-and-stopping.md#startimmediately).
     [threads](threads.md#the-net-framework-thread-pool).
 - **Bitness and identity are the host's.** The application runs in the host process's bitness, as the host's account.
   Only 64-bit (x64) processes are tested. See [deployment](deployment.md#what-the-machine-needs).
-- **Something must restart the host** if it stops: an integrated application that ends stops it. See
-  [deployment](deployment.md#running-as-a-windows-service).
+- **Something must restart the host** if its process ends. See [deployment](deployment.md#running-as-a-windows-service).
 
 ## Server variables that name IIS
 

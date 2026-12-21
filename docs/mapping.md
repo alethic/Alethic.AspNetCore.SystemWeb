@@ -86,9 +86,18 @@ the first mapping whose path they are under. `/legacy/admin/...` goes to `admin`
 - **Branches by host name may each map `/`**, as `blue` does above.
 - **Compare host names ignoring case.** ASP.NET Core's `HostString` keeps the case the client sent. With an ordinal
   comparison, a request for `Blue.Example.com` would fall through to the next mapping.
-- **Each mapping is an application of its own**, with its own AppDomain, session state and cache, even where two
-  mappings name one folder. To serve one application at several paths, see
-  [one application at several paths](registered-applications.md).
+- **Each mapping is an application of its own**, with its own AppDomain, even where two mappings name one folder. In
+  its AppDomain, an application has its own `bin`, configuration, session state, cache and static fields. To serve one
+  application at several paths, see [one application at several paths](registered-applications.md).
+- **A process creates one AppDomain at a time**, for all its applications: a second waits until the first has been
+  created, whichever applications they are for. So one application's slow start-up code, in a
+  `PreApplicationStartMethod` or `AppInitialize`, delays every other application whose AppDomain is to be created
+  meanwhile: at the host's start ([`StartImmediately`](starting-and-stopping.md#startimmediately)), at a first request,
+  or at a recycle ([`Overlapped`](recycling.md#overlapped)).
+- **Not covered:** how many applications one process can hold, and what each costs in memory and start-up time. The
+  host may map any number, but these have not been measured. Each AppDomain loads its own copy of what its application
+  uses, and threads that wait in pages count against the process's memory too
+  ([Threads and concurrency](threads.md#memory)).
 
 ## Beside ASP.NET Core endpoints and middleware
 

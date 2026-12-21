@@ -38,12 +38,10 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
    `The application's UploadReadAheadSize can't be negative.`
 7. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
    `The application's folder {PhysicalPath} does not exist.`
-8. **What the mode checks:**
-   - an external application, a `Recycling` that is none of the three, with an `ArgumentOutOfRangeException`:
+8. **`Recycling`:**
+   - one that is none of the three, with an `ArgumentOutOfRangeException`:
      `Not a way for an application to recycle.`;
-   - under `Overlapped`, the warm-up URLs ([Recycling](recycling.md#warm-up-urls));
-   - an integrated application (.NET Framework only), a folder that has the host's own in it
-     ([External and integrated hosting](hosting-modes.md#what-integrated-hosting-refuses)).
+   - under `Overlapped`, the warm-up URLs ([Recycling](recycling.md#warm-up-urls)).
 9. **The .NET Framework side starts,** once per process:
    - The `systemweb` folder is found, or a `FileNotFoundException`:
 
@@ -64,19 +62,16 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
      `{what} failed: 0x{hr}`, where `{what}` names the step.
    - On both targets, the side itself starts, or an `InvalidOperationException`:
      `Starting the System.Web bridge failed: 0x{hr}.`
-10. **One mode per process,** on .NET Framework: an integrated application and any other in one process are refused
-    ([External and integrated hosting](hosting-modes.md#one-mode-per-process) has the messages).
-11. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
+10. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
 
     `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.`
-12. **With `StartImmediately`,** the first AppDomain is created, or the integrated application started
-    ([below](#startimmediately)).
+11. **With `StartImmediately`,** the first AppDomain is created ([below](#startimmediately)).
 
 - **A mapping refused before step 9 starts nothing.** From step 9 on, the .NET Framework side has started, and it stays
   for the life of the process, whatever fails after it. A `systemweb` folder that isn't found is looked for again by
   the next mapping.
 - **A registered application is checked in two places:** its name and path when it is registered
-  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 12 at its
+  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 11 at its
   first mapping. One that is never mapped is never started, and never checked further.
 - **Set options in `configure` only,** and leave them as they are after it: the library reads some of them again later,
   as an AppDomain is created or the host stops.
@@ -133,20 +128,16 @@ With it on:
   The .NET Framework side's Error in the log has the reason as its exception, a `SecurityException` for partial trust:
 
   `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`
-
-  For an integrated application, both messages begin `Starting the ASP.NET application for …` instead.
 - **Several applications start one after another,** as a process creates one AppDomain at a time
-  ([External and integrated hosting](hosting-modes.md#external)): the host's start takes as long as all of their
-  creations, and one application's slow start-up code delays the next.
+  ([Mapping an application](mapping.md#several-applications-and-their-order)): the host's start takes as long as all
+  of their creations, and one application's slow start-up code delays the next.
 
 Choosing:
 
 - **On:** the server listens only once each application has its first AppDomain, on both targets, and a broken
   application fails the host's start, where it is seen at once.
 - **Off** starts the host sooner, and the first request to each application waits for its AppDomain. A broken
-  application then shows only in its answers ([below](#a-broken-application-after-start)), and an integrated one stops
-  the host at its first request
-  ([External and integrated hosting](hosting-modes.md#what-integrated-hosting-refuses)).
+  application then shows only in its answers ([below](#a-broken-application-after-start)).
 
 Nothing requests a page as the host starts, under `Overlapped` either: the warm-up URLs are for recycles. So a host that
 listens has its applications' AppDomains, but `Application_Start` runs only at each application's first request. There
@@ -154,7 +145,7 @@ is no API to ask whether an application is up, for a health check say.
 
 ## A broken application after start
 
-This is what an external application does when something is wrong after its start, or at its first request with
+This is what an application does when something is wrong after its start, or at its first request with
 `StartImmediately` off:
 
 | What is wrong | What clients get | What the log has |
@@ -171,20 +162,14 @@ This is what an external application does when something is wrong after its star
   header.
 - **Under `Overlapped`,** a recycle that fails never reaches clients: the old copy goes on serving
   ([Recycling](recycling.md#when-a-new-copy-fails)).
-- **An integrated application** that ASP.NET can't initialize at its first request answers it with ASP.NET's error, and
-  then stops the host ([External and integrated hosting](hosting-modes.md#what-integrated-hosting-refuses)). One that
-  fails to start at all answers its first request with 500, and stops the host too, with the Error
-  `Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} in the host's AppDomain failed.`
 
 [Troubleshooting](troubleshooting.md#requests-get-503) has what to do about each.
 
 ## The application ending itself
 
-- **An external application** that calls `HttpRuntime.UnloadAppDomain()` recycles as its `Recycling` option says,
-  under `Never` too ([Recycling](recycling.md#recycling-on-demand)). After an `idleTimeout` in its `web.config`, its
-  AppDomain unloads, and the next request starts another. The new AppDomain has the same app ID.
-- **An integrated application** that ends stops the host, as nothing can start it again in that process
-  ([External and integrated hosting](hosting-modes.md#integrated)).
+An application that calls `HttpRuntime.UnloadAppDomain()` recycles as its `Recycling` option says, under `Never` too
+([Recycling](recycling.md#recycling-on-demand)). After an `idleTimeout` in its `web.config`, its AppDomain unloads, and
+the next request starts another. The new AppDomain has the same app ID.
 
 ## Stopping the host
 

@@ -43,7 +43,7 @@ sealed unsafe class HostingContext
 
     /// <summary>
     /// The application's end of the bridge, once a step has put it in the application's AppDomain; <c>null</c> again if
-    /// that AppDomain was let go, as one is that a later step failed in. The host's own stays, whatever fails.
+    /// that AppDomain was let go, as one is that a later step failed in.
     /// </summary>
     public NativeHost? Host { get; set; }
 

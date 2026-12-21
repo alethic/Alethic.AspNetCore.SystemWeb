@@ -109,8 +109,6 @@ abstract class SystemWebApplication
     /// </summary>
     public void Start()
     {
-        ClaimProcess();
-
         AppId = AppIds.Take(PhysicalPath, VirtualPath);
         Log.Started(VirtualPath, PhysicalPath, AppId);
 
@@ -126,9 +124,6 @@ abstract class SystemWebApplication
                 HostBridge.StopHost(slot);
                 throw new InvalidOperationException($"ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.");
             }
-
-            if (slot != null)
-                OnStarted(slot);
         }
         catch
         {
@@ -451,14 +446,6 @@ abstract class SystemWebApplication
     }
 
     /// <summary>
-    /// Says that the application is about to start, throwing if it can't beside what the process has run before.
-    /// </summary>
-    protected virtual void ClaimProcess()
-    {
-
-    }
-
-    /// <summary>
     /// Starts the application in an AppDomain, or returns <c>null</c> if there is none to call, having logged why unless the
     /// application has stopped; nothing has failed then. Throws if it fails. One call at a time.
     /// </summary>
@@ -475,15 +462,6 @@ abstract class SystemWebApplication
     /// <see cref="Start"/>, which unloads it and fails instead if ASP.NET could not initialize the application.
     /// </summary>
     protected abstract void OnCreated(HostSlot slot, bool starting, TimeSpan elapsed);
-
-    /// <summary>
-    /// <see cref="Start"/> has started the application in an AppDomain, and ASP.NET could initialize it. Throws if the
-    /// application can't go on with it all the same.
-    /// </summary>
-    protected virtual void OnStarted(HostSlot slot)
-    {
-
-    }
 
     /// <summary>
     /// Stops the application: unloads its AppDomain after its requests finish, and waits, up to

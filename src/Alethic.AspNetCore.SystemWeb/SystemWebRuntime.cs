@@ -49,7 +49,7 @@ sealed class SystemWebRuntime
     public SystemWebApplication AddApplication(SystemWebRegistration registration)
     {
         // first, as it checks the folder: the .NET Framework side, once started, stays for the life of the process
-        var application = Create(registration.VirtualPath, registration.CreateOptions(), registration.Integrated);
+        var application = Create(registration.VirtualPath, registration.CreateOptions());
         application.Name = registration.Name;
 
         HostBridge.EnsureStarted(logs);
@@ -61,15 +61,7 @@ sealed class SystemWebRuntime
         return application;
     }
 
-    SystemWebApplication Create(string virtualPath, SystemWebApplicationOptions options, bool integrated)
-    {
-#if !NET
-        if (integrated)
-            return new IntegratedApplication(virtualPath, options, logs, lifetime.StopApplication);
-
-#endif
-        return options.Recycling == SystemWebRecycling.Overlapped ? new OverlappedApplication(virtualPath, options, logs) : new ExternalApplication(virtualPath, options, logs);
-    }
+    SystemWebApplication Create(string virtualPath, SystemWebApplicationOptions options) => options.Recycling == SystemWebRecycling.Overlapped ? new OverlappedApplication(virtualPath, options, logs) : new ExternalApplication(virtualPath, options, logs);
 
     void Stop()
     {

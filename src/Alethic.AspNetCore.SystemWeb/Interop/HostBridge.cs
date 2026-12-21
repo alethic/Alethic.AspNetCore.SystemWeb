@@ -117,15 +117,16 @@ static unsafe class HostBridge
     }
 
     /// <summary>
-    /// Starts an application under its app ID, in an ASP.NET AppDomain created for it, or, once per process, in the host's
-    /// own, as <paramref name="mode"/> says. One that ASP.NET could not initialize is there all the same, and
-    /// <see cref="HostSlot.InitializationFailed"/> says so, and <see cref="HostSlot.HostingInitFailed"/> whether ASP.NET
-    /// unloads its AppDomain after its first request. Returns <c>null</c>, keeping nothing, when there is no AppDomain to
-    /// call, which an integrated application always has: while the application's last AppDomain is still registered under
-    /// the ID, when nothing is created; or if ASP.NET began to unload the new one as it was created, before its host could
-    /// be put in it, when it is let go and <paramref name="abandoned"/> says so. <paramref name="creating"/> and
-    /// <paramref name="leaving"/> become the slot's <see cref="HostSlot.Creating"/> and <see cref="HostSlot.Leaving"/>, which
-    /// may both be called before this returns. The AppDomain's lines go to <paramref name="application"/>'s log, if given.
+    /// Starts an application under its app ID, in an ASP.NET AppDomain created for it, hosted as
+    /// <paramref name="mode"/> says. One that ASP.NET could not initialize is there all the same, and
+    /// <see cref="HostSlot.InitializationFailed"/> says so, and <see cref="HostSlot.HostingInitFailed"/> whether
+    /// ASP.NET unloads its AppDomain after its first request. Returns <c>null</c>, keeping nothing, when there is no
+    /// AppDomain to call: while the application's last AppDomain is still registered under the ID, when nothing is
+    /// created; or if ASP.NET began to unload the new one as it was created, before its host could be put in it, when
+    /// it is let go and <paramref name="abandoned"/> says so. <paramref name="creating"/> and
+    /// <paramref name="leaving"/> become the slot's <see cref="HostSlot.Creating"/> and <see cref="HostSlot.Leaving"/>,
+    /// which may both be called before this returns. The AppDomain's lines go to <paramref name="application"/>'s log,
+    /// if given.
     /// </summary>
     public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, SystemWebApplication? application, Action? creating, Func<HostSlot, bool, bool>? leaving, out bool abandoned)
     {
@@ -133,7 +134,6 @@ static unsafe class HostBridge
             slot = new HostSlot(Interlocked.Increment(ref nextToken));
 
         slot.Application = application;
-        slot.Mode = mode;
         slot.Creating = creating;
         slot.Leaving = leaving;
         slots[slot.Token] = slot;
@@ -159,8 +159,7 @@ static unsafe class HostBridge
         if (hr != NativeBridgeTable.Created && hr != NativeBridgeTable.NotInitialized && hr != NativeBridgeTable.HostingInitFailed)
         {
             slots.TryRemove(slot.Token, out _);
-            var what = mode == HostingMode.Integrated ? "Starting the ASP.NET application" : "Creating the ASP.NET AppDomain";
-            throw new InvalidOperationException($"{what} for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
+            throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
         }
 
         slot.InitializationFailed = hr != NativeBridgeTable.Created;
@@ -301,7 +300,7 @@ static unsafe class HostBridge
             if (slot.Application is { } application)
             {
                 application.Logs.Applications.Retired(application.VirtualPath, application.PhysicalPath, token, active);
-                if (first && slot.Mode != HostingMode.Integrated)
+                if (first)
                     WatchUnloading(slot, application);
             }
         }
@@ -332,12 +331,7 @@ static unsafe class HostBridge
                 return;
 
             slot.OnUnloaded();
-            if (slot.Application is not { } application)
-                return;
-
-            if (slot.Mode == HostingMode.Integrated)
-                application.Logs.Applications.IntegratedEnded(application.VirtualPath, application.PhysicalPath);
-            else
+            if (slot.Application is { } application)
                 application.Logs.Applications.Unloaded(application.VirtualPath, application.PhysicalPath, token, Math.Round(slot.SinceRetired?.TotalSeconds ?? 0, 1));
         }
         catch
