@@ -248,8 +248,8 @@ public class StartHandler : System.Web.IHttpHandler
     }
 
     /// <summary>
-    /// A host may have pages run as somebody, as its middleware does, the whole request. The application itself starts as the
-    /// host all the same, whoever's request is the first.
+    /// A host may have pages run as somebody, as its middleware does. The application itself starts as the host all the
+    /// same, whoever's request is the first.
     /// </summary>
     [Fact]
     public async Task PageRunsAsWhomTheHostImpersonates()
@@ -306,6 +306,57 @@ public class StartHandler : System.Web.IHttpHandler
         {
             Assert.EndsWith(", impersonating", Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx?as=1&change={i % 2 + 1}"), "state"));
             Assert.DoesNotContain("impersonating", Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "state"));
+        }
+    }
+
+    /// <summary>
+    /// But only on the request's thread. The call into the application's AppDomain keeps the thread's token, but not the
+    /// execution context in which the host impersonates: in a task of the page's own, and after an <c>await</c> that goes
+    /// on on another thread, the page runs as the host.
+    /// </summary>
+    [Fact]
+    public async Task PageRunsAsWhomTheHostImpersonatesOnlyOnTheRequestsThread()
+    {
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            File.WriteAllText(Path.Combine(site, "As.ashx"), @"<%@ WebHandler Language=""C#"" Class=""AsHandler"" %>
+public class AsHandler : System.Web.HttpTaskAsyncHandler
+{
+    static string As()
+    {
+        return System.Security.Principal.WindowsIdentity.GetCurrent(true) == null ? ""the host"" : ""somebody"";
+    }
+
+    public override async System.Threading.Tasks.Task ProcessRequestAsync(System.Web.HttpContext context)
+    {
+        string before = As();
+        string task = await System.Threading.Tasks.Task.Run(() => As());
+
+        // posted to ASP.NET's context whatever the task was, so the rest goes on on a thread of the pool
+        await System.Threading.Tasks.Task.Yield();
+        context.Response.Write(""before: "" + before + ""\ntask: "" + task + ""\nafter: "" + As() + ""\n"");
+    }
+}");
+            app.Use(async (context, next) =>
+            {
+                // itself, as tests have no other to be
+                using var identity = WindowsIdentity.GetCurrent();
+#if NET
+                await WindowsIdentity.RunImpersonatedAsync(identity.AccessToken, () => next());
+#else
+                using (identity.Impersonate())
+                    await next();
+#endif
+            });
+            app.MapSystemWeb("/", site);
+        });
+
+        for (var i = 0; i < 3; i++)
+        {
+            var text = await host.Client.GetStringAsync("/As.ashx");
+            Assert.Equal("somebody", Lines.Get(text, "before"));
+            Assert.Equal("the host", Lines.Get(text, "task"));
+            Assert.Equal("the host", Lines.Get(text, "after"));
         }
     }
 

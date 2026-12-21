@@ -54,6 +54,27 @@ static class ApplicationThreads
     }
 
     /// <summary>
+    /// Starts a thread in no context: not in that of the request that happens to need it, which would live as long as the
+    /// thread does, nor as whom that request impersonates, should .NET Framework's <c>alwaysFlowImpersonationPolicy</c> have
+    /// the thread's account flow.
+    /// </summary>
+    public static void StartInNoContext(Thread thread)
+    {
+#if NET
+        thread.UnsafeStart();
+#else
+        if (ExecutionContext.IsFlowSuppressed())
+        {
+            thread.Start();
+            return;
+        }
+
+        using (ExecutionContext.SuppressFlow())
+            thread.Start();
+#endif
+    }
+
+    /// <summary>
     /// Runs a function that starts an application: on a new thread, and in no context, as it is not to start as the user whose
     /// request happens to need it, should the host impersonate them.
     /// </summary>
@@ -172,20 +193,7 @@ static class ApplicationThreads
         public void Start()
         {
             // without a name, as on .NET Framework the application may want to give it one
-            var thread = new Thread(Loop, StackSize) { IsBackground = true };
-#if NET
-            thread.UnsafeStart();
-#else
-            // nor the context of the request that happens to need it, which would live as long as the thread does
-            if (ExecutionContext.IsFlowSuppressed())
-            {
-                thread.Start();
-                return;
-            }
-
-            using (ExecutionContext.SuppressFlow())
-                thread.Start();
-#endif
+            StartInNoContext(new Thread(Loop, StackSize) { IsBackground = true });
         }
 
         public void Wake()

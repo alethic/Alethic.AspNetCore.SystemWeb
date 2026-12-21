@@ -70,8 +70,8 @@ fails to start. See [a broken application after start](starting-and-stopping.md#
 
 ### Windows sign-in
 
-This `web.config` has the application's code run as the signed-in user, and turns ASP.NET's file permission check
-off:
+This `web.config` has the application's code run as the signed-in user, though not in a task that a page starts, and
+turns ASP.NET's file permission check off:
 
 ```xml
 <configuration>
@@ -87,7 +87,7 @@ off:
 | Setting | Here |
 | --- | --- |
 | `authentication`'s `mode="Windows"`, ASP.NET's default | `User` is the Windows account that the host has signed in, or nobody. |
-| `identity`'s `impersonate="true"` | The application's code runs as the signed-in account. Without it, the code runs as the host's account. |
+| `identity`'s `impersonate="true"` | The application's code runs as the signed-in account, though not in a task that a page starts: see [threads](threads.md#whose-context-a-page-runs-in). Without it, the code runs as the host's account, or on the request's thread as whom the host's middleware impersonates. |
 | `authorization` | As ever. `<deny users="?" />` answers 401 to a request that nobody has signed in to, which the host can turn into a request to sign in. |
 | The `FileAuthorization` module | ASP.NET checks that the signed-in account may read the file, or the host's account if nobody has signed in, and answers 401 if not. For methods other than `GET`, `HEAD`, `POST` and `OPTIONS`, it checks that the account may write to the file. `<remove name="FileAuthorization" />` in `httpModules` turns the checks off. |
 

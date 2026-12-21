@@ -275,8 +275,8 @@ requests. The pool starts as many threads at once as there are processors, then 
 ## Each request starts on a clean thread
 
 - **What it starts with:** with `Dedicated`, a thread with no name, `Normal` priority, in the background, that
-  impersonates nobody, with nothing in its context. With `ThreadPool`, a thread of the host's thread pool, as the host's
-  middleware leaves it.
+  impersonates nobody but whom the host's middleware does ([below](#whose-context-a-page-runs-in)), with nothing in its
+  context. With `ThreadPool`, a thread of the host's thread pool, as the host's middleware leaves it.
 - **What is put back:** after each request, and after the application's start-up code, in either mode, the library
   restores the thread's impersonation, name, priority and background flag, its culture and UI culture, Windows' locale
   for it, and its `SynchronizationContext`. A page that impersonates a user and forgets to undo it doesn't have the next
@@ -294,8 +294,18 @@ requests. The pool starts as many threads at once as there are processors, then 
 
 ## Whose context a page runs in
 
-- **A page runs as whoever the host's middleware impersonates,** for the whole request. See
-  [sign-in](sign-in-and-certificates.md#anonymous-requests-impersonation-and-file-permissions).
+- **A page runs as whoever the host's middleware impersonates,** but only on its request's thread. By default, a task it
+  starts, and what it does after an `await` that goes on on another thread, run as the host's account. The call into the
+  application's AppDomain keeps the thread's account, but that AppDomain's execution context has no record of it, so it
+  doesn't flow. See [sign-in](sign-in-and-certificates.md#anonymous-requests-impersonation-and-file-permissions).
+- **An application with `<identity impersonate="true"/>`** runs as the request's account instead: the signed-in one, or
+  the host's for an anonymous request. ASP.NET impersonates it on each thread that it runs the request on, after an
+  `await` too, but not in a task that the page starts. Only the request's thread is tested, and without middleware that
+  impersonates.
+- **In a .NET Framework host,** `<alwaysFlowImpersonationPolicy enabled="true"/>` in the `<runtime>` section of the
+  host's `.exe.config` has the thread's account flow: a page's tasks, and what it does after an `await`, then run as
+  whom the host's middleware impersonates. The policy is the whole process's, so the host's own code flows the account
+  too. That was tried in a .NET Framework host, though the suite doesn't run it, and is untested in a .NET 10 host.
 - **What the host's middleware puts in an `AsyncLocal`,** such as `Activity.Current`, or in the logical call context,
   doesn't reach a page: the page runs in the application's AppDomain, which has its own.
 - **The application's start-up runs in no request's context,** and so as the host's account, not as the user whose

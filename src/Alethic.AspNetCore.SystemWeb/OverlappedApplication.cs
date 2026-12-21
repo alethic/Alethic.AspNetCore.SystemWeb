@@ -72,7 +72,8 @@ sealed class OverlappedApplication : ExternalApplication
     bool IsOffline => File.Exists(PhysicalPath + "App_Offline.htm");
 
     /// <summary>
-    /// Has the AppDomain serve on if it does now and can, and a thread of its own see to the one that takes over.
+    /// Has the AppDomain serve on if it does now and can, and a thread of its own see to the one that takes over: in no
+    /// context, as the next is not to warm up as whom the request that happened to unload this one impersonates.
     /// </summary>
     protected override bool OnLeaving(HostSlot slot, bool canServe)
     {
@@ -87,7 +88,7 @@ sealed class OverlappedApplication : ExternalApplication
 
         unsettled = sinceTakeover != null && sinceTakeover.Elapsed < Settled ? unsettled + 1 : 0;
         var inARow = unsettled;
-        new Thread(() => Replace(slot, inARow)) { IsBackground = true, Name = $"Recycling {VirtualPath}" }.Start();
+        ApplicationThreads.StartInNoContext(new Thread(() => Replace(slot, inARow)) { IsBackground = true, Name = $"Recycling {VirtualPath}" });
         return true;
     }
 

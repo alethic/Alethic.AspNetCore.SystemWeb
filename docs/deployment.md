@@ -105,9 +105,10 @@ Copy the publish folder, whole, to the machine, and run `Host.exe` there.
 - **Pass an absolute path.** A relative one is resolved against the process's current directory, not the content
   root, and a Windows service's current directory is `C:\Windows\System32`. For a folder beside the host, use
   `Path.Combine(AppContext.BaseDirectory, "site")`, as getting-started does.
-- **The host's account needs to read it,** and to write wherever the application itself writes, such as its
-  `App_Data`. Requests run as that account, unless the application impersonates the signed-in user, or middleware
-  another account: see [sign-in](sign-in-and-certificates.md#anonymous-requests-impersonation-and-file-permissions).
+- **The host's account needs to read it,** and to write wherever the application itself writes, such as its `App_Data`.
+  Requests run as that account, unless the application impersonates the signed-in user, though not in a task that a page
+  starts, or middleware another account, though only on the request's thread: see
+  [sign-in](sign-in-and-certificates.md#anonymous-requests-impersonation-and-file-permissions).
 - **The library writes nothing to it.** ASP.NET writes its compiled output elsewhere: see
   [below](#compiled-output-and-app-ids).
 - **Precompiled applications**, made with `aspnet_compiler` and marked by `PrecompiledApp.config`, are untested.
