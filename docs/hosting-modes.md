@@ -142,9 +142,9 @@ Where the failure shows depends on `StartImmediately`:
 
   `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.`
 
-  and the .NET Framework side's Error in the log has the reason:
+  and the .NET Framework side's Error in the log has the reason, as its exception:
 
-  `ASP.NET could not initialize the application in AppDomain {id} (host {token}): {error}`
+  `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`
 - **Off:** the first request gets ASP.NET's error page, with 500, and the host logs a Warning:
 
   `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the
@@ -270,8 +270,8 @@ application with a `bin` of its own:
 - **Binding redirects are the host's,** in its `.exe.config`, where the build writes them. Those in `web.config` do
   nothing.
 - **`AppDomain.BaseDirectory` is the host's folder.** `HttpRuntime.BinDirectory` is still the application's `bin`.
-- **An assembly in the host's folder that doesn't load** is left out, and the .NET Framework side logs a Warning:
-  `{file}, in the host's folder, does not load, so the application's pages can't use it: {e}`
+- **An assembly in the host's folder that doesn't load** is left out, and the .NET Framework side logs a Warning, with
+  the reason as its exception: `{file}, in the host's folder, does not load, so the application's pages can't use it.`
 - **`ConfigurationManager` reads the application's `web.config`** once the application is mapped, for the host too.
   Settings that .NET Framework read for the host before that, `system.net`'s say, stay as the host's own file has them
   (untested).
@@ -280,8 +280,8 @@ application with a `bin` of its own:
 
   `Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
 
-  The .NET Framework side's Error, `Starting the ASP.NET application for {vp} at {pp} in the host's AppDomain failed:
-  {e}`, has the reason:
+  The .NET Framework side's Error, `Starting the ASP.NET application for {vp} at {pp} in the host's AppDomain
+  failed.`, has the reason, as its exception:
 
   `System.Web was used in the host before the application was mapped, and has started without it. Map the application
   before the host uses anything in System.Web.`

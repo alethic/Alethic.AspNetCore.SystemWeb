@@ -551,9 +551,9 @@ class SystemWebWorkerRequest : HttpWorkerRequest
             try
             {
                 if (e is ThreadAbortException)
-                    HostCallbacks.Log(HostCallbacks.Debug, $"Handing the end of the response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} to the host was cut short by a thread abort.");
+                    HostCallbacks.Log(HostCallbacks.Debug, LogEvents.EndAborted, host.Token, $"Handing the end of the response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} to the host was cut short by a thread abort.");
                 else
-                    HostCallbacks.Log(HostCallbacks.Error, $"Handing the end of the response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} to the host failed: {e}");
+                    HostCallbacks.Log(HostCallbacks.Error, LogEvents.EndFailed, host.Token, $"Handing the end of the response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} to the host failed.", e);
             }
             catch
             {
@@ -583,9 +583,9 @@ class SystemWebWorkerRequest : HttpWorkerRequest
             try
             {
                 if (sendError is ThreadAbortException)
-                    HostCallbacks.Log(HostCallbacks.Debug, $"The response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} is not whole, as a thread abort came while part of it was being sent.");
+                    HostCallbacks.Log(HostCallbacks.Debug, LogEvents.NotWholeAborted, host.Token, $"The response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} is not whole, as a thread abort came while part of it was being sent.");
                 else
-                    HostCallbacks.Log(HostCallbacks.Error, $"The response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} is not whole, as part of it could not be sent: {sendError}");
+                    HostCallbacks.Log(HostCallbacks.Error, LogEvents.NotWhole, host.Token, $"The response of ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {host.Token}) to {GetUriPath()} is not whole, as part of it could not be sent.", sendError);
             }
             catch
             {
@@ -602,6 +602,40 @@ class SystemWebWorkerRequest : HttpWorkerRequest
     public bool HasEnded => ended;
 
     /// <summary>
+    /// The host's token of this AppDomain.
+    /// </summary>
+    protected long Token => host.Token;
+
+    /// <summary>
+    /// Whether the end of the request hands the host the error ASP.NET answered it with, for the host's log: see
+    /// <see cref="NativeFlush.Error"/>. Not for a request that logs its error itself.
+    /// </summary>
+    protected virtual bool HandsOverError => true;
+
+    /// <summary>
+    /// The error ASP.NET answered the request with, as the application left it after its <c>Application_Error</c>, as text,
+    /// and <paramref name="status"/> the status it stands for; <c>null</c> for none, one the application cleared, and a
+    /// thread abort, which the end of the request reports itself. Throws nothing: an error that can't be told goes untold.
+    /// </summary>
+    string? GetError(out int status)
+    {
+        status = 0;
+        try
+        {
+            // which ASP.NET passes with the notification it asks for at the end
+            if (!HandsOverError || endOfSendExtraData is not HttpContext { Error: { } error } || error is ThreadAbortException)
+                return null;
+
+            status = ErrorStatus.Of(error);
+            return error.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The status the response went out with, once its headers have; 0 before.
     /// </summary>
     public int SentStatus => headersSent ? statusCode : 0;
@@ -616,6 +650,8 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         var reason = headersSent ? null : statusDescription;
         var headers = headersSent ? null : GetHeaderBlock();
         var room = endOfRequest ? null : host.Room;
+        var errorStatus = 0;
+        var error = endOfRequest ? GetError(out errorStatus) : null;
         var outcome = NativeBridgeTable.GoOn;
         try
         {
@@ -625,6 +661,7 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         {
             fixed (char* r = reason)
             fixed (char* h = headers)
+            fixed (char* x = error)
             fixed (byte* body = responseBody.GetBuffer())
             {
                 var sent = 0;
@@ -651,6 +688,12 @@ class SystemWebWorkerRequest : HttpWorkerRequest
                     else if (endOfRequest)
                     {
                         flush.End = 1;
+                        if (error != null)
+                        {
+                            flush.Error = x;
+                            flush.ErrorLength = error.Length;
+                            flush.ErrorStatus = errorStatus;
+                        }
                     }
                     else
                     {

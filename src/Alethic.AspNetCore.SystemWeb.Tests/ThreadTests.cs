@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 using Xunit;
 
@@ -277,6 +278,19 @@ public class StartHandler : System.Web.IHttpHandler
         }
 
         Assert.DoesNotContain(log.Entries, entry => entry.StartsWith("Error"));
+
+        // each is said at Debug: one cancelled as the thread calls in again; or one that ended the thread as it waited for its
+        // next request in the .NET Framework runtime, which is said for no host in particular
+        var cancelled = log.Records.Any(r => r.EventId.Id == 431 && r.Level == LogLevel.Debug && r.Message.Contains($" with an {(interrupt ? "interrupt" : "abort")} still pending from before this request;"));
+#if NET
+        // an interrupt waits for the thread's next call; an abort begins as the thread calls in, before the library can cancel
+        // it, and the request is tried again
+        if (interrupt)
+            Assert.True(cancelled, "No line says the interrupt was cancelled.");
+#else
+        var endedThread = LogCapture.EntriesOfEveryHost($"Debug Alethic.AspNetCore.SystemWeb.Threads: One of the threads that run ASP.NET's requests ended by a thread {(interrupt ? "interrupt" : "abort")}, ").Length > 0;
+        Assert.True(cancelled || endedThread, $"No line says what became of the {what}.");
+#endif
     }
 
     /// <summary>
@@ -289,7 +303,7 @@ public class StartHandler : System.Web.IHttpHandler
 
         // such an abort may come anywhere in the library's own code too, even between a header's name and its value, so that
         // handing over the end of that response fails
-        host.Log.Expect(" to /Thread.ashx to the host failed: ");
+        host.Log.Expect(" to /Thread.ashx to the host failed.");
         await host.Client.GetStringAsync("/Thread.ashx");
         var answered = 0;
         var stopwatch = Stopwatch.StartNew();

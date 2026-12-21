@@ -129,6 +129,17 @@ sealed class RequestState
     /// </summary>
     public RequestBody? Body { get; }
 
+    /// <summary>
+    /// The error ASP.NET answered the request with, as the application left it, as text: see <see cref="NativeFlush.Error"/>.
+    /// <c>null</c> for none, and until the request has ended, which ends <see cref="Chunks"/> after this is set.
+    /// </summary>
+    public string? Error { get; private set; }
+
+    /// <summary>
+    /// With <see cref="Error"/>: the status the error stands for, below 500 for one that says the request was at fault.
+    /// </summary>
+    public int ErrorStatus { get; private set; }
+
     public long Id => (long)GCHandle.ToIntPtr(handle);
 
     /// <summary>
@@ -156,6 +167,12 @@ sealed class RequestState
     /// <see cref="IsClientConnected"/> also takes for that, but not ASP.NET's own close, nor a failure of the response.
     /// </summary>
     public bool IsClientGone => aborted.IsCancellationRequested || disconnected.IsCancellationRequested || ServerTakesNoMore;
+
+    /// <summary>
+    /// Whether ASP.NET has been told the client has gone, but for its own close: <see cref="IsClientGone"/>, or writing the
+    /// response has failed, as when the client leaves before the server's tokens say so.
+    /// </summary>
+    public bool HasLostClient => IsClientGone || failed;
 
 #if NET
     /// <summary>
@@ -294,7 +311,30 @@ sealed class RequestState
                 chunk?.Dispose();
 
             if (flush->End != 0)
+            {
+                ReadError(flush);
                 End();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Copies the error the end of the request hands over, if there is one. Throws nothing: one that can't be read goes
+    /// untold.
+    /// </summary>
+    unsafe void ReadError(NativeFlush* flush)
+    {
+        try
+        {
+            if (flush->Error != null && flush->ErrorLength > 0)
+            {
+                ErrorStatus = flush->ErrorStatus;
+                Error = new string(flush->Error, 0, flush->ErrorLength);
+            }
+        }
+        catch
+        {
+
         }
     }
 

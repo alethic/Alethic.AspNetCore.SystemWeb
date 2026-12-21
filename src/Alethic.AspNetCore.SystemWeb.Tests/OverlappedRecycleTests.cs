@@ -269,6 +269,7 @@ public sealed class OverlappedRecycleTests : OverlappedTests
         // what it can't do without isn't there yet
         Replace("Global.asax", "        Note(\"started\", \"\");", "        Note(\"started\", \"\"); if (File.Exists(Data(\"down\"))) { HttpRuntime.UnloadAppDomain(); throw new Exception(\"down\"); }");
         Write("App_Data/down", "");
+        Log.Expect("failed on GET /state/State.ashx");
         await using var host = await MapAsync();
 
         for (var i = 1; i <= 2; i++)

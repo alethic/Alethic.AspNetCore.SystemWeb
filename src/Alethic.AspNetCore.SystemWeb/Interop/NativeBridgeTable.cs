@@ -63,6 +63,26 @@ struct NativeBridgeTable
     public const int Wait = int.MinValue;
 
     /// <summary>
+    /// <see cref="Log"/>'s levels, which are Microsoft.Extensions.Logging's <c>LogLevel</c>'s: Debug.
+    /// </summary>
+    public const int LogDebug = 1;
+
+    /// <summary>
+    /// <see cref="Log"/>: Information.
+    /// </summary>
+    public const int LogInformation = 2;
+
+    /// <summary>
+    /// <see cref="Log"/>: Warning.
+    /// </summary>
+    public const int LogWarning = 3;
+
+    /// <summary>
+    /// <see cref="Log"/>: Error.
+    /// </summary>
+    public const int LogError = 4;
+
+    /// <summary>
     /// Host: <c>int (long request, byte* buffer, int size, HANDLE ready)</c>. Reads on in the request's body, past the part
     /// that came with the request. Returns how many bytes it read, 0 at the end; <see cref="Wait"/> if there are none yet,
     /// <c>ready</c> being the manual-reset event to wait for, of which the host keeps a duplicate; or, if the rest can't be
@@ -116,8 +136,11 @@ struct NativeBridgeTable
     public IntPtr HostUnloaded;
 
     /// <summary>
-    /// Host: <c>void (int level, char* message, int length)</c>. The level is a Microsoft.Extensions.Logging
-    /// <c>LogLevel</c>.
+    /// Host: <c>void (int level, int eventId, long hostToken, char* message, int length, char* exception, int
+    /// exceptionLength)</c>. Logs a line of the .NET Framework side's: at one of the levels <see cref="LogDebug"/> to
+    /// <see cref="LogError"/>, with its own event ID, in the log of the host whose application the token's AppDomain
+    /// serves, or for 0, a line about no AppDomain in particular, in the log of the host that last started an application.
+    /// The exception, if any, is the text of what the line reports, its <c>ToString()</c>; null for none.
     /// </summary>
     public IntPtr Log;
 

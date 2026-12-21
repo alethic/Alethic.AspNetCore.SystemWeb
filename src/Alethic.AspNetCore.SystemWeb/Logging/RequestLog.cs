@@ -85,6 +85,15 @@ sealed partial class RequestLog
     [LoggerMessage(218, LogLevel.Error, "Writing ASP.NET's response to {Path} failed after {Bytes} bytes of its body had gone out; the connection is aborted, so the client sees the response cut short.")]
     public partial void WriteFailedAfterStart(Exception exception, string path, long bytes);
 
+    [LoggerMessage(219, LogLevel.Error, "The ASP.NET application for {VirtualPath} at {PhysicalPath} failed on {Method} {Path}, and answered {Status}: {Count} since the last of these lines.")]
+    public partial void ApplicationFailed(Exception exception, string virtualPath, string physicalPath, string method, string path, int status, int count);
+
+    [LoggerMessage(220, LogLevel.Debug, "The ASP.NET application for {VirtualPath} at {PhysicalPath} answered {Method} {Path} with an error that says the request was at fault: {Status}.")]
+    public partial void RequestAtFault(Exception exception, string virtualPath, string physicalPath, string method, string path, int status);
+
+    [LoggerMessage(221, LogLevel.Debug, "The ASP.NET application for {VirtualPath} at {PhysicalPath} failed on {Method} {Path}, whose client has gone.")]
+    public partial void FailedForGoneClient(Exception exception, string virtualPath, string physicalPath, string method, string path);
+
     /// <summary>
     /// A request's ID and path, as ASP.NET Core's scope for a request has them: <c>RequestId</c> and <c>RequestPath</c>.
     /// </summary>

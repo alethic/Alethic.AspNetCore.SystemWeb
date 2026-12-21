@@ -102,9 +102,9 @@ sealed class IntegratedHosting : ApplicationHosting
         foreach (var setting in configuration.Switches)
             AppContext.SetSwitch(setting.Key, setting.Value);
 
-        ForgetConfiguration();
+        ForgetConfiguration(context.Token);
         if (configuration.UseTaskFriendlySynchronizationContext)
-            SetAppDomainManager();
+            SetAppDomainManager(context.Token);
 
         return next();
     }
@@ -113,7 +113,7 @@ sealed class IntegratedHosting : ApplicationHosting
     /// Has <see cref="ConfigurationManager"/> start over, if the host has used it: it reads one configuration in an
     /// AppDomain, and refuses ASP.NET's once it has read another.
     /// </summary>
-    static void ForgetConfiguration()
+    static void ForgetConfiguration(long token)
     {
         var state = Internals.Field(typeof(ConfigurationManager), "s_initState");
         var notStarted = Enum.ToObject(state.FieldType, 0);
@@ -123,18 +123,18 @@ sealed class IntegratedHosting : ApplicationHosting
         Internals.Field(typeof(ConfigurationManager), "s_configSystem").SetValue(null, null);
         Internals.Field(typeof(ConfigurationManager), "s_initError").SetValue(null, null);
         state.SetValue(null, notStarted);
-        HostCallbacks.Log(HostCallbacks.Debug, "The host had read its .NET Framework configuration file; ConfigurationManager reads the application's web.config from now on.");
+        HostCallbacks.Log(HostCallbacks.Debug, LogEvents.ConfigurationRead, token, "The host had read its .NET Framework configuration file; ConfigurationManager reads the application's web.config from now on.");
     }
 
     /// <summary>
     /// Gives the AppDomain the manager ASP.NET gives its own from .NET Framework 4.5 on, which keeps a request's
     /// principal and culture over an <c>await</c>. A host that has one of its own keeps it.
     /// </summary>
-    static void SetAppDomainManager()
+    static void SetAppDomainManager(long token)
     {
         if (AppDomain.CurrentDomain.DomainManager != null)
         {
-            HostCallbacks.Log(HostCallbacks.Warning, $"The process has an AppDomainManager, {AppDomain.CurrentDomain.DomainManager.GetType()}, so ASP.NET's isn't used: what a request sets Thread.CurrentPrincipal to may not last over an await.");
+            HostCallbacks.Log(HostCallbacks.Warning, LogEvents.OtherAppDomainManager, token, $"The process has an AppDomainManager, {AppDomain.CurrentDomain.DomainManager.GetType()}, so ASP.NET's isn't used: what a request sets Thread.CurrentPrincipal to may not last over an await.");
             return;
         }
 
@@ -168,7 +168,7 @@ sealed class IntegratedHosting : ApplicationHosting
         var application = $"{context.VirtualPath} at {context.PhysicalPath} (host {token})";
         Internals.Field(typeof(HttpRuntime), "_appDomainUnloadallback").SetValue(runtime, new WaitCallback(_ => End(runtime, token, application)));
 
-        HostAssemblies.Reference();
+        HostAssemblies.Reference(token);
 
         var path = Internals.Invoke(Internals.Method(Internals.Type("System.Web.VirtualPath"), "Create", typeof(string)), null, context.VirtualPath);
         var host = (IApplicationHost)Activator.CreateInstance(Internals.Type("System.Web.Hosting.SimpleApplicationHost"), BindingFlags.NonPublic | BindingFlags.Instance, null, [path, context.PhysicalPath], null);
@@ -202,7 +202,7 @@ sealed class IntegratedHosting : ApplicationHosting
         }
         catch (Exception e)
         {
-            TryLogError("Ending the integrated ASP.NET application for {0} failed: ", application, e);
+            TryLogError(LogEvents.IntegratedEndFailed, "Ending the integrated ASP.NET application for {0} failed.", token, application, e);
         }
 
         try
@@ -215,27 +215,27 @@ sealed class IntegratedHosting : ApplicationHosting
                 }
                 catch (Exception e)
                 {
-                    TryLogError("A DomainUnload handler of the integrated ASP.NET application for {0} failed: ", application, e);
+                    TryLogError(LogEvents.DomainUnloadHandlerFailed, "A DomainUnload handler of the integrated ASP.NET application for {0} failed.", token, application, e);
                 }
             }
         }
         catch (Exception e)
         {
-            TryLogError("Calling the DomainUnload handlers of the integrated ASP.NET application for {0} failed: ", application, e);
+            TryLogError(LogEvents.DomainUnloadHandlersFailed, "Calling the DomainUnload handlers of the integrated ASP.NET application for {0} failed.", token, application, e);
         }
 
         HostCallbacks.HostUnloaded(token);
     }
 
     /// <summary>
-    /// Logs <paramref name="format"/> as an Error, with <paramref name="application"/> for its <c>{0}</c>, followed by
-    /// <paramref name="exception"/>, throwing nothing: the message is built inside the guard.
+    /// Logs <paramref name="format"/> as an Error, with <paramref name="application"/> for its <c>{0}</c>, and
+    /// <paramref name="exception"/> as its exception, throwing nothing: the message is built inside the guard.
     /// </summary>
-    static void TryLogError(string format, string application, Exception exception)
+    static void TryLogError(int eventId, string format, long token, string application, Exception exception)
     {
         try
         {
-            HostCallbacks.Log(HostCallbacks.Error, string.Format(CultureInfo.InvariantCulture, format, application) + exception);
+            HostCallbacks.Log(HostCallbacks.Error, eventId, token, string.Format(CultureInfo.InvariantCulture, format, application), exception);
         }
         catch
         {

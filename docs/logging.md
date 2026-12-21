@@ -7,9 +7,9 @@ a log provider first.
 | Category | What it logs | Event IDs |
 | --- | --- | --- |
 | `Alethic.AspNetCore.SystemWeb.Applications` | applications and their AppDomains: starting, recycling, unloading and stopping | 101 to 136 |
-| `Alethic.AspNetCore.SystemWeb.Requests` | single requests: handing them to ASP.NET, reading their bodies, writing ASP.NET's responses | 201 to 218 |
-| `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests | 301 to 303 |
-| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | none |
+| `Alethic.AspNetCore.SystemWeb.Requests` | single requests: handing them to ASP.NET, reading their bodies, writing ASP.NET's responses, and the errors ASP.NET answers them with | 201 to 221 |
+| `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests | 301 to 304 |
+| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 448 |
 
 The first three are the host side's.
 
@@ -100,19 +100,26 @@ This is [getting-started's host](getting-started.md#a-net-framework-48-host), wi
 
 ## The .NET Framework side's messages
 
-- **Plain text.** Each arrives as a single value, `{Message}`, with no named values or event ID of its own. An
-  exception comes as text at the end of the message, not as the log entry's exception.
+- **Event IDs and text.** Each line has an event ID of its own, from 401 to 448, and arrives as one value, `{Message}`,
+  its placeholders filled in already: that is why they are lowercase below. A line about an application has that
+  application's `{VirtualPath}`, `{PhysicalPath}` and `{AppId}` too, and the host's `{Token}` for the AppDomain it is
+  about, as the host side's lines have them; a line about no application, `ready` say, has none of them.
+- **An exception as the entry's exception.** A line that reports an exception ends at its full stop, and carries the
+  exception as the log entry's. Its type is the library's own, and its `ToString()` gives the .NET Framework side's
+  exception as it was, with its type, message, stack and inner exceptions, which is what a console or a file shows.
 - **Levels:** Debug, Information, Warning or Error.
 - **AppDomains by name and host token.** A line about an ASP.NET AppDomain names it by ASP.NET's own name for it,
   `HttpRuntime.AppDomainId`, and the host's token for it, `(host {token})`, which the host side's lines about the same
   AppDomain give as `(host {Token})`.
 - **Standard error, before the log.** As it starts, until it can reach the host's log, the .NET Framework side writes to
-  standard error. So if it fails to start, its error, `Bootstrap failed: {e}`, may be on standard error rather than in
-  the log.
-- **More than one host in a process.** The .NET Framework side's messages go to the log of the host that last started
-  an application, mapped or registered, whichever host they concern; once that host stops, to the one started before it
-  that still runs. So does the host side's `ASP.NET's {Callback} callback failed for a request the host could not
-  find.`, which can't be tied to a host. Every other host-side message goes to the log of the host it concerns.
+  standard error. So if it fails to start, its error, `Bootstrap failed.` and the reason, may be on standard error
+  rather than in the log.
+- **More than one host in a process.** A line about an application goes to the log of the host that maps or registered
+  it. A line about no application, about the process or the .NET Framework thread pool say, goes to the log of the host
+  that last started an application; once that host stops, to the one started before it that still runs. So does a line
+  about an AppDomain that its host has let go of, as it has unloaded, and the host side's `ASP.NET's {Callback} callback
+  failed for a request the host could not find.`, which can't be tied to a host. Every other host-side message goes to
+  the log of the host it concerns.
 
 The host side's messages are structured, with named values such as `{VirtualPath}`, `{PhysicalPath}`, `{AppId}`,
 `{Token}` and `{Path}`, which a structured log keeps as properties, and each has an event ID of its own. `{Path}` is all
@@ -125,56 +132,57 @@ request have them, so that a provider that includes scopes ties them to the requ
 ## The messages, by when they appear
 
 These are all the messages from Information up, on both sides, grouped by when they come. Each gives its level, its
-side, the host side's event ID, its text with the placeholders a log fills in, and what it means. `{PhysicalPath}`
-always ends in a backslash. A message that can come again and again says how often it is logged at most.
+side, its event ID, its text with the placeholders a log fills in, and what it means. `{PhysicalPath}` always ends in a
+backslash. A message that can come again and again says how often it is logged at most.
 
 ### As the host starts, and as an AppDomain comes up
 
-- **Information**, .NET Framework side: `.NET Framework {version} ready in the default AppDomain, from {path}`. The
-  .NET Framework side has started, once per process. `{path}` is the `Alethic.AspNetCore.SystemWeb.Shim.dll` in the
+- **Information**, .NET Framework side (401): `.NET Framework {version} ready in the default AppDomain, from {path}`.
+  The .NET Framework side has started, once per process. `{path}` is the `Alethic.AspNetCore.SystemWeb.Shim.dll` in the
   `systemweb` folder.
-- **Error**, .NET Framework side: `Bootstrap failed: {e}`. The .NET Framework side could not start. It may be on
+- **Error**, .NET Framework side (402): `Bootstrap failed.` The .NET Framework side could not start. It may be on
   standard error rather than in the log. The mapping then fails with `Starting the System.Web bridge failed: 0x{hr}.`
   See [troubleshooting](troubleshooting.md#the-host-doesnt-start).
 - **Information**, host side (101): `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.` A mapping has
   given the application its app ID. See [starting and stopping](starting-and-stopping.md#app-ids).
-- **Information**, .NET Framework side: `ASP.NET AppDomain {id} up for {vpath} (host {token})`, ending
-  `; it ignores changes to its files` under `Never` and for an integrated application. ASP.NET has created an AppDomain
-  for the application, or set an integrated one up in the host's.
-- **Information**, .NET Framework side: `The .NET Framework thread pool starts {min} worker threads and {minIo} for I/O
-  without delay, and has at most {max} and {maxIo}, as it stands once ASP.NET has come up for {vp} at {pp}.` Once per
-  process, for the first AppDomain; at Debug for the others. See [threads](threads.md#the-net-framework-thread-pool).
-- **Information**, .NET Framework side: `ASP.NET lowered how many threads the .NET Framework thread pool starts without
-  delay to {to} as it came up for {vp} at {pp}; it is back at {min} worker threads and {minIo} for I/O.` ASP.NET sets
-  the pool's minimum as it creates an AppDomain, and the library has put back the higher one an application or the host
-  had set.
+- **Information**, .NET Framework side (403): `ASP.NET AppDomain {id} up for {vpath} (host {token})`, ending `; it
+  ignores changes to its files` under `Never` and for an integrated application. ASP.NET has created an AppDomain for
+  the application, or set an integrated one up in the host's.
+- **Information**, .NET Framework side (404): `The .NET Framework thread pool starts {min} worker threads and {minIo}
+  for I/O without delay, and has at most {max} and {maxIo}, as it stands once ASP.NET has come up for {vp} at {pp}.`
+  Once per process, for the first AppDomain; at Debug for the others. See
+  [threads](threads.md#the-net-framework-thread-pool).
+- **Information**, .NET Framework side (405): `ASP.NET lowered how many threads the .NET Framework thread pool starts
+  without delay to {to} as it came up for {vp} at {pp}; it is back at {min} worker threads and {minIo} for I/O.` ASP.NET
+  sets the pool's minimum as it creates an AppDomain, and the library has put back the higher one an application or the
+  host had set.
 - **Information**, host side (102): `ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) created in
   {Elapsed} ms.` The AppDomain serves from now on. It follows the `up for` line.
 - **Information**, host side (112): `ASP.NET application for {VirtualPath} at {PhysicalPath} started in the host's
   AppDomain in {Elapsed} ms.` An integrated application has started (.NET Framework only).
-- **Warning**, .NET Framework side: `The application in AppDomain {id} recycles as with OnChange, not Overlapped: its
-  web.config turns on compilation's optimizeCompilations, with which a new AppDomain would get the code of the one
+- **Warning**, .NET Framework side (406): `The application in AppDomain {id} recycles as with OnChange, not Overlapped:
+  its web.config turns on compilation's optimizeCompilations, with which a new AppDomain would get the code of the one
   still serving.` See [recycling](recycling.md#overlapped).
-- **Warning**, .NET Framework side: `ASP.NET may unload AppDomain {id} (host {token}) before a request has left it that
-  takes longer than its shutdownTimeout: {e}`. Such a request still ends, as ASP.NET waits for it, but the AppDomain
-  may then unload before the request is out of it, and that ends the host's process. This is untested. See
+- **Warning**, .NET Framework side (407): `ASP.NET may unload AppDomain {id} (host {token}) before a request has left it
+  that takes longer than its shutdownTimeout.` Such a request still ends, as ASP.NET waits for it, but the AppDomain may
+  then unload before the request is out of it, and that ends the host's process. This is untested. See
   [`hostingEnvironment`](web-config.md#hostingenvironment).
-- **Warning**, .NET Framework side: `Whether ASP.NET has begun to unload AppDomain {id} (host {token}) could not be
-  read; only ApplicationManager's table tells.`
-- **Warning**, .NET Framework side: `The process has an AppDomainManager, {type}, so ASP.NET's isn't used: what a
+- **Warning**, .NET Framework side (408): `Whether ASP.NET has begun to unload AppDomain {id} (host {token}) could not
+  be read; only ApplicationManager's table tells.`
+- **Warning**, .NET Framework side (409): `The process has an AppDomainManager, {type}, so ASP.NET's isn't used: what a
   request sets Thread.CurrentPrincipal to may not last over an await.` Integrated only.
-- **Warning**, .NET Framework side: `{file}, in the host's folder, does not load, so the application's pages can't use
-  it: {e}`. Integrated only: an assembly in the host's folder, which is the application's `bin`, failed to load.
+- **Warning**, .NET Framework side (410): `{file}, in the host's folder, does not load, so the application's pages can't
+  use it.` Integrated only: an assembly in the host's folder, which is the application's `bin`, failed to load.
 
 ### When an application can't be created or initialized
 
 [Starting and stopping](starting-and-stopping.md#a-broken-application-after-start) has what clients get meanwhile.
 
-- **Error**, .NET Framework side: `ASP.NET could not initialize the application in AppDomain {id} (host {token}):
-  {error}`. `{error}` is ASP.NET's own: a compile error in `App_Code`, say, or a `web.config` that doesn't parse.
-- **Error**, .NET Framework side: `Creating the ASP.NET AppDomain for {vp} at {pp} failed: {e}`, or for an integrated
-  application `Starting the ASP.NET application for {vp} at {pp} in the host's AppDomain failed: {e}`. `{e}` is the
-  reason: a `SecurityException` for an application set to partial trust, for one.
+- **Error**, .NET Framework side (412): `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`
+  Its exception is ASP.NET's own error: a compile error in `App_Code`, say, or a `web.config` that doesn't parse.
+- **Error**, .NET Framework side (413): `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`, or for an integrated
+  application (414) `Starting the ASP.NET application for {vp} at {pp} in the host's AppDomain failed.` Its exception is
+  the reason: a `SecurityException` for an application set to partial trust, for one.
 - **Error**, host side (104): `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed.` as the host
   starts, or (105) `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the
   next {Seconds} s.` after it has.
@@ -191,17 +199,17 @@ always ends in a backslash. A message that can come again and again says how oft
 - **Warning**, host side (108): `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was
   created {Count} times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change
   its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?`
-- **Information**, .NET Framework side: `The ASP.NET AppDomain for {vp} at {pp} began to unload while it was created,
-  and was let go.` It began to unload as it came up, after a change to the application's files, say. Another attempt
-  follows.
+- **Information**, .NET Framework side (415): `The ASP.NET AppDomain for {vp} at {pp} began to unload while it was
+  created, and was let go.` It began to unload as it came up, after a change to the application's files, say. Another
+  attempt follows.
 - **Information**, host side (109): `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still
   registered under app ID {AppId}; waiting up to {Seconds} s for it to go.`
 - **Warning**, host side (110): `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered
   under app ID {AppId} after {Seconds} s, so no new one was created; requests get 503 until it goes.`
-- **Warning**, .NET Framework side: `Unregistering the ISAPIRuntime of the ASP.NET AppDomain for {vp} at {pp} (host
-  {token}) failed: {e}`. Not for an AppDomain that has unloaded meanwhile, which is nothing to report.
-- **Error**, .NET Framework side: `The ASP.NET AppDomain for {vp} at {pp} (host {token}) failed to start, and starting
-  to unload it failed too: {e}`.
+- **Warning**, .NET Framework side (416): `Unregistering the ISAPIRuntime of the ASP.NET AppDomain for {vp} at {pp}
+  (host {token}) failed.` Not for an AppDomain that has unloaded meanwhile, which is nothing to report.
+- **Error**, .NET Framework side (417): `The ASP.NET AppDomain for {vp} at {pp} (host {token}) failed to start, and
+  starting to unload it failed too.`
 
 ### While requests are served
 
@@ -214,19 +222,28 @@ always ends in a backslash. A message that can come again and again says how oft
 - **Error**, host side (303): `No thread could be started to start the ASP.NET application for {VirtualPath} at
   {PhysicalPath} on, so requests that find no AppDomain of it are answered with 500: {Count} since the last of these
   lines.` At most once a minute. The process is out of memory for threads, most likely.
-- **Warning**, .NET Framework side: `What is queued to the .NET Framework thread pool has waited over a second for a
-  thread: ...`, which goes on to say what waits meanwhile and what to do. At most once a minute, ending
-  `{n} more since the last line like this.` when there were more. Then, at Information: `What was queued to the .NET
+- **Error**, host side (219): `The ASP.NET application for {VirtualPath} at {PhysicalPath} failed on {Method} {Path},
+  and answered {Status}: {Count} since the last of these lines.` At most once a minute for each application. Its
+  exception is the error ASP.NET answered the request with, as the application left it after its `Application_Error`:
+  what a page threw, say, or `Request timed out.` for `executionTimeout`. `{Status}` is the status the response went out
+  with. Not for an error the application cleared with `Server.ClearError()`. One that says the request was at fault, a
+  page that isn't there say, and one whose client had gone come at [Debug](#debug) instead. ASP.NET's own error pages
+  and health monitoring report the error too, as under IIS.
+- **Warning**, .NET Framework side (418): `What is queued to the .NET Framework thread pool has waited over a second for
+  a thread: ...`, which goes on to say what waits meanwhile and what to do. At most once a minute, ending `{n} more
+  since the last line like this.` when there were more. Then, at Information (419): `What was queued to the .NET
   Framework thread pool ran after {seconds} s.` See [threads](threads.md#the-net-framework-thread-pool).
-- **Warning**, .NET Framework side: `{waiting} of the .NET Framework thread pool's threads wait for their clients at
-  once, more than the {most} the pool is given room for: ... Are many clients slow, or gone without closing?` At most
+- **Warning**, .NET Framework side (420): `Nothing watches whether the .NET Framework thread pool runs what is queued to
+  it without delay.` Once per process: the Warning above can't come.
+- **Warning**, .NET Framework side (421): `{waiting} of the .NET Framework thread pool's threads wait for their clients
+  at once, more than the {most} the pool is given room for: ... Are many clients slow, or gone without closing?` At most
   once a minute. See [threads](threads.md#the-net-framework-thread-pool).
-- **Warning**, .NET Framework side: `The .NET Framework thread pool keeps its minimum at {kept} worker threads, though
-  the library asked for {wanted}, its maximum being {max}: ...` Once per process: the pool's configuration keeps the
-  library from making room for threads that wait for their clients. See
+- **Warning**, .NET Framework side (422): `The .NET Framework thread pool keeps its minimum at {kept} worker threads,
+  though the library asked for {wanted}, its maximum being {max}: ...` Once per process: the pool's configuration keeps
+  the library from making room for threads that wait for their clients. See
   [threads](threads.md#the-net-framework-thread-pool).
-- **Error**, .NET Framework side: `Changing the .NET Framework thread pool's limits for a thread that waits for its
-  client failed: {e}`. At most once a minute, saying how many more there were.
+- **Error**, .NET Framework side (423): `Changing the .NET Framework thread pool's limits for a thread that waits for
+  its client failed.` At most once a minute, saying how many more there were.
 - **Warning**, host side (213): `ASP.NET's response to {Path} is longer than its Content-Length says, and ends there.`
   See [responses](responses.md#a-response-that-cant-go-out-whole).
 - **Warning**, host side (214): `Dropped the {Header} header, which Kestrel refused, from the response to {Path}:
@@ -253,39 +270,39 @@ always ends in a backslash. A message that can come again and again says how oft
 - **Error**, host side (210): `Closing the connection of the request to {Path} for ASP.NET failed.`
 - **Error**, host side (211): `ASP.NET's {Callback} callback failed for a request the host could not find.` A fault of
   the library's.
-- **Warning**, .NET Framework side: `A thread abort ended the request to {path} in ASP.NET AppDomain {id} (host
-  {token}){outcome} The thread goes on to the next request.` At most once a minute for each AppDomain, ending
-  `{n} more since the last line like this.` when there were more. `{outcome}` says what the client got: `, and ASP.NET
-  ended the response as when a page throws, with status {status}.`, or ` before ASP.NET had ended it, and the host
-  answers it with 500, or cuts the response short if part of it has gone out.` The abort may be the page's own, or
-  one that code aborting threads it doesn't own aimed at an earlier request: see
+- **Warning**, .NET Framework side (424): `A thread abort ended the request to {path} in ASP.NET AppDomain {id} (host
+  {token}){outcome} The thread goes on to the next request.` At most once a minute for each AppDomain, ending `{n} more
+  since the last line like this.` when there were more. `{outcome}` says what the client got: `, and ASP.NET ended the
+  response as when a page throws, with status {status}.`, or ` before ASP.NET had ended it, and the host answers it with
+  500, or cuts the response short if part of it has gone out.` The abort may be the page's own, or one that code
+  aborting threads it doesn't own aimed at an earlier request: see
   [threads](threads.md#threadabort-responseend-and-executiontimeout).
-- **Error**, .NET Framework side: `Processing the request to {path} in ASP.NET AppDomain {id} (host {token}) failed:
-  {e}`, or, for a request that could not even be read, `Processing a request in ASP.NET AppDomain {id} (host {token})
-  failed before it was read: {e}`.
-- **Error**, .NET Framework side: `The response of ASP.NET AppDomain {id} (host {token}) to {path} is not whole, as
-  part of it could not be sent: {e}`. See [responses](responses.md#a-response-that-cant-go-out-whole). Not for a thread
+- **Error**, .NET Framework side (425): `Processing the request to {path} in ASP.NET AppDomain {id} (host {token})
+  failed.`, or, for a request that could not even be read, `Processing a request in ASP.NET AppDomain {id} (host
+  {token}) failed before it was read.` A fault of the library's.
+- **Error**, .NET Framework side (426): `The response of ASP.NET AppDomain {id} (host {token}) to {path} is not whole,
+  as part of it could not be sent.` See [responses](responses.md#a-response-that-cant-go-out-whole). Not for a thread
   abort that comes while the response is being sent: the Warning about the abort reports that, and this line comes at
   Debug.
-- **Error**, .NET Framework side: `Handing the end of the response of ASP.NET AppDomain {id} (host {token}) to {path}
-  to the host failed: {e}`. ASP.NET also reports it to its health monitoring. Not for a thread abort, which goes on to
+- **Error**, .NET Framework side (428): `Handing the end of the response of ASP.NET AppDomain {id} (host {token}) to
+  {path} to the host failed.` ASP.NET also reports it to its health monitoring. Not for a thread abort, which goes on to
   end the request: the Warning about the abort reports that, and this line comes at Debug.
-- **Warning**, .NET Framework side: `ASP.NET AppDomain {id} gets no account for requests without a signed-in user:
-  {e}`. Windows would not give ASP.NET the host's account for anonymous requests. See
+- **Warning**, .NET Framework side (430): `ASP.NET AppDomain {id} gets no account for requests without a signed-in
+  user.` Windows would not give ASP.NET the host's account for anonymous requests. See
   [sign-in](sign-in-and-certificates.md#anonymous-requests-impersonation-and-file-permissions).
 
 ### When an AppDomain unloads
 
-- **Information**, .NET Framework side: `ASP.NET AppDomain {id} unloading (host {token}): {ShutdownReason}`, once for
-  each AppDomain. `{ShutdownReason}` is ASP.NET's reason for every recycle: `ConfigurationChange`,
+- **Information**, .NET Framework side (432): `ASP.NET AppDomain {id} unloading (host {token}): {ShutdownReason}`, once
+  for each AppDomain. `{ShutdownReason}` is ASP.NET's reason for every recycle: `ConfigurationChange`,
   `BinDirChangeOrDirectoryRename`, `UnloadAppDomainCalled` and so on. It ends `, immediately` if ASP.NET stops the
-  library in the AppDomain without letting it finish first, which it does only when the AppDomain unloads before
-  ASP.NET could stop it the usual way.
-- **Warning**, .NET Framework side: `ASP.NET's shutdownTimeout has run out with {count} call(s) of the host's still
-  running in ASP.NET AppDomain {id} (host {token}), for {vpath} at {ppath}.`, followed by what comes of it: `It unloads
-  once they have returned, however long that takes.`; for an integrated application, `ASP.NET ends the integrated
-  application once its requests have ended.`; or, where the warning about `shutdownTimeout` above came as the AppDomain
-  came up, that ASP.NET may unload it while a request is still in it, which ends the process. See
+  library in the AppDomain without letting it finish first, which it does only when the AppDomain unloads before ASP.NET
+  could stop it the usual way.
+- **Warning**, .NET Framework side (433): `ASP.NET's shutdownTimeout has run out with {count} call(s) of the host's
+  still running in ASP.NET AppDomain {id} (host {token}), for {vpath} at {ppath}.`, followed by what comes of it: `It
+  unloads once they have returned, however long that takes.`; for an integrated application, `ASP.NET ends the
+  integrated application once its requests have ended.`; or, where the warning about `shutdownTimeout` above came as the
+  AppDomain came up, that ASP.NET may unload it while a request is still in it, which ends the process. See
   [`hostingEnvironment`](web-config.md#hostingenvironment).
 - **Information**, host side (135): `The ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) has
   unloaded, {Seconds} s after ASP.NET began to unload it.`
@@ -293,16 +310,16 @@ always ends in a backslash. A message that can come again and again says how oft
   unload {Seconds} s ago, and is still loaded, with all it holds, though no call into it runs: ASP.NET waits for
   requests of its own to end, asynchronous ones say. Do its pages wait for something that doesn't come?` A minute after
   ASP.NET began to unload it, if it is still there. Each such AppDomain keeps its memory, and its app ID, until it goes.
-- **Error**, .NET Framework side: `Starting to unload ASP.NET AppDomain {id} (host {token}) failed: {e}`,
-  `Stopping the ASP.NET AppDomain of host {token} failed: {e}` or `Letting ASP.NET AppDomain {id} (host {token})
-  unload, as the host's last call into it has returned, failed: {e}`.
+- **Error**, .NET Framework side: (434) `Starting to unload ASP.NET AppDomain {id} (host {token}) failed.`, (435)
+  `Stopping the ASP.NET AppDomain of host {token} failed.` or (436) `Letting ASP.NET AppDomain {id} (host {token})
+  unload, as the host's last call into it has returned, failed.`
 
 ### Under `Overlapped` only
 
 [Recycling](recycling.md#overlapped) has what each of these means for the application.
 
-- **Information**, .NET Framework side: `ASP.NET is to unload AppDomain {id} (host {token}): {reason}; it serves until
-  another has taken over.`
+- **Information**, .NET Framework side (438): `ASP.NET is to unload AppDomain {id} (host {token}): {reason}; it serves
+  until another has taken over.`
 - **Information**, host side (125): `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token})
   answered {Url} with {Status} in {Elapsed} ms.` One line for each warm-up URL.
 - **Warning**, host side (126): `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) answered
@@ -331,18 +348,19 @@ always ends in a backslash. A message that can come again and again says how oft
   {VirtualPath} at {PhysicalPath} could not take over. The last one no longer serves, so the next request creates
   another.` The reason is the entry's exception:
   [troubleshooting](troubleshooting.md#an-overlapped-recycle-never-takes-over) lists them.
-- **Error**, .NET Framework side: `The request for {url} that AppDomain {id} was to warm up with failed: {error}`, or
-  `Processing the warm-up request for {url} in ASP.NET AppDomain {id} (host {token}) failed: {e}`. A thread abort that
-  ends a warm-up request is the Warning under [While requests are served](#while-requests-are-served).
-- **Warning**, .NET Framework side: `The next AppDomain after ASP.NET AppDomain {id} (host {token}) may not have
-  translations that have changed: {e}`, `Objects of App_Code's types from before a change to it may not be readable in
-  ASP.NET AppDomain {id} (host {token}): {e}`, `What ASP.NET compiles for ASP.NET AppDomain {id} (host {token}), which
-  is to unload, is not all kept apart from the next AppDomain's: {e}` or `ASP.NET goes on watching the files of ASP.NET
-  AppDomain {id} (host {token}), which is to unload: {e}`. Each says what the next AppDomain may lack.
+- **Error**, .NET Framework side (439): `The request for {url} that AppDomain {id} was to warm up with failed.`, with
+  ASP.NET's error as its exception, or (425) `Processing the warm-up request for {url} in ASP.NET AppDomain {id} (host
+  {token}) failed.` A thread abort that ends a warm-up request is the Warning under [While requests are
+  served](#while-requests-are-served).
+- **Warning**, .NET Framework side: (440) `The next AppDomain after ASP.NET AppDomain {id} (host {token}) may not have
+  translations that have changed.`, (441) `Objects of App_Code's types from before a change to it may not be readable in
+  ASP.NET AppDomain {id} (host {token}).`, (442) `What ASP.NET compiles for ASP.NET AppDomain {id} (host {token}), which
+  is to unload, is not all kept apart from the next AppDomain's.` or (443) `ASP.NET goes on watching the files of
+  ASP.NET AppDomain {id} (host {token}), which is to unload.` Each says what the next AppDomain may lack.
 - **Error**, host side (133): `Having the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) serve
   until another has taken over failed, so it unloads.`
-- **Error**, .NET Framework side: `Holding off the unloading of ASP.NET AppDomain {id} (host {token}) failed, so it
-  unloads: {e}`.
+- **Error**, .NET Framework side (444): `Holding off the unloading of ASP.NET AppDomain {id} (host {token}) failed, so
+  it unloads.`
 
 ### When an integrated application ends
 
@@ -353,10 +371,10 @@ always ends in a backslash. A message that can come again and again says how oft
   host failed.`
 - **Information**, host side (116): `The ASP.NET application for {VirtualPath} at {PhysicalPath} has ended in the
   host's AppDomain.`
-- **Error**, .NET Framework side: `Ending the integrated ASP.NET application for {vp} at {pp} (host {token}) failed:
-  {e}`, `A DomainUnload handler of the integrated ASP.NET application for {vp} at {pp} (host {token}) failed: {e}` or
-  `Calling the DomainUnload handlers of the integrated ASP.NET application for {vp} at {pp} (host {token}) failed:
-  {e}`.
+- **Error**, .NET Framework side: (445) `Ending the integrated ASP.NET application for {vp} at {pp} (host {token})
+  failed.`, (446) `A DomainUnload handler of the integrated ASP.NET application for {vp} at {pp} (host {token}) failed.`
+  or (447) `Calling the DomainUnload handlers of the integrated ASP.NET application for {vp} at {pp} (host {token})
+  failed.`
 
 ### When the host stops
 
@@ -374,8 +392,8 @@ always ends in a backslash. A message that can come again and again says how oft
 
 ### When the process ends at once
 
-- **Error**, .NET Framework side: `A thread that an ASP.NET application has run on, in AppDomain {name}, can't stop
-  impersonating (error {code}), so the process ends.` `{code}` is the Win32 error. The process then ends with
+- **Error**, .NET Framework side (448): `A thread that an ASP.NET application has run on, in AppDomain {name}, can't
+  stop impersonating (error {code}), so the process ends.` `{code}` is the Win32 error. The process then ends with
   `Environment.FailFast`, whose message goes to the Windows Application event log. See
   [threads](threads.md#each-request-starts-on-a-clean-thread).
 
@@ -394,14 +412,31 @@ At Debug the host side adds:
   {Status}.`: the server refused the body, or the client left;
 - (215) `The response to {Path} was cut short.`: its client had gone, most likely;
 - (216) `ASP.NET could not finish its response to {Path}, which is answered with 500 if none of it had gone out, and
-  otherwise cut short: its client had gone, or the .NET Framework side has logged why.`
+  otherwise cut short: its client had gone, or the .NET Framework side has logged why.`;
+- (220) `The ASP.NET application for {VirtualPath} at {PhysicalPath} answered {Method} {Path} with an error that says
+  the request was at fault: {Status}.`: a page that isn't there, say, which ASP.NET answers with 404, the error as the
+  entry's exception;
+- (221) `The ASP.NET application for {VirtualPath} at {PhysicalPath} failed on {Method} {Path}, whose client has gone.`:
+  the client's going may be why, the error as the entry's exception;
+- (304) `One of the threads that run ASP.NET's requests ended by {Cause}, which came after its last call into ASP.NET
+  had returned; nothing it was given is lost.`: on .NET Framework, an abort or an interrupt that code aimed at a request
+  the thread had run, which came as the thread waited for its next. See
+  [threads](threads.md#threadabort-responseend-and-executiontimeout).
 
-The .NET Framework side adds `Something an AppDomain compiled before it unloaded stays in Temporary ASP.NET Files: {e}`,
-`The response of ASP.NET AppDomain {id} (host {token}) to {path} is not whole, as a thread abort came while part of it
-was being sent.`, `Handing the end of the response of ASP.NET AppDomain {id} (host {token}) to {path} to the host was
-cut short by a thread abort.`, the thread pool's limits for every AppDomain after the first, and, for an integrated
-application, `The host had read its .NET Framework configuration file; ConfigurationManager reads the application's
-web.config from now on.`
+The .NET Framework side adds:
+
+- (431) `A thread came into ASP.NET AppDomain {id} (host {token}) with {what} still pending from before this request; it
+  was cancelled, and the request runs as usual.`, or `A thread came to start the ASP.NET application for {vp} at {pp}
+  with {what} still pending from before; it was cancelled, and the start goes on as usual.`: `{what}` is `an abort`, `an
+  interrupt` or both, which code aimed at a request the thread had run. See
+  [threads](threads.md#threadabort-responseend-and-executiontimeout);
+- (427) `The response of ASP.NET AppDomain {id} (host {token}) to {path} is not whole, as a thread abort came while part
+  of it was being sent.` and (429) `Handing the end of the response of ASP.NET AppDomain {id} (host {token}) to {path}
+  to the host was cut short by a thread abort.`: the Warning about the abort reports it;
+- (437) `Something an AppDomain compiled before it unloaded stays in Temporary ASP.NET Files.`;
+- (404) the thread pool's limits, for every AppDomain after the first;
+- (411) `The host had read its .NET Framework configuration file; ConfigurationManager reads the application's
+  web.config from now on.`, for an integrated application.
 
 ### What to alert on
 
@@ -412,4 +447,5 @@ web.config from now on.`
 - Under `Overlapped`, `could not take over` (118, 119): the old AppDomain then goes on serving, and nothing else shows
   that the application's new files aren't in use. And a warm-up URL answered with 404 (126).
 
-ASP.NET's own error pages, tracing and health monitoring work as they do under IIS, beside this log.
+ASP.NET's own error pages, tracing and health monitoring work as they do under IIS, beside this log, which has the
+errors ASP.NET answers requests with too (219).

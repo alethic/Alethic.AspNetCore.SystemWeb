@@ -86,8 +86,8 @@ beside the host. See [deployment](deployment.md#how-systemweb-gets-there).
 On both targets:
 
 - `Starting the System.Web bridge failed: 0x{hr}.` (`InvalidOperationException`). The .NET Framework side could not
-  start. Its own error is in the log as `Bootstrap failed: {e}`, or on standard error if it failed before it could
-  reach the log.
+  start. Its own error is in the log as `Bootstrap failed.`, with the reason as the entry's exception, or on standard
+  error if it failed before it could reach the log.
 
 **One mode per process**, on .NET Framework. A process runs either external applications, as many as it maps, or one
 integrated application. See [hosting modes](hosting-modes.md#one-mode-per-process).
@@ -103,16 +103,16 @@ Each is an `InvalidOperationException`, and says what to do.
 **The application**, which a mapping starts with `StartImmediately`, the default:
 
 - `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.`
-  (`InvalidOperationException`). The log has ASP.NET's own error, in the .NET Framework side's
-  `ASP.NET could not initialize the application in AppDomain {id} (host {token}): {error}`: code in `App_Code` that
+  (`InvalidOperationException`). The log has ASP.NET's own error, as the exception of the .NET Framework side's
+  `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`: code in `App_Code` that
   doesn't compile, say, or a `web.config` that doesn't parse. Fix the application. With `StartImmediately` off, the host
   starts all the same, and the application's requests get the error instead; see
   [starting and stopping](starting-and-stopping.md#startimmediately).
 - `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
   (`InvalidOperationException`). The log has the .NET Framework side's `Creating the ASP.NET AppDomain for {vp} at {pp}
-  failed: {e}`, with the reason. The known cause is partial trust, such as `<trust level="Medium" />`: the AppDomain
-  then can't load the library, and `{e}` is a `SecurityException`. Partial trust isn't supported, in either mode. Set
-  the application to full trust.
+  failed.`, with the reason as its exception. The known cause is partial trust, such as `<trust level="Medium" />`: the
+  AppDomain then can't load the library, and the exception is a `SecurityException`. Partial trust isn't supported, in
+  either mode. Set the application to full trust.
 
 **An integrated application** (.NET Framework only). See
 [hosting modes](hosting-modes.md#what-integrated-hosting-refuses).
@@ -135,8 +135,8 @@ Each is an `InvalidOperationException`, and says what to do.
   - `The targetFramework of httpRuntime, '{value}', is not a version.` Give `targetFramework` a version, such as `4.8`.
 - `Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
   (`InvalidOperationException`). The log's `Starting the ASP.NET application for {vp} at {pp} in the host's AppDomain
-  failed: {e}` has the reason. One is `System.Web was used in the host before the application was mapped, and has
-  started without it. Map the application before the host uses anything in System.Web.`
+  failed.` has the reason, as its exception. One is `System.Web was used in the host before the application was mapped,
+  and has started without it. Map the application before the host uses anything in System.Web.`
 - `The ASP.NET application for {VirtualPath} at {PhysicalPath} ended as it started. Does its start-up unload its
   AppDomain?` (`InvalidOperationException`). Its start-up code unloads its AppDomain, with
   `HttpRuntime.UnloadAppDomain()` say, which an integrated application can't come back from. Take that call out of its
@@ -150,14 +150,14 @@ before the mapping can replace them is untested.
 - **An AppDomain could not be created.** The request that tried gets 500. The others get 503 until 5 seconds after the
   attempt, and then the next request tries again. The log has the Error `Creating the ASP.NET AppDomain for
   {VirtualPath} at {PhysicalPath} failed; requests get 503 for the next {Seconds} s.`, and the .NET Framework side's
-  `Creating the ASP.NET AppDomain for {vp} at {pp} failed: {e}` with the reason. Fix the application.
+  `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`, with the reason as its exception. Fix the application.
 - **ASP.NET could not initialize the application** once the host had started, as for a `web.config` that doesn't
   parse: after a recycle, say, or at the first request with `StartImmediately` off. The first request gets ASP.NET's
   error. The others get 503 until 5 seconds after the attempt. The log has the Warning `ASP.NET could not initialize
   the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it unloads the
   AppDomain, which it does after the first; then requests get 503 until {Seconds} s after this attempt, rather than
   each creating another AppDomain.` The .NET Framework side's `ASP.NET could not initialize the application in
-  AppDomain {id} (host {token}): {error}` has ASP.NET's reason. Fix the application.
+  AppDomain {id} (host {token}).` has ASP.NET's reason, as its exception. Fix the application.
 - **Three AppDomains in a row began to unload as they were created.** Requests get 503 for 5 seconds. The log has the
   Warning `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was created {Count}
   times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change its bin,
@@ -201,7 +201,9 @@ another is there.`
 
 ## 500 with an empty body
 
-ASP.NET's own 500s have its error page. One with no body is the library's:
+ASP.NET's own 500s have its error page, and the log has their error, at most once a minute for each application, as the
+exception of the Error `The ASP.NET application for {VirtualPath} at {PhysicalPath} failed on {Method} {Path}, and
+answered {Status}: {Count} since the last of these lines.` One with no body is the library's:
 
 - **An AppDomain could not be created.** The request that tried gets 500, and the next ones 503 for 5 seconds. See
   [Requests get 503](#requests-get-503).
@@ -236,16 +238,16 @@ another.` The attempts follow 5 seconds apart at first, twice as far apart each 
 The Error's exception says why:
 
 - `It answered {url} with {status}. The log has the error, if ASP.NET reported one.` A warm-up URL failed. The .NET
-  Framework side's `The request for {url} that AppDomain {id} was to warm up with failed: {error}` may have ASP.NET's
-  error. Fix the page, or the warm-up URLs.
+  Framework side's `The request for {url} that AppDomain {id} was to warm up with failed.` may have ASP.NET's error,
+  as its exception. Fix the page, or the warm-up URLs.
 - `ASP.NET could not initialize the application. The log has the details.` The .NET Framework side's `ASP.NET could not
-  initialize the application in AppDomain {id} (host {token}): {error}` has ASP.NET's own error.
+  initialize the application in AppDomain {id} (host {token}).` has ASP.NET's own error, as its exception.
 - `{undone} in a row began to unload as they came up. Does the application's start-up change its bin, App_Code,
   App_Browsers or web.config, or unload its AppDomain?`
 - `An earlier one is still registered under app ID {AppId}.`
 - `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
   ASP.NET could not create the AppDomain, as for an application set to partial trust. The .NET Framework side's
-  `Creating the ASP.NET AppDomain for {vp} at {pp} failed: {e}` has the reason.
+  `Creating the ASP.NET AppDomain for {vp} at {pp} failed.` has the reason, as its exception.
 
 Fix what the exception names. The next attempt, at the time the Error gives, takes the fix up.
 

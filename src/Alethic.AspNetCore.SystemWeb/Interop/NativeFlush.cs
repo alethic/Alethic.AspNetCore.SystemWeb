@@ -78,4 +78,21 @@ unsafe struct NativeFlush
     /// </summary>
     public IntPtr Room;
 
+    /// <summary>
+    /// With <see cref="End"/>: the error ASP.NET answered the request with, as the application left it after its
+    /// <c>Application_Error</c>, as text, its <c>ToString()</c>; or null, if there was none or the application cleared it.
+    /// </summary>
+    public char* Error;
+
+    /// <summary>
+    /// The length of <see cref="Error"/> in chars.
+    /// </summary>
+    public int ErrorLength;
+
+    /// <summary>
+    /// With <see cref="Error"/>: the status the error stands for. Below 500 for one that says the request was at fault,
+    /// a page that isn't there say; 500 or above for a failure of the application's.
+    /// </summary>
+    public int ErrorStatus;
+
 }

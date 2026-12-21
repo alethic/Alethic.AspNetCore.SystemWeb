@@ -238,11 +238,11 @@ The exception logged with it says why:
 
 | Exception text | Cause |
 | --- | --- |
-| `It answered {url} with {status}. The log has the error, if ASP.NET reported one.` | A warm-up request failed. Where ASP.NET reported an error, the .NET Framework side's Error has it: `The request for {url} that AppDomain {id} was to warm up with failed: {error}` |
-| `ASP.NET could not initialize the application. The log has the details.` | `web.config`, `App_Code` or the application's start-up failed. The .NET Framework side's Error has ASP.NET's own: `ASP.NET could not initialize the application in AppDomain {id} (host {token}): {error}` |
+| `It answered {url} with {status}. The log has the error, if ASP.NET reported one.` | A warm-up request failed. Where ASP.NET reported an error, the .NET Framework side's Error has it, as its exception: `The request for {url} that AppDomain {id} was to warm up with failed.` |
+| `ASP.NET could not initialize the application. The log has the details.` | `web.config`, `App_Code` or the application's start-up failed. The .NET Framework side's Error has ASP.NET's own, as its exception: `ASP.NET could not initialize the application in AppDomain {id} (host {token}).` |
 | `{undone} in a row began to unload as they came up. Does the application's start-up change its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?` | The new AppDomain's start-up recycled it, three times in a row. |
 | `An earlier one is still registered under app ID {AppId}.` | An older AppDomain of the application has not gone yet. |
-| `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.` | ASP.NET could not create the AppDomain, as for an application that asks for partial trust. The .NET Framework side's Error has the reason: `Creating the ASP.NET AppDomain for {vp} at {pp} failed: {e}` |
+| `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.` | ASP.NET could not create the AppDomain, as for an application that asks for partial trust. The .NET Framework side's Error has the reason, as its exception: `Creating the ASP.NET AppDomain for {vp} at {pp} failed.` |
 
 The failed AppDomain unloads. Attempts follow after 5 s, then 10, 20 and 40 s, and then every 60 s, until one takes
 over. Fix the deployment: the next attempt, at the time the Error gives, takes the fix up. A change while a new
@@ -322,22 +322,22 @@ serves until it has. Does it wait for something that one holds?`
 ### What keeps the two copies apart
 
 The .NET Framework side keeps what each copy compiles and loads apart, so that the new one gets the new code. Where it
-can't, it logs a Warning that only `Overlapped` gives, which says what may go wrong:
+can't, it logs a Warning that only `Overlapped` gives, which says what may go wrong, with the reason as its exception:
 
 - translations that have changed may be missing from the new copy:
 
-  `The next AppDomain after ASP.NET AppDomain {id} (host {token}) may not have translations that have changed: {e}`
+  `The next AppDomain after ASP.NET AppDomain {id} (host {token}) may not have translations that have changed.`
 - objects of `App_Code`'s types from before the change, in session state say, may not be readable:
 
   `Objects of App_Code's types from before a change to it may not be readable in ASP.NET AppDomain {id} (host
-  {token}): {e}`
+  {token}).`
 - what the two copies compile may not all be kept apart:
 
   `What ASP.NET compiles for ASP.NET AppDomain {id} (host {token}), which is to unload, is not all kept apart from the
-  next AppDomain's: {e}`
+  next AppDomain's.`
 - the old copy may go on watching its files:
 
-  `ASP.NET goes on watching the files of ASP.NET AppDomain {id} (host {token}), which is to unload: {e}`
+  `ASP.NET goes on watching the files of ASP.NET AppDomain {id} (host {token}), which is to unload.`
 
 After one of them, check the application once the new copy has taken over.
 
