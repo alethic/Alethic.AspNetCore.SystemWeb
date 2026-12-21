@@ -146,8 +146,7 @@ backslash. A message that can come again and again says how often it is logged a
 - **Information**, host side (101): `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.` A mapping has
   given the application its app ID. See [starting and stopping](starting-and-stopping.md#app-ids).
 - **Information**, .NET Framework side (403): `ASP.NET AppDomain {id} up for {vpath} (host {token})`, ending `; it
-  ignores changes to its files` under `Never` and for an integrated application. ASP.NET has created an AppDomain for
-  the application, or set an integrated one up in the host's.
+  ignores changes to its files` under `Never`. ASP.NET has created an AppDomain for the application.
 - **Information**, .NET Framework side (404): `The .NET Framework thread pool starts {min} worker threads and {minIo}
   for I/O without delay, and has at most {max} and {maxIo}, as it stands once ASP.NET has come up for {vp} at {pp}.`
   Once per process, for the first AppDomain; at Debug for the others. See
@@ -158,8 +157,6 @@ backslash. A message that can come again and again says how often it is logged a
   host had set.
 - **Information**, host side (102): `ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) created in
   {Elapsed} ms.` The AppDomain serves from now on. It follows the `up for` line.
-- **Information**, host side (112): `ASP.NET application for {VirtualPath} at {PhysicalPath} started in the host's
-  AppDomain in {Elapsed} ms.` An integrated application has started (.NET Framework only).
 - **Warning**, .NET Framework side (406): `The application in AppDomain {id} recycles as with OnChange, not Overlapped:
   its web.config turns on compilation's optimizeCompilations, with which a new AppDomain would get the code of the one
   still serving.` See [recycling](recycling.md#overlapped).
@@ -169,10 +166,6 @@ backslash. A message that can come again and again says how often it is logged a
   [`hostingEnvironment`](web-config.md#hostingenvironment).
 - **Warning**, .NET Framework side (408): `Whether ASP.NET has begun to unload AppDomain {id} (host {token}) could not
   be read; only ApplicationManager's table tells.`
-- **Warning**, .NET Framework side (409): `The process has an AppDomainManager, {type}, so ASP.NET's isn't used: what a
-  request sets Thread.CurrentPrincipal to may not last over an await.` Integrated only.
-- **Warning**, .NET Framework side (410): `{file}, in the host's folder, does not load, so the application's pages can't
-  use it.` Integrated only: an assembly in the host's folder, which is the application's `bin`, failed to load.
 
 ### When an application can't be created or initialized
 
@@ -180,22 +173,16 @@ backslash. A message that can come again and again says how often it is logged a
 
 - **Error**, .NET Framework side (412): `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`
   Its exception is ASP.NET's own error: a compile error in `App_Code`, say, or a `web.config` that doesn't parse.
-- **Error**, .NET Framework side (413): `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`, or for an integrated
-  application (414) `Starting the ASP.NET application for {vp} at {pp} in the host's AppDomain failed.` Its exception is
-  the reason: a `SecurityException` for an application set to partial trust, for one.
+- **Error**, .NET Framework side (413): `Creating the ASP.NET AppDomain for {vp} at {pp} failed.` Its exception is the
+  reason: a `SecurityException` for an application set to partial trust, for one.
 - **Error**, host side (104): `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed.` as the host
   starts, or (105) `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the
   next {Seconds} s.` after it has.
-- **Error**, host side (111): `Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} in the host's
-  AppDomain failed.` An integrated application could not start.
 - **Warning**, host side (106): `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and
   answers its requests with the error until it unloads the AppDomain, which it does after the first; then requests get
   503 until {Seconds} s after this attempt, rather than each creating another AppDomain.`, or, where ASP.NET keeps the
   AppDomain, (107) `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its
   requests with the error until it unloads the AppDomain.`
-- **Warning**, host side (113): `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and
-  answers its requests with the error until it ends the application, which stops the host.` The same, for an
-  integrated application.
 - **Warning**, host side (108): `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was
   created {Count} times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change
   its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?`
@@ -300,9 +287,8 @@ backslash. A message that can come again and again says how often it is logged a
   could stop it the usual way.
 - **Warning**, .NET Framework side (433): `ASP.NET's shutdownTimeout has run out with {count} call(s) of the host's
   still running in ASP.NET AppDomain {id} (host {token}), for {vpath} at {ppath}.`, followed by what comes of it: `It
-  unloads once they have returned, however long that takes.`; for an integrated application, `ASP.NET ends the
-  integrated application once its requests have ended.`; or, where the warning about `shutdownTimeout` above came as the
-  AppDomain came up, that ASP.NET may unload it while a request is still in it, which ends the process. See
+  unloads once they have returned, however long that takes.`, or, where the warning about `shutdownTimeout` above came
+  as the AppDomain came up, that ASP.NET may unload it while a request is still in it, which ends the process. See
   [`hostingEnvironment`](web-config.md#hostingenvironment).
 - **Information**, host side (135): `The ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) has
   unloaded, {Seconds} s after ASP.NET began to unload it.`
@@ -362,20 +348,6 @@ backslash. A message that can come again and again says how often it is logged a
 - **Error**, .NET Framework side (444): `Holding off the unloading of ASP.NET AppDomain {id} (host {token}) failed, so
   it unloads.`
 
-### When an integrated application ends
-
-- **Critical**, host side (114): `The ASP.NET application for {VirtualPath} at {PhysicalPath} is ending, and can't start
-  again in this process, so the host is stopping. The log has ASP.NET's reason.` See
-  [hosting modes](hosting-modes.md#integrated).
-- **Error**, host side (115): `The ASP.NET application for {VirtualPath} at {PhysicalPath} has ended, and stopping the
-  host failed.`
-- **Information**, host side (116): `The ASP.NET application for {VirtualPath} at {PhysicalPath} has ended in the
-  host's AppDomain.`
-- **Error**, .NET Framework side: (445) `Ending the integrated ASP.NET application for {vp} at {pp} (host {token})
-  failed.`, (446) `A DomainUnload handler of the integrated ASP.NET application for {vp} at {pp} (host {token}) failed.`
-  or (447) `Calling the DomainUnload handlers of the integrated ASP.NET application for {vp} at {pp} (host {token})
-  failed.`
-
 ### When the host stops
 
 - **Information**, host side (127): `Stopping the ASP.NET application for {VirtualPath} at {PhysicalPath} with {Count}
@@ -434,9 +406,7 @@ The .NET Framework side adds:
   of it was being sent.` and (429) `Handing the end of the response of ASP.NET AppDomain {id} (host {token}) to {path}
   to the host was cut short by a thread abort.`: the Warning about the abort reports it;
 - (437) `Something an AppDomain compiled before it unloaded stays in Temporary ASP.NET Files.`;
-- (404) the thread pool's limits, for every AppDomain after the first;
-- (411) `The host had read its .NET Framework configuration file; ConfigurationManager reads the application's
-  web.config from now on.`, for an integrated application.
+- (404) the thread pool's limits, for every AppDomain after the first.
 
 ### What to alert on
 

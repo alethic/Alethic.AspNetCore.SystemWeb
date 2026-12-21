@@ -180,7 +180,7 @@ sealed class ExternalHosting : ApplicationHosting
             return NativeBridgeTable.Abandoned;
 
         attaching = true;
-        var result = context.Host.Attach((long)context.Bridge, (long)context.HostTable, true);
+        var result = context.Host.Attach((long)context.Bridge, (long)context.HostTable);
 
         // Attach stops the NativeHost at once if the AppDomain has begun to leave the table since, as ASP.NET's pass over the
         // registered objects may have come before the NativeHost was among them. Should it not have been able to tell, the

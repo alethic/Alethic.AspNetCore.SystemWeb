@@ -19,7 +19,7 @@ static class LogEvents
     public const int BootstrapFailed = 402;
 
     /// <summary>
-    /// ASP.NET has created an AppDomain for an application, or set an integrated one up.
+    /// ASP.NET has created an AppDomain for an application.
     /// </summary>
     public const int AppDomainUp = 403;
 
@@ -49,21 +49,6 @@ static class LogEvents
     public const int TableUnreadable = 408;
 
     /// <summary>
-    /// The process has an AppDomainManager of its own, so an integrated application's isn't ASP.NET's.
-    /// </summary>
-    public const int OtherAppDomainManager = 409;
-
-    /// <summary>
-    /// An assembly in the folder of an integrated application's host does not load.
-    /// </summary>
-    public const int HostAssemblyNotLoaded = 410;
-
-    /// <summary>
-    /// The host had read its .NET Framework configuration file before its integrated application started.
-    /// </summary>
-    public const int ConfigurationRead = 411;
-
-    /// <summary>
     /// ASP.NET could not initialize an application.
     /// </summary>
     public const int NotInitialized = 412;
@@ -72,11 +57,6 @@ static class LogEvents
     /// Creating an ASP.NET AppDomain failed.
     /// </summary>
     public const int CreateFailed = 413;
-
-    /// <summary>
-    /// Starting an integrated application failed.
-    /// </summary>
-    public const int StartFailed = 414;
 
     /// <summary>
     /// An AppDomain began to unload as it was created, and was let go.
@@ -227,21 +207,6 @@ static class LogEvents
     /// Holding off the unloading of an AppDomain failed, so it unloads.
     /// </summary>
     public const int HoldOffFailed = 444;
-
-    /// <summary>
-    /// Ending an integrated application failed.
-    /// </summary>
-    public const int IntegratedEndFailed = 445;
-
-    /// <summary>
-    /// A DomainUnload handler of an integrated application failed.
-    /// </summary>
-    public const int DomainUnloadHandlerFailed = 446;
-
-    /// <summary>
-    /// Calling the DomainUnload handlers of an integrated application failed.
-    /// </summary>
-    public const int DomainUnloadHandlersFailed = 447;
 
     /// <summary>
     /// A thread that an application has run on can't stop impersonating, so the process ends.

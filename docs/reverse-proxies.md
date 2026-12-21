@@ -5,7 +5,7 @@ and the port the host listens on. Have the host apply what the proxy's `X-Forwar
 mapping, and only for requests from the proxy. The application then sees the client's address, scheme and host, and
 `IsLocal` and `customErrors` behave.
 
-This chapter covers every mapping alike: `MapSystemWeb`, registered applications and integrated ones.
+This chapter covers every mapping alike: `MapSystemWeb` and registered applications.
 [One application at several paths](registered-applications.md#behind-a-reverse-proxy) adds what the proxy's prefix
 means for an application mapped at another path than its root.
 

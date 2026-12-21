@@ -51,7 +51,7 @@ public static class SystemWebApplicationBuilderExtensions
     /// </param>
     /// <param name="configure">Further options, if any.</param>
     /// <returns><paramref name="app"/>.</returns>
-    public static IApplicationBuilder MapSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, new SystemWebRegistration(null, virtualPath, physicalPath, configure, integrated: false));
+    public static IApplicationBuilder MapSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, new SystemWebRegistration(null, virtualPath, physicalPath, configure));
 
     /// <summary>
     /// Serves the classic ASP.NET application that <c>AddSystemWebApplication</c> has registered as <paramref name="name"/> at
@@ -78,34 +78,6 @@ public static class SystemWebApplicationBuilderExtensions
     /// <param name="name">The name the application is registered under.</param>
     /// <returns><paramref name="app"/>.</returns>
     public static IApplicationBuilder MapSystemWebApplication(this IApplicationBuilder app, PathString path, string name) => Map(app, SystemWebRegistration.ToVirtualPath(path, nameof(path)), _ => GetApplication(app.ApplicationServices, name));
-
-#if !NET
-
-    /// <summary>
-    /// Serves a classic ASP.NET application at <paramref name="virtualPath"/> as <see cref="MapSystemWeb"/> does, but in
-    /// the host's own AppDomain, rather than in an external one that ASP.NET creates for it: the process has one
-    /// AppDomain, and never recycles. The host's folder is the application's <c>bin</c>, so its code may be compiled into
-    /// the host, and <paramref name="physicalPath"/> has only its pages, files and <c>web.config</c>, which
-    /// <c>ConfigurationManager</c> reads from then on. ASP.NET doesn't watch those: replace its pages and
-    /// <c>web.config</c> while the process is stopped. Static files are served as they are. The application must be the
-    /// only classic ASP.NET application of its process, and starts in it once. Should it end all the same, by calling
-    /// <c>HttpRuntime.UnloadAppDomain()</c> say, or because ASP.NET finds at its first request that it can't initialize it,
-    /// the host is stopped, as nothing could start it again.
-    /// </summary>
-    /// <param name="app">
-    /// The pipeline. <c>AddSystemWeb</c> or <c>AddSystemWebApplication</c> must have been called on its services.
-    /// </param>
-    /// <param name="virtualPath">The application's virtual path: <c>/</c> for the root, or for example <c>/legacy</c>.</param>
-    /// <param name="physicalPath">
-    /// The folder of the application's pages and <c>web.config</c>, as an absolute path, such as
-    /// <c>Path.Combine(AppContext.BaseDirectory, "site")</c>. Not one with the host's own folder in it, which would be
-    /// served.
-    /// </param>
-    /// <param name="configure">Further options, if any.</param>
-    /// <returns><paramref name="app"/>.</returns>
-    public static IApplicationBuilder MapIntegratedSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Map(app, new SystemWebRegistration(null, virtualPath, physicalPath, configure, integrated: true));
-
-#endif
 
     /// <summary>
     /// Adds an application, and maps it at its own root.

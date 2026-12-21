@@ -183,6 +183,31 @@ public class StartHandler : System.Web.IHttpHandler
         }
     }
 
+#if !NET
+
+    /// <summary>
+    /// What the host's middleware puts in the logical call context stays in the host's AppDomain, though the call into the
+    /// application's is made in the request's context. On .NET 10 the page runs in another runtime, which has no part of it.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheHostPutsInTheLogicalCallContextDoesNotReachThePage()
+    {
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use((context, next) =>
+            {
+                System.Runtime.Remoting.Messaging.CallContext.LogicalSetData("host", context.Request.Path.Value);
+                return next();
+            });
+            app.MapSystemWeb("/", site);
+        });
+
+        for (var i = 0; i < 3; i++)
+            Assert.Equal("", Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx/{i}"), "fromHost"));
+    }
+
+#endif
+
     /// <summary>
     /// ASP.NET cancels only the aborts it makes itself, as <c>Response.End()</c> does. Any other would go on through whatever
     /// called the application: the host, on .NET Framework.

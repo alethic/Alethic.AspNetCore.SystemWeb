@@ -10,10 +10,10 @@ using Alethic.AspNetCore.SystemWeb.Logging;
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
-/// An external application that recycles without a gap. When ASP.NET has decided to unload its AppDomain, that one
-/// serves on while another starts, on the files as they are by then, and warms up; then the new one takes over, and the old
-/// one unloads once its requests have finished. A new one that doesn't start, or answers a warm-up request with an error,
-/// never serves: the old one goes on, and another attempt follows. The old one goes first only if the application is to be
+/// An application that recycles without a gap. When ASP.NET has decided to unload its AppDomain, that one serves on while
+/// another starts, on the files as they are by then, and warms up; then the new one takes over, and the old one unloads
+/// once its requests have finished. A new one that doesn't start, or answers a warm-up request with an error, never
+/// serves: the old one goes on, and another attempt follows. The old one goes first only if the application is to be
 /// offline, or if creating the new one takes so long that it may be waiting for the old.
 /// </summary>
 sealed class OverlappedApplication : ExternalApplication

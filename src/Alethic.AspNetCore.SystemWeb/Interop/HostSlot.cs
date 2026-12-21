@@ -51,11 +51,6 @@ sealed unsafe class HostSlot
     /// </summary>
     public SystemWebApplication? Application { get; set; }
 
-    /// <summary>
-    /// How the application is hosted in the AppDomain.
-    /// </summary>
-    public HostingMode Mode { get; set; }
-
     public bool IsRetired => (Volatile.Read(ref state) & RetiredFlag) != 0;
 
     /// <summary>
@@ -113,8 +108,7 @@ sealed unsafe class HostSlot
     public Task Retired => retired.Task;
 
     /// <summary>
-    /// Completes when the AppDomain has unloaded; for an integrated application, whose AppDomain stays, when the
-    /// application has ended.
+    /// Completes when the AppDomain has unloaded.
     /// </summary>
     public Task Unloaded => unloaded.Task;
 

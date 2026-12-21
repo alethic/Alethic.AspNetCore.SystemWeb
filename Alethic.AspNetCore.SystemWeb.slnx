@@ -21,7 +21,6 @@
     <Project Path="src/Alethic.AspNetCore.SystemWeb.Shim/Alethic.AspNetCore.SystemWeb.Shim.csproj" />
     <Project Path="src/Alethic.AspNetCore.SystemWeb.Tests/Alethic.AspNetCore.SystemWeb.Tests.csproj" />
     <Project Path="src/Alethic.AspNetCore.SystemWeb.Sample/Alethic.AspNetCore.SystemWeb.Sample.csproj" />
-    <Project Path="src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject/Alethic.AspNetCore.SystemWeb.Sample.SingleProject.csproj" />
   </Folder>
   <Folder Name="/src/dist/">
     <Project Path="src/dist-nuget/dist-nuget.csproj" />

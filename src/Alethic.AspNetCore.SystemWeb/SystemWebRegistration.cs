@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Http;
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
-/// A classic ASP.NET application as the host describes it: its own root, its folder, its options and how to host it.
+/// A classic ASP.NET application as the host describes it: its own root, its folder and its options.
 /// <c>MapSystemWeb</c> makes one for each mapping. <c>AddSystemWebApplication</c> makes one with a name, from which the
 /// keyed service it registers makes the application the first time a mapping asks for it.
 /// </summary>
@@ -15,11 +15,10 @@ sealed class SystemWebRegistration
     readonly string physicalPath;
     readonly Action<SystemWebApplicationOptions>? configure;
 
-    public SystemWebRegistration(string? name, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure, bool integrated)
+    public SystemWebRegistration(string? name, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure)
     {
         Name = name;
         VirtualPath = ToVirtualPath(virtualPath, nameof(virtualPath));
-        Integrated = integrated;
         this.physicalPath = physicalPath;
         this.configure = configure;
     }
@@ -33,11 +32,6 @@ sealed class SystemWebRegistration
     /// The application's own root, for example <c>/</c> or <c>/shop</c>.
     /// </summary>
     public string VirtualPath { get; }
-
-    /// <summary>
-    /// Whether the application runs in the host's own AppDomain.
-    /// </summary>
-    public bool Integrated { get; }
 
     /// <summary>
     /// The application's options, as the host configures them.

@@ -29,10 +29,4 @@ enum HostingMode
     /// </summary>
     ExternalOverlapped = 2,
 
-    /// <summary>
-    /// In the default AppDomain itself, which is a .NET Framework host's own, once per process. ASP.NET watches no files
-    /// there. For .NET Framework hosts only.
-    /// </summary>
-    Integrated = 3,
-
 }

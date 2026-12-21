@@ -1,6 +1,6 @@
 # Recycling
 
-When an external application's files change, ASP.NET recycles it: it replaces the application's AppDomain with a new
+When an application's files change, ASP.NET recycles it: it replaces the application's AppDomain with a new
 one, which starts on the files as they are by then. The `Recycling` option chooses how: `OnChange` does what IIS does,
 `Overlapped` keeps the old AppDomain serving until a new one has started and warmed up, and `Never` ignores changes
 until the process restarts.
@@ -21,9 +21,6 @@ compile with CS0103. The examples in this chapter are the same on both targets. 
 | `Overlapped` | the AppDomain serves until another has started, warmed up and taken over |
 | `Never` | nothing, until the process restarts |
 
-An integrated application (.NET Framework only) never recycles, whatever `Recycling` says
-([External and integrated hosting](hosting-modes.md#integrated)).
-
 ## What ASP.NET watches
 
 - **What recycles:** a change to what ASP.NET reads or compiles as the application starts, such as `web.config`,
@@ -31,7 +28,7 @@ An integrated application (.NET Framework only) never recycles, whatever `Recycl
 - **What doesn't:** an edited page. ASP.NET compiles it again, in the same AppDomain.
 - **Other causes:** the application calls `HttpRuntime.UnloadAppDomain()`; its
   [`idleTimeout`](web-config.md#hostingenvironment) runs out; or ASP.NET can't initialize it.
-- **Which applications:** `Recycling` applies to every external application, registered ones included. It is read when
+- **Which applications:** `Recycling` applies to every application, registered ones included. It is read when
   the application is mapped.
 
 ## `OnChange`
@@ -251,9 +248,9 @@ AppDomain warms up starts another, on the files as they are then: the one that w
 ### One creation at a time
 
 A process creates one AppDomain at a time, for all its applications
-([External and integrated hosting](hosting-modes.md#external)). So a new copy may wait for another application's
-AppDomain to be created first. The old copy serves meanwhile, however long that takes, and after 60 s the log has a
-Warning:
+([Mapping an application](mapping.md#several-applications-and-their-order)). So a new copy may wait for another
+application's AppDomain to be created first. The old copy serves meanwhile, however long that takes, and after 60 s the
+log has a Warning:
 
 `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} has waited {Seconds} s for its turn, and the last one
 serves until it is there: ASP.NET creates them one at a time, and is still at another application's.`
@@ -379,10 +376,6 @@ side's line for each AppDomain says so:
 
 `ASP.NET AppDomain {id} up for {vpath} (host {token}); it ignores changes to its files`
 
-An integrated application has none of its files watched, not even as it starts, so what follows holds for it too, with
-two differences. A change while it starts does nothing. And where an external application would start again, an
-integrated one can't: its end stops the host ([External and integrated hosting](hosting-modes.md#integrated)).
-
 - **A change while the application starts** has it start over, on the files as they are then.
 - **What ASP.NET has read or compiled stays as it was** until the process restarts: the application's `web.config`,
   `bin` and pages.
@@ -397,9 +390,8 @@ integrated one can't: its end stops the host ([External and integrated hosting](
 - **`App_Offline.htm` doesn't take the application offline,** unless it is there at the application's first request.
   ASP.NET then answers with the file's content and 503, and ends the application about 10 s later. The next request
   starts it again, and ASP.NET looks for the file again.
-- **The application can still end:** when ASP.NET can't initialize it, when it calls `HttpRuntime.UnloadAppDomain()`,
-  or after an `idleTimeout`, which is untested for an integrated one. An external one then starts again at its next
-  request, on the files as they are by then; an integrated one stops the host.
+- **The application can still end:** when ASP.NET can't initialize it, when it calls `HttpRuntime.UnloadAppDomain()`, or
+  after an `idleTimeout`. It then starts again at its next request, on the files as they are by then.
 - **An `Application_Start` that throws doesn't end it.** ASP.NET's classic pipeline runs it once, answers that request
   with the error, and the next ones from the application as far as it got. An application that can't do without what
   failed can call `HttpRuntime.UnloadAppDomain()` there.
@@ -427,8 +419,7 @@ The host has no API to recycle an application, or to ask whether one is up. The 
 `HttpRuntime.UnloadAppDomain()`, whatever its `Recycling`. Under `OnChange` and `Overlapped`, a change to its
 `web.config` recycles it too. Under `OnChange` and `Never`, the AppDomain then unloads once its requests have finished,
 and the next request starts another; under `Overlapped`, another starts, warms up and takes over, as after any change.
-An integrated application that calls `HttpRuntime.UnloadAppDomain()` stops the host instead. There is no recycling by
-time or by memory, as IIS's application pools have.
+There is no recycling by time or by memory, as IIS's application pools have.
 
 A page for administrators that recycles the application on a postback, `admin\Recycle.aspx`:
 
@@ -489,7 +480,6 @@ the application's `web.config` instead, under `OnChange` or `Overlapped`, or res
 | AppDomains while it recycles | one | two, for a while | one |
 | Use it when | you want IIS's behaviour | the application must not pause, and two copies of it may run at once | files change only while the host is stopped |
 
-An integrated application never recycles ([External and integrated hosting](hosting-modes.md)).
 [Deployment](deployment.md#updating-a-running-application) says how to update a running application in each mode, and
 [Troubleshooting](troubleshooting.md#an-overlapped-recycle-never-takes-over) what to do when an overlapped recycle never
 takes over.

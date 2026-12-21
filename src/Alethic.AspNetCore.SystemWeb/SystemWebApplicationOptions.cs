@@ -74,9 +74,8 @@ public sealed class SystemWebApplicationOptions
 
     /// <summary>
     /// What a change to the application's files does to the AppDomain it runs in: has ASP.NET recycle it, as under IIS, or
-    /// once another has taken over, or nothing until the process restarts. An integrated application (.NET Framework),
-    /// which runs in the host's own AppDomain, never recycles, whatever this is set to.
-    /// Defaults to <see cref="SystemWebRecycling.OnChange"/>.
+    /// once another has taken over, or nothing until the process restarts. Defaults to
+    /// <see cref="SystemWebRecycling.OnChange"/>.
     /// </summary>
     public SystemWebRecycling Recycling { get; set; } = SystemWebRecycling.OnChange;
 

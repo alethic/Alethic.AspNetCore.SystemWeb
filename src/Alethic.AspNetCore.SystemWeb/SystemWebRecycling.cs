@@ -2,8 +2,7 @@ namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
 /// What a change to the files of an application mapped with <c>MapSystemWeb</c>, or registered with
-/// <c>AddSystemWebApplication</c>, does to the AppDomain it runs in. An integrated application (.NET Framework), which
-/// runs in the host's own AppDomain, never recycles, whatever this says.
+/// <c>AddSystemWebApplication</c>, does to the AppDomain it runs in.
 /// </summary>
 public enum SystemWebRecycling
 {

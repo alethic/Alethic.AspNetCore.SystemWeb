@@ -42,7 +42,7 @@ have passed. [Starting and stopping](starting-and-stopping.md#what-a-mapping-doe
    current directory, not the content root: pass an absolute path. See
    [getting started](getting-started.md#the-applications-folder).
 8. `Not a way for an application to recycle.` (`ArgumentOutOfRangeException`), for a `Recycling` value that isn't one
-   of the three. An integrated application has its folder checked here instead; see below.
+   of the three.
 9. Under `Overlapped` only, a warm-up URL: `The classic ASP.NET application at {VirtualPath} can't warm up with a URL
    that names a user: its requests carry no credentials.`, or `The classic ASP.NET application at {VirtualPath} can't
    warm up with {url}: that is neither a path, which starts with '/', nor an http or https URL of the application's, or
@@ -89,17 +89,6 @@ On both targets:
   start. Its own error is in the log as `Bootstrap failed.`, with the reason as the entry's exception, or on standard
   error if it failed before it could reach the log.
 
-**One mode per process**, on .NET Framework. A process runs either external applications, as many as it maps, or one
-integrated application. See [hosting modes](hosting-modes.md#one-mode-per-process).
-
-- `A process starts one integrated application, once, and this one already has: start it again in a new process.`
-- `The process has started an integrated application, so it can't run another: give each its own process, or map them
-  all with MapSystemWeb.`
-- `An integrated application must be the only classic ASP.NET application of its process, which has already started
-  another: give each its own process, or map them all with MapSystemWeb.`
-
-Each is an `InvalidOperationException`, and says what to do.
-
 **The application**, which a mapping starts with `StartImmediately`, the default:
 
 - `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.`
@@ -111,36 +100,8 @@ Each is an `InvalidOperationException`, and says what to do.
 - `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
   (`InvalidOperationException`). The log has the .NET Framework side's `Creating the ASP.NET AppDomain for {vp} at {pp}
   failed.`, with the reason as its exception. The known cause is partial trust, such as `<trust level="Medium" />`: the
-  AppDomain then can't load the library, and the exception is a `SecurityException`. Partial trust isn't supported, in
-  either mode. Set the application to full trust.
-
-**An integrated application** (.NET Framework only). See
-[hosting modes](hosting-modes.md#what-integrated-hosting-refuses).
-
-- `The application's folder {PhysicalPath} has the host's own folder {host} in it, whose assemblies and settings would
-  be served. Give the application a folder of its own, such as Path.Combine(AppContext.BaseDirectory, "site").`
-  (`ArgumentException`).
-- `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.` The
-  .NET Framework side's error in the log names the cause. Besides those of any application, above, an integrated one
-  has these:
-  - An assembly that only the application's `bin` has, which the error names. An integrated application loads its
-    assemblies from the host's folder only: reference the assembly from the host's project, so that the build puts it
-    there. See [hosting modes](hosting-modes.md#one-project-an-application-that-is-its-own-host).
-  - `The application asks for {level} trust, and the host runs in full trust. Map it with MapSystemWeb, which gives it
-    an AppDomain of its own.` Partial trust fails with `MapSystemWeb` too, though: set the application to full trust.
-  - `The application asks for the legacy CAS model, which the host doesn't have. Map it with MapSystemWeb, which gives
-    it an AppDomain of its own.` The legacy CAS model with `MapSystemWeb` is untested.
-  - `The application asks for the cache provider {provider}, which ASP.NET takes only for an AppDomain it creates. Map
-    it with MapSystemWeb, which gives it one.`
-  - `The targetFramework of httpRuntime, '{value}', is not a version.` Give `targetFramework` a version, such as `4.8`.
-- `Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
-  (`InvalidOperationException`). The log's `Starting the ASP.NET application for {vp} at {pp} in the host's AppDomain
-  failed.` has the reason, as its exception. One is `System.Web was used in the host before the application was mapped,
-  and has started without it. Map the application before the host uses anything in System.Web.`
-- `The ASP.NET application for {VirtualPath} at {PhysicalPath} ended as it started. Does its start-up unload its
-  AppDomain?` (`InvalidOperationException`). Its start-up code unloads its AppDomain, with
-  `HttpRuntime.UnloadAppDomain()` say, which an integrated application can't come back from. Take that call out of its
-  start-up.
+  AppDomain then can't load the library, and the exception is a `SecurityException`. Partial trust isn't supported. Set
+  the application to full trust.
 
 ## Requests get 503
 
@@ -272,19 +233,6 @@ AppDomain would get the code of the one still serving.` means its `web.config` t
 off for the application to overlap.
 
 See [recycling](recycling.md#overlapped).
-
-## The host stopped by itself
-
-- **An integrated application ended.** The log has the Critical `The ASP.NET application for {VirtualPath} at
-  {PhysicalPath} is ending, and can't start again in this process, so the host is stopping. The log has ASP.NET's
-  reason.` An integrated application can't recycle: whatever ends it, `HttpRuntime.UnloadAppDomain()` say, stops the
-  host. Whatever runs the process must start it again. See [hosting modes](hosting-modes.md#integrated) and
-  [deployment](deployment.md#running-as-a-windows-service).
-- **An integrated application could not start at its first request**, with `StartImmediately` off. The log has the
-  Error `Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} in the host's AppDomain failed.`, or
-  ASP.NET's error and the Warning `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath},
-  and answers its requests with the error until it ends the application, which stops the host.` Then the host stops.
-  The causes are those of [an integrated application](#the-host-doesnt-start) that fails as the host starts.
 
 ## Static files are stale
 

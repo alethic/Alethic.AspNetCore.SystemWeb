@@ -10,11 +10,12 @@ using System.Threading.Tasks;
 using System.Web;
 
 /// <summary>
-/// Says which thread runs it, in what state that is, and what the host has in its context. With min=n it has the thread pool
-/// start up to n threads at once, and says how many that was before. With wait=folder it holds its thread until there is a
-/// file go in that folder, and says there that it has begun to; with hold=n too, n threads of the pool do that in its place.
-/// With task=1 it waits for a task of its own. With change=1 it leaves the thread with another name, priority and so on, and
-/// impersonating somebody, which change=2 has Windows do, past .NET.
+/// Says which thread runs it, in what state that is, what a page before it left in its context, and whether what the host
+/// puts in its logical call context reaches it. With min=n it has the thread pool start up to n threads at once, and says how
+/// many that was before. With wait=folder it holds its thread until there is a file go in that folder, and says there that it
+/// has begun to; with hold=n too, n threads of the pool do that in its place. With task=1 it waits for a task of its own.
+/// With change=1 it leaves the thread with another name, priority and so on, and impersonating somebody, which change=2 has
+/// Windows do, past .NET.
 /// With abort=1 it aborts the thread, as some applications do to end a response; with late=n another thread does, n ms later;
 /// with watch=folder another thread does once there is a file go in that folder, or interrupts it with interrupt=1 too. It says
 /// there once it has asked for that, and once Abort or Interrupt has returned.

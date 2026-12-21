@@ -11,7 +11,7 @@ ASP.NET Core 10 runtime. It needs no IIS.
 - **For a .NET 10 host, the ASP.NET Core 10 runtime,** as for any ASP.NET Core application that is published to depend
   on it. Publishing self-contained is untested.
 - **No IIS.** The host serves requests itself, with Kestrel or HTTP.sys: see [servers](servers.md).
-- **Full trust.** Partial trust isn't supported, in either hosting mode: see [web.config settings](web-config.md#trust).
+- **Full trust.** Partial trust isn't supported: see [web.config settings](web-config.md#trust).
 - **On .NET 10, CET shadow stacks off.** The package sees to that in the host's project
   ([getting started](getting-started.md#install-the-package)). If something turns them back on, the first mapping
   fails: see [troubleshooting](troubleshooting.md#the-host-doesnt-start).
@@ -77,8 +77,7 @@ Copy the publish folder, whole, to the machine, and run `Host.exe` there.
 - **Its version must be the library's.** Both come from the package, and the first mapping checks.
 - **Several applications in one host** share its process: one .NET Framework runtime, one thread pool
   ([threads](threads.md#the-net-framework-thread-pool)), and one AppDomain created at a time, so that one
-  application's slow start delays the next ([hosting modes](hosting-modes.md#external)). An integrated application
-  (.NET Framework only) has the process to itself ([hosting modes](hosting-modes.md#one-mode-per-process)).
+  application's slow start delays the next ([mapping](mapping.md#several-applications-and-their-order)).
 
 ## How `systemweb` gets there
 
@@ -139,7 +138,7 @@ if it isn't there, and the host's account must be able to write to it.
   [starting and stopping](starting-and-stopping.md#app-ids).
 - **Another folder gives another app ID.** An application deployed to a new folder for each release is compiled anew,
   and the old output stays in `Temporary ASP.NET Files` until it is deleted.
-- **A change to `tempDirectory`** recycles an external application, as any change to its `web.config` does, unless its
+- **A change to `tempDirectory`** recycles the application, as any change to its `web.config` does, unless its
   `Recycling` is `Never`.
 - **Two processes** that serve the same folder at the same path at once would share an app ID, and so the compiled
   output. That is untested.
@@ -159,23 +158,19 @@ host runs as a service:
   ([above](#compiled-output-and-app-ids)). To impersonate signed-in users, it needs the right "Impersonate a client
   after authentication", which services' accounts have. On HTTP.sys, a URL prefix other than `localhost` needs a URL
   reservation for the account, or an administrator: see [servers](servers.md#httpsys).
-- **An integrated application that ends stops the host** (.NET Framework only), and the process exits, with the code
-  `Main` returns: 0, unless `Main` says otherwise. Whatever supervises the process must start it again after any exit,
-  a clean one included. Windows' service recovery restarts a service that fails, and a service that stops cleanly
-  hasn't failed. Nothing in the library's API tells `Main` this stop from one the service manager asked for: the log's
-  Critical entry is the only sign. See [hosting modes](hosting-modes.md#integrated).
+- **Restarting.** If the host's process ends, whatever supervises it must start it again: for a service, the service
+  manager, once the service's recovery actions are set to restart it.
 
 ## Updating a running application
 
 To update an application without downtime, host it with `Overlapped`: the old copy serves until the new one has
-started and warmed up. Each way of hosting it updates differently:
+started and warmed up. How to update it depends on its `Recycling`:
 
-| How the application is hosted | To update it |
+| `Recycling` | To update it |
 | --- | --- |
 | `OnChange` | Copy the new files over the old. ASP.NET recycles the application, and requests wait while the new AppDomain starts. For a long copy, put an `App_Offline.htm` in the application's folder first, and take it away last. |
 | `Overlapped` | Copy `bin` before the pages ([why](recycling.md#the-old-copy)). The old copy serves until a new one has started and warmed up, and a deployment that doesn't work never serves: put it right, rather than leave it in place. Leave `App_Offline.htm` out: it takes the application offline at once. |
 | `Never` | Stop the host, replace the files, and start the host again. |
-| integrated (.NET Framework only) | Stop the process, replace the host's files and the application's, and start it again. |
 
 - **Updating the host, or the library:** stop the process, replace the host's output and its `systemweb` folder
   together, and start it again.

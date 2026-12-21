@@ -1,21 +1,14 @@
 # API reference
 
-The library's whole public surface: three methods that register, three that map, the options a mapping takes and the
-ways an application can recycle. The other chapters say when to use each. This one says exactly what each does, what it
+The library's whole public surface: two methods that register, two that map, the options a mapping takes and the ways
+an application can recycle. The other chapters say when to use each. This one says exactly what each does, what it
 refuses, and when.
 
-## The surface, per target
+## The surface
 
-| Member | .NET 10 | .NET Framework 4.8 |
-| --- | --- | --- |
-| [`AddSystemWeb`](#addsystemweb) | yes | yes |
-| [`AddSystemWebApplication`](#addsystemwebapplication) | yes | yes |
-| [`AddIntegratedSystemWebApplication`](#addintegratedsystemwebapplication) | no | yes |
-| [`MapSystemWeb`](#mapsystemweb) | yes | yes |
-| [`MapSystemWebApplication`](#mapsystemwebapplication) | yes | yes |
-| [`MapIntegratedSystemWeb`](#mapintegratedsystemweb) | no | yes |
-| [`SystemWebApplicationOptions`](#systemwebapplicationoptions) | yes | yes |
-| [`SystemWebRecycling`](#systemwebrecycling) | yes | yes |
+The same on both targets: [`AddSystemWeb`](#addsystemweb) and [`AddSystemWebApplication`](#addsystemwebapplication),
+which register; [`MapSystemWeb`](#mapsystemweb) and [`MapSystemWebApplication`](#mapsystemwebapplication), which map;
+[`SystemWebApplicationOptions`](#systemwebapplicationoptions); and [`SystemWebRecycling`](#systemwebrecycling).
 
 Nothing else is public: the library has no interfaces, events or exception types of its own.
 
@@ -71,21 +64,9 @@ put another provider in its place needs one that does.
 Two names are two applications, each with AppDomains of its own, even on the same folder and path. See
 [registered applications](registered-applications.md#register-it-then-map-it).
 
-### `AddIntegratedSystemWebApplication`
-
-.NET Framework 4.8 only.
-
-`IServiceCollection AddIntegratedSystemWebApplication(this IServiceCollection services, string name, PathString
-virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null)`
-
-It has the parameters, checks and return of `AddSystemWebApplication`, and registers an application that is to run in
-the host's own AppDomain, as one that [`MapIntegratedSystemWeb`](#mapintegratedsystemweb) maps does. Map it with
-`MapSystemWebApplication`, at one path or at several. Its first mapping applies `MapIntegratedSystemWeb`'s rules. See
-[hosting modes](hosting-modes.md#integrated).
-
 ## Mapping
 
-What holds for all three methods:
+What holds for both methods:
 
 - **They extend `IApplicationBuilder`** and return it, so calls chain. A mapping is middleware: at `/` it ends the
   pipeline, and at any other path it is a branch of it.
@@ -133,25 +114,6 @@ Each request reaches the application at its own root, as from a proxy. The host'
 
 - **`path`**: `/`, or a path such as `/apps/shop`, with no slash at its end.
 - **`name`**: the name the application is registered under, case-sensitive.
-
-### `MapIntegratedSystemWeb`
-
-.NET Framework 4.8 only.
-
-`IApplicationBuilder MapIntegratedSystemWeb(this IApplicationBuilder app, PathString virtualPath, string physicalPath,
-Action<SystemWebApplicationOptions>? configure = null)`
-
-Serves the application as `MapSystemWeb` does, with the same parameters, but in the host's own AppDomain:
-
-- **The host's folder is the application's `bin`.** `physicalPath` holds its pages, files and `web.config`. It must not
-  have the host's own folder in it, unless that is below one of its `HiddenSegments`, as a project's `bin` is.
-- **It is the only classic ASP.NET application of its process**, which starts it once. If it ends, the host stops.
-- **It never recycles.** `Recycling` and `WarmUpUrls` are ignored, and ASP.NET watches none of its files.
-- **Some settings of its `web.config` fail it**: partial trust, a cache provider of its own, the legacy CAS model, and
-  an `httpRuntime` `targetFramework` that isn't a version.
-
-See [hosting modes](hosting-modes.md#integrated) and
-[what integrated hosting refuses](hosting-modes.md#what-integrated-hosting-refuses).
 
 ## `SystemWebApplicationOptions`
 
@@ -208,11 +170,9 @@ creates the next AppDomain, after a recycle, is up to [`Recycling`](#recycling).
 
 [`SystemWebRecycling`](#systemwebrecycling). Defaults to `OnChange`.
 
-What a change to the application's files does to the AppDomain it runs in. An integrated application never recycles,
-and ignores it. See [recycling](recycling.md).
+What a change to the application's files does to the AppDomain it runs in. See [recycling](recycling.md).
 
-**Checked** at the mapping, except for an integrated application: a value that is none of the three throws
-`ArgumentOutOfRangeException`.
+**Checked** at the mapping: a value that is none of the three throws `ArgumentOutOfRangeException`.
 
 ### `WarmUpUrls`
 
@@ -261,8 +221,8 @@ starts the stop and doesn't wait for it. See [starting and stopping](starting-an
 
 ## `SystemWebRecycling`
 
-What a change to an external application's files does to the AppDomain it runs in. [Recycling](recycling.md) has the
-detail of each.
+What a change to an application's files does to the AppDomain it runs in. [Recycling](recycling.md) has the detail of
+each.
 
 - **`OnChange`** (0), the default: ASP.NET recycles the application, as under IIS. After a change to `web.config`,
   `Global.asax`, `bin` or `App_Code`, say, it unloads the AppDomain once its requests have finished, and the next
@@ -281,10 +241,9 @@ What the methods throw, in the order they check. On .NET 10, with `WebApplicatio
 
 1. **ASP.NET Core's own `ArgumentException`**, as a string that doesn't start with `/` is made a `PathString`, before
    the library has it: `The path in 'value' must start with '/'.`
-2. **`ArgumentException`**, for `virtualPath`, or `path` in `MapSystemWebApplication`, from all five methods that take
+2. **`ArgumentException`**, for `virtualPath`, or `path` in `MapSystemWebApplication`, from all three methods that take
    one: `The path must start with '/' and, unless it is '/', not end with one.`
-3. **`ArgumentException`**, for `name`, from `AddSystemWebApplication` and `AddIntegratedSystemWebApplication`:
-   `The application's name is required.`
+3. **`ArgumentException`**, for `name`, from `AddSystemWebApplication`: `The application's name is required.`
 4. **`ArgumentException`**, for `name`, from the same: `A classic ASP.NET application is registered as {name}
    already.`
 5. **`ArgumentNullException`**, for `app`, from the `Map…` methods.
@@ -307,45 +266,32 @@ The rest come from a mapping, or from the first mapping of a registered applicat
 13. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
     is the folder's full path, ending in a backslash. A relative path is resolved against the process's current
     directory: see [`PhysicalPath`](#physicalpath).
-14. **`ArgumentException`**, integrated only: `The application's folder {PhysicalPath} has the host's own folder {host}
-    in it, whose assemblies and settings would be served. Give the application a folder of its own, such as
-    Path.Combine(AppContext.BaseDirectory, "site").`
-15. **`ArgumentOutOfRangeException`**, for `options`, external only: `Not a way for an application to recycle.`
-16. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
+14. **`ArgumentOutOfRangeException`**, for `options`: `Not a way for an application to recycle.`
+15. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
     {VirtualPath} can't warm up with a URL that names a user: its requests carry no credentials.`, or `The classic
     ASP.NET application at {VirtualPath} can't warm up with {url}: that is neither a path, which starts with '/', nor
     an http or https URL of the application's, or is below one of its HiddenSegments.`
-17. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
+16. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
     a systemweb folder beside the application; looked in {folders}. Building or publishing an application that
     references the Alethic.AspNetCore.SystemWeb package puts it there; an application deployed by hand needs its
     systemweb folder too.`
-18. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
+17. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
     is version {expected}. Both come from the same package; redeploy the application's systemweb folder.`
-19. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
+18. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
     Framework runtime that Alethic.AspNetCore.SystemWeb loads is not compatible with. Set <CetCompat>false</CetCompat>
     in the application's project file. The Alethic.AspNetCore.SystemWeb package does this by default; something has
     set it back.`
-20. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
+19. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
     load or start the .NET Framework runtime. The machine needs .NET Framework 4.8: see
     [getting started](getting-started.md#what-you-need).
-21. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
+20. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
     start. Its error, `Bootstrap failed.`, with the reason as the entry's exception, is in the log, or on standard error.
-22. **`InvalidOperationException`**, on .NET Framework, for a mapping that breaks
-    [one mode per process](hosting-modes.md#one-mode-per-process): `A process starts one integrated application, once,
-    and this one already has: start it again in a new process.`, `The process has started an integrated application,
-    so it can't run another: give each its own process, or map them all with MapSystemWeb.`, or `An integrated
-    application must be the only classic ASP.NET application of its process, which has already started another: give
-    each its own process, or map them all with MapSystemWeb.`
-23. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
-    {PhysicalPath} failed: 0x{hr}. The log has the details.`, or for an integrated application `Starting the ASP.NET
-    application for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason:
-    an application set to partial trust, for one.
-24. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
+21. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
+    {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason: an application set to partial
+    trust, for one.
+22. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
     {VirtualPath} at {PhysicalPath}. The log has the details.` The log has ASP.NET's own error: code in `App_Code` that
     doesn't compile, say, or a `web.config` that doesn't parse.
-25. **`InvalidOperationException`**, integrated only, with `StartImmediately`: `The ASP.NET application for
-    {VirtualPath} at {PhysicalPath} ended as it started. Does its start-up unload its AppDomain?` Its start-up code
-    unloads its AppDomain, with `HttpRuntime.UnloadAppDomain()` say.
 
 On an operating system other than Windows, a .NET 10 host's first mapping throws: System.Web runs nowhere else.
 

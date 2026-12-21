@@ -13,7 +13,7 @@ ASP.NET's classic pipeline, as in IIS's classic mode, in the same process as the
 - **On .NET 10**, the library loads the .NET Framework runtime into the host's process, and runs ASP.NET there: one
   process, two runtimes.
 - **On .NET Framework 4.8**, the server and ASP.NET share the host's runtime. The application runs in an AppDomain of
-  its own or, integrated, in the host's own AppDomain.
+  its own.
 
 ## Quick start
 
@@ -78,8 +78,6 @@ A mapping takes every request under its path: map a nested path before its paren
   by itself.
 - [One application at several paths](docs/registered-applications.md): registering an application by name, and what
   it must do about the paths it is served at.
-- [External and integrated hosting](docs/hosting-modes.md): an AppDomain of the application's own, or the host's (.NET
-  Framework only).
 - [Recycling](docs/recycling.md): what a change to the application's files does, and choosing between `OnChange`,
   `Overlapped` and `Never`.
 - [Starting, failing and stopping](docs/starting-and-stopping.md): when the application starts, what happens if it
@@ -104,7 +102,7 @@ A mapping takes every request under its path: map a nested path before its paren
 
 - **A host on .NET 10 or .NET Framework 4.8.** The package has nothing for .NET 9 or earlier.
 - **Windows, with .NET Framework 4.8**, on both targets: System.Web exists nowhere else.
-- **Full trust.** An application set to partial trust fails to start, in either hosting mode.
+- **Full trust.** An application set to partial trust fails to start.
 - **The host's bitness.** The application runs in the host's process, so with its bitness. Only 64-bit hosts are
   tested.
 - **On .NET 10, CET shadow stacks off**, as the .NET Framework runtime isn't compatible with them. The package sets
@@ -127,8 +125,7 @@ dotnet msbuild -p:Configuration=Release Alethic.AspNetCore.SystemWeb.dist.msbuil
 
 Packages land in `dist/nuget`, test suites in `dist/tests`. Each suite is an executable:
 `dist/tests/Alethic.AspNetCore.SystemWeb.Tests/net48/Alethic.AspNetCore.SystemWeb.Tests.exe` and `dist/tests/Alethic.AspNetCore.SystemWeb.Tests/net10.0/Alethic.AspNetCore.SystemWeb.Tests.exe`.
-`src/Alethic.AspNetCore.SystemWeb.Sample` serves a small Web Forms site on both targets, and
-`src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject` is one that is its own host.
+`src/Alethic.AspNetCore.SystemWeb.Sample` serves a small Web Forms site on both targets.
 
 ## License
 

@@ -147,9 +147,8 @@ two a second.
 
 - **A page runs as whoever the host's middleware impersonates,** for the whole request. See
   [sign-in](sign-in-and-certificates.md#anonymous-requests-impersonation-and-file-permissions).
-- **A page of an integrated application** (.NET Framework only) also sees what the host's middleware has put in an
-  `AsyncLocal`, such as `Activity.Current`, or in the logical call context. See
-  [hosting modes](hosting-modes.md#integrated).
+- **What the host's middleware puts in an `AsyncLocal`,** such as `Activity.Current`, or in the logical call context,
+  doesn't reach a page: the page runs in the application's AppDomain, which has its own.
 - **The application's start-up runs in no request's context,** and so as the host's account, not as the user whose
   request happens to come first.
 

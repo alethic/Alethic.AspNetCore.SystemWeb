@@ -7,8 +7,8 @@ using Alethic.AspNetCore.SystemWeb.Interop;
 namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 
 /// <summary>
-/// A way of hosting an application, and the entry into it: which AppDomain the application runs in, how ASP.NET comes up
-/// there, and what ends it. Each is a pipeline of steps, its own and the ones it shares with the others, which
+/// A way of hosting an application, and the entry into it: how ASP.NET comes up in the AppDomain it creates for the
+/// application, and what ends it. Each is a pipeline of steps, its own and the ones it shares with the others, which
 /// <see cref="Start"/> runs. What comes out is the same for all: a <see cref="NativeHost"/> in the application's
 /// AppDomain, whose entry points the host calls.
 /// </summary>
@@ -23,7 +23,6 @@ abstract class ApplicationHosting
         HostingMode.External => new ExternalHosting(HeedFileChanges),
         HostingMode.ExternalUnwatched => new ExternalHosting(IgnoreFileChanges),
         HostingMode.ExternalOverlapped => new ExternalHosting(AskBeforeUnloading),
-        HostingMode.Integrated => new IntegratedHosting(),
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Not a way of hosting an application."),
     };
 

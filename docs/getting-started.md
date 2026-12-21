@@ -10,8 +10,8 @@ The host then serves the application's pages, on .NET 10 or on .NET Framework 4.
 - **Windows, with .NET Framework 4.8, on both targets.** System.Web runs nowhere else. On .NET 10 the library loads the
   .NET Framework runtime into the host's process to run it. On another operating system, a .NET 10 host's first mapping
   throws.
-- **An application in full trust.** Partial trust isn't supported, in either hosting mode: an application whose
-  `web.config` sets `<trust level="Medium" />`, say, fails to start. See [web.config settings](web-config.md#trust).
+- **An application in full trust.** Partial trust isn't supported: an application whose `web.config` sets
+  `<trust level="Medium" />`, say, fails to start. See [web.config settings](web-config.md#trust).
 - **The host's bitness.** The application runs in the host's process, so with its bitness. Only 64-bit hosts are
   tested. On .NET Framework, set [`PlatformTarget`](#a-net-framework-48-host) to `x64`: without it, the .NET SDK
   builds the host for x86.
@@ -96,12 +96,11 @@ The project turns on no implicit usings, so the file names its own. The library'
 
 | Namespace | Holds |
 | --- | --- |
-| `Microsoft.Extensions.DependencyInjection` | `AddSystemWeb`, `AddSystemWebApplication`, `AddIntegratedSystemWebApplication` |
-| `Microsoft.AspNetCore.Builder` | `MapSystemWeb`, `MapSystemWebApplication`, `MapIntegratedSystemWeb` |
+| `Microsoft.Extensions.DependencyInjection` | `AddSystemWeb`, `AddSystemWebApplication` |
+| `Microsoft.AspNetCore.Builder` | `MapSystemWeb`, `MapSystemWebApplication` |
 | `Alethic.AspNetCore.SystemWeb` | `SystemWebApplicationOptions`, `SystemWebRecycling` |
 
-The integrated methods are .NET Framework's only. A host that sets `options.Recycling = SystemWebRecycling.Overlapped`
-needs `using Alethic.AspNetCore.SystemWeb;`.
+A host that sets `options.Recycling = SystemWebRecycling.Overlapped` needs `using Alethic.AspNetCore.SystemWeb;`.
 
 - **Order.** A mapping takes every request under its path: map a nested path before its parent, and `/` last. See
   [mapping](mapping.md#several-applications-and-their-order).
@@ -299,8 +298,6 @@ If the page doesn't come, [troubleshooting](troubleshooting.md) has the messages
 ## Where next
 
 - [Mapping an application](mapping.md): other paths, several applications, and their order.
-- [External and integrated hosting](hosting-modes.md): running the application in the host's own AppDomain (.NET
-  Framework only).
 - [Recycling](recycling.md): what a change to the application's files does.
 - [Servers: Kestrel and HTTP.sys](servers.md): HTTPS, HTTP/2 and HTTP/3, and HTTP.sys.
 - [Windows sign-in and client certificates](sign-in-and-certificates.md): signing Windows users in, on each server.

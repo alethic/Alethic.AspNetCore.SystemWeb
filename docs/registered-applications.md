@@ -78,8 +78,6 @@ unless it is mapped there too.
   starts, and its folder is never checked.
 - **The host's service provider must support keyed services.** ASP.NET Core's own does, on both targets. The host's own
   keyed services may have the same names as its applications.
-- **An integrated application** (.NET Framework only) is registered with `AddIntegratedSystemWebApplication`, and mapped
-  with `MapSystemWebApplication` too. See [hosting modes](hosting-modes.md#integrated).
 - **The signatures** are in the API reference, under [`AddSystemWebApplication`](api.md#addsystemwebapplication) and
   [`MapSystemWebApplication`](api.md#mapsystemwebapplication).
 

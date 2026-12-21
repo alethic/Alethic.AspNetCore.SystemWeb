@@ -6,7 +6,8 @@ namespace Alethic.AspNetCore.SystemWeb.Logging;
 
 /// <summary>
 /// The host's messages about applications and their AppDomains: how each starts, recycles, warms up and stops. Event IDs
-/// 100 to 199. None throws.
+/// 100 to 199, one for each message: a new message takes the next number, and no number is ever given to another. None
+/// throws.
 /// </summary>
 sealed partial class ApplicationLog
 {
@@ -50,24 +51,6 @@ sealed partial class ApplicationLog
 
     [LoggerMessage(110, LogLevel.Warning, "The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered under app ID {AppId} after {Seconds} s, so no new one was created; requests get 503 until it goes.")]
     public partial void PreviousStillRegistered(string virtualPath, string physicalPath, string appId, double seconds);
-
-    [LoggerMessage(111, LogLevel.Error, "Starting the ASP.NET application for {VirtualPath} at {PhysicalPath} in the host's AppDomain failed.")]
-    public partial void IntegratedStartFailed(Exception exception, string virtualPath, string physicalPath);
-
-    [LoggerMessage(112, LogLevel.Information, "ASP.NET application for {VirtualPath} at {PhysicalPath} started in the host's AppDomain in {Elapsed} ms.")]
-    public partial void IntegratedStarted(string virtualPath, string physicalPath, long elapsed);
-
-    [LoggerMessage(113, LogLevel.Warning, "ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it ends the application, which stops the host.")]
-    public partial void IntegratedInitializationFailed(string virtualPath, string physicalPath);
-
-    [LoggerMessage(114, LogLevel.Critical, "The ASP.NET application for {VirtualPath} at {PhysicalPath} is ending, and can't start again in this process, so the host is stopping. The log has ASP.NET's reason.")]
-    public partial void IntegratedEnding(string virtualPath, string physicalPath);
-
-    [LoggerMessage(115, LogLevel.Error, "The ASP.NET application for {VirtualPath} at {PhysicalPath} has ended, and stopping the host failed.")]
-    public partial void StopHostFailed(Exception exception, string virtualPath, string physicalPath);
-
-    [LoggerMessage(116, LogLevel.Information, "The ASP.NET application for {VirtualPath} at {PhysicalPath} has ended in the host's AppDomain.")]
-    public partial void IntegratedEnded(string virtualPath, string physicalPath);
 
     [LoggerMessage(117, LogLevel.Warning, "The application for {VirtualPath} at {PhysicalPath} recycles over and over: ASP.NET was to unload {Count} AppDomains in a row within {Settled} s of their taking over, so the next starts in {Seconds} s. Does the application's Application_End change its bin, App_Code, App_Browsers or web.config, or delete a folder?")]
     public partial void Unsettled(string virtualPath, string physicalPath, int count, double settled, double seconds);

@@ -5,41 +5,9 @@ library reads a few of them itself, some act on hosting in ways worth knowing, a
 
 ## How `web.config` is read
 
-ASP.NET reads an external application's `web.config` as it starts the application's AppDomain, as under IIS. The
-library itself reads three settings of an application's `web.config`, through ASP.NET's own configuration:
-`httpRuntime`'s `appRequestQueueLimit`, the paths in `httpHandlers`, and, under `Overlapped`, `compilation`'s
-`optimizeCompilations`.
-
-An integrated application (.NET Framework only) runs in the host's AppDomain, which ASP.NET doesn't create. So the
-library applies these settings of its `web.config` to the host's AppDomain, as ASP.NET does to an AppDomain it creates:
-
-```xml
-<configuration>
-    <appSettings>
-        <add key="AppContext.SetSwitch:Switch.Example.Feature" value="true" />
-    </appSettings>
-    <system.web>
-        <httpRuntime targetFramework="4.8" defaultRegexMatchTimeout="00:00:05" />
-    </system.web>
-</configuration>
-```
-
-- **`httpRuntime`'s `targetFramework`**, the version ASP.NET behaves as, and its **`defaultRegexMatchTimeout`**.
-- **Each app setting whose key is `AppContext.SetSwitch:` and a switch's name**, with `true` or `false`: the library
-  sets that switch.
-- **The app setting `aspnet:UseTaskFriendlySynchronizationContext`.** Without it, it is on for a `targetFramework` of
-  4.5 or later.
-
-The library finds these at the top of the file, in a `location` whose `path` is empty or `.`, in the file that a
-section's `configSource` names, and in the file that `appSettings`' `file` attribute names. It sets the switches and
-the timeout as the application starts, in the AppDomain that the host's own code runs in too. What they do to the host's
-code is untested.
-
-A few settings ask for what only an AppDomain of the application's own can give: the tables below say which. In an
-integrated application, each fails ASP.NET's initialization, as an error of ASP.NET's own does. With
-`StartImmediately`, the default, the host then fails to start, with
-`ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}. The log has the details.`, and the
-log has the reason at Error. See [what integrated hosting refuses](hosting-modes.md#what-integrated-hosting-refuses).
+ASP.NET reads an application's `web.config` as it starts the application's AppDomain, as under IIS. The library itself
+reads three settings of it, in that AppDomain, through ASP.NET's own configuration: `httpRuntime`'s
+`appRequestQueueLimit`, the paths in `httpHandlers`, and, under `Overlapped`, `compilation`'s `optimizeCompilations`.
 
 ## Settings that matter here
 
@@ -49,8 +17,8 @@ The settings this chapter leaves out, the library doesn't read, and ASP.NET appl
 
 | Attribute | Here |
 | --- | --- |
-| `targetFramework` | The version ASP.NET behaves as. Without it, ASP.NET behaves as 4.0. For an integrated application, a value that isn't a version fails ASP.NET's initialization, with `The targetFramework of httpRuntime, '{value}', is not a version.` in the log. |
-| `fcnMode` | Whether ASP.NET watches the application's files. With `Disabled`, it watches none, and a change recycles nothing; static files are still served as they are on disk. Under `Never`, and in an integrated application, ASP.NET watches none, whatever `fcnMode` says. See [recycling](recycling.md#never). |
+| `targetFramework` | The version ASP.NET behaves as. Without it, ASP.NET behaves as 4.0. |
+| `fcnMode` | Whether ASP.NET watches the application's files. With `Disabled`, it watches none, and a change recycles nothing; static files are still served as they are on disk. Under `Never`, ASP.NET watches none, whatever `fcnMode` says. See [recycling](recycling.md#never). |
 | `waitChangeNotification`, `maxWaitChangeNotification` | How long ASP.NET waits for more changes before it recycles. The AppDomain serves meanwhile. |
 | `appRequestQueueLimit` | How many requests may wait for a thread once the application has all the threads that `MaxConcurrentThreads` allows; 5000 by default. Further requests get 503, and the log has a Warning, once a minute at most. See [threads](threads.md#the-wait-queue). |
 | `maxRequestLength` | ASP.NET's limit on a request's body, in KB; 4096 by default. A body over it gets 500, with ASP.NET's error page, `Maximum request length exceeded.`, when the application reads it, whether or not it has a `Content-Length`. The server's limit applies as well: Kestrel's `MaxRequestBodySize` is 30,000,000 bytes (about 28.6 MB) by default. See [request bodies](request-bodies.md#size-limits). |
@@ -58,14 +26,13 @@ The settings this chapter leaves out, the library doesn't read, and ASP.NET appl
 | `requestPathInvalidCharacters` | Characters ASP.NET refuses in a path, with 400. `%` is one of them by default, so a path sent with `%25` in it is refused. Take `%` out of the list to serve such paths. Where the URL as sent has `%25`, an escaped slash (`%2F`) stays in the path as `%2F`, rather than separating segments. See [mapping](mapping.md#canonical-paths). |
 | `enable` | With `false`, ASP.NET answers every request with 404. Under `Overlapped`, that counts as an answer to the warm-up URLs, so a copy turned off takes over. |
 | `enableHeaderChecking` | With `false`, ASP.NET leaves control characters in header values. Kestrel refuses such a value, so the header is left out, and the rest of the response goes out. |
-| `defaultRegexMatchTimeout` | The default timeout for regular expressions. In an integrated application, the library sets it for the host's AppDomain. |
 | `shutdownTimeout` | See [`hostingEnvironment`](#hostingenvironment). |
 
 ### `hostingEnvironment`
 
 | Attribute | Here |
 | --- | --- |
-| `idleTimeout` | After this long without a request, ASP.NET unloads the AppDomain; by default it never does. An external application starts again at its next request. An integrated application ends, and the host stops with it (untested). |
+| `idleTimeout` | After this long without a request, ASP.NET unloads the AppDomain; by default it never does. The application starts again at its next request. |
 | `shutdownTimeout` | How long ASP.NET waits for an AppDomain's work as it unloads it; 30 seconds by default. `httpRuntime` has a `shutdownTimeout` too, 90 seconds by default. A request still running when they run out isn't cut short: it ends in the AppDomain it began in, which unloads after it. |
 
 The host's own `ShutdownTimeout` option is another thing: how long the host waits for the application's requests to
@@ -81,18 +48,13 @@ finish and its AppDomains to unload, when the host stops. See the [API reference
 
 ### `trust`
 
-Partial trust isn't supported, in either hosting mode.
+Partial trust isn't supported: an application in partial trust can't load the library, so creating its AppDomain fails.
+See [a broken application after start](starting-and-stopping.md#a-broken-application-after-start).
 
 | Attribute | Here |
 | --- | --- |
-| `level` | Anything but `Full` fails the application. An external application's AppDomain can't load the library: with `StartImmediately`, the default, the mapping fails with `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`, and the log has a `SecurityException` at Error. An integrated application fails ASP.NET's initialization, and the log has `The application asks for {level} trust, and the host runs in full trust. Map it with MapSystemWeb, which gives it an AppDomain of its own.` Mapped with `MapSystemWeb`, it fails as an external application does. |
-| `legacyCasModel` | In an integrated application, `true` fails ASP.NET's initialization, with `The application asks for the legacy CAS model, which the host doesn't have. Map it with MapSystemWeb, which gives it an AppDomain of its own.` in the log. Whether `MapSystemWeb` can run an application with the legacy CAS model is untested. |
-
-### `caching`
-
-| Setting | Here |
-| --- | --- |
-| `cache`'s `defaultProvider` | In an integrated application, any provider but `AspNetCache` fails ASP.NET's initialization, with `The application asks for the cache provider {provider}, which ASP.NET takes only for an AppDomain it creates. Map it with MapSystemWeb, which gives it one.` in the log. The library doesn't read it for an external application. |
+| `level` | Anything but `Full` fails the application. With `StartImmediately`, the default, the mapping fails with `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`, and the log has a `SecurityException` at Error. |
+| `legacyCasModel` | `true` asks for the legacy CAS model. Whether an application with it runs is untested. |
 
 ### `sessionState`
 
@@ -143,8 +105,6 @@ certificates](sign-in-and-certificates.md#anonymous-requests-impersonation-and-f
 | Key | Here |
 | --- | --- |
 | `aspnet:UseHostHeaderForRequestUrl` | With `true`, `Request.Url` takes its host and port from the request's `Host` header. Without it, `Request.Url` has the port the server listens on. Behind a reverse proxy, set it: see [reverse proxies](reverse-proxies.md#requesturl-and-the-forwarded-host). |
-| `AppContext.SetSwitch:` and a switch's name | Sets the switch to `true` or `false`. In an integrated application, the library sets it in the host's AppDomain. |
-| `aspnet:UseTaskFriendlySynchronizationContext` | ASP.NET's, as ever. In an integrated application, the library reads it; without it, it is on for a `targetFramework` of 4.5 or later. |
 
 ## Not read
 

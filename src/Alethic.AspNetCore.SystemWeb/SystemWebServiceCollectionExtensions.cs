@@ -51,31 +51,7 @@ public static class SystemWebServiceCollectionExtensions
     /// </param>
     /// <param name="configure">Further options, if any.</param>
     /// <returns><paramref name="services"/>.</returns>
-    public static IServiceCollection AddSystemWebApplication(this IServiceCollection services, string name, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Register(services, name, new SystemWebRegistration(name, virtualPath, physicalPath, configure, integrated: false));
-
-#if !NET
-
-    /// <summary>
-    /// Registers a classic ASP.NET application as <see cref="AddSystemWebApplication"/> does, to run in the host's own
-    /// AppDomain, as one that <c>MapIntegratedSystemWeb</c> maps: the only classic ASP.NET application of its process.
-    /// </summary>
-    /// <param name="services">The host's services.</param>
-    /// <param name="name">The name to map the application by.</param>
-    /// <param name="virtualPath">
-    /// The application's own root, <c>/</c>, which an empty path is too, or for example <c>/shop</c>: what
-    /// <c>Request.ApplicationPath</c> says, and what ASP.NET makes the application's URLs from, wherever the application is
-    /// mapped.
-    /// </param>
-    /// <param name="physicalPath">
-    /// The folder of the application's pages and <c>web.config</c>, as an absolute path, such as
-    /// <c>Path.Combine(AppContext.BaseDirectory, "site")</c>. Not one with the host's own folder in it, which would be
-    /// served.
-    /// </param>
-    /// <param name="configure">Further options, if any.</param>
-    /// <returns><paramref name="services"/>.</returns>
-    public static IServiceCollection AddIntegratedSystemWebApplication(this IServiceCollection services, string name, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Register(services, name, new SystemWebRegistration(name, virtualPath, physicalPath, configure, integrated: true));
-
-#endif
+    public static IServiceCollection AddSystemWebApplication(this IServiceCollection services, string name, PathString virtualPath, string physicalPath, Action<SystemWebApplicationOptions>? configure = null) => Register(services, name, new SystemWebRegistration(name, virtualPath, physicalPath, configure));
 
     static IServiceCollection Register(IServiceCollection services, string name, SystemWebRegistration registration)
     {

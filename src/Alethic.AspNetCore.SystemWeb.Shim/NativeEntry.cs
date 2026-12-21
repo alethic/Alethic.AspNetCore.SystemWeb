@@ -117,12 +117,8 @@ public static unsafe class NativeEntry
             ApplicationThread.CancelAbort();
             try
             {
-                var where = $"for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)}";
                 var token = ((NativeHostTable*)hostTable)->Token;
-                if (mode == HostingMode.Integrated)
-                    HostCallbacks.Log(HostCallbacks.Error, LogEvents.StartFailed, token, $"Starting the ASP.NET application {where} in the host's AppDomain failed.", e);
-                else
-                    HostCallbacks.Log(HostCallbacks.Error, LogEvents.CreateFailed, token, $"Creating the ASP.NET AppDomain {where} failed.", e);
+                HostCallbacks.Log(HostCallbacks.Error, LogEvents.CreateFailed, token, $"Creating the ASP.NET AppDomain for {Marshal.PtrToStringUni(virtualPath)} at {Marshal.PtrToStringUni(physicalPath)} failed.", e);
             }
             catch
             {
@@ -139,9 +135,9 @@ public static unsafe class NativeEntry
     }
 
     /// <summary>
-    /// Starts unloading the AppDomain of one host, or ending the integrated application: from inside it, as its app ID may
-    /// by now name its replacement too. ASP.NET lets its requests finish first; the host hears
-    /// <see cref="NativeBridgeTable.HostUnloaded"/> when it goes.
+    /// Starts unloading the AppDomain of one host: from inside it, as its app ID may by now name its replacement too.
+    /// ASP.NET lets its requests finish first; the host hears <see cref="NativeBridgeTable.HostUnloaded"/> when it
+    /// goes.
     /// </summary>
     static void StopHost(long token)
     {

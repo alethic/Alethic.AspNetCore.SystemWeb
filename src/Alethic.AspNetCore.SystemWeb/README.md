@@ -59,7 +59,7 @@ A mapping takes every request under its path: map a nested path before its paren
 
 - A host on .NET 10 or .NET Framework 4.8. The package has nothing for .NET 9 or earlier.
 - Windows, with .NET Framework 4.8, on both targets.
-- Full trust: an application set to partial trust fails to start, in either hosting mode.
+- Full trust: an application set to partial trust fails to start.
 - The application runs in the host's process, so with its bitness. Only 64-bit hosts are tested.
 - On .NET 10, CET hardware shadow stacks off, because the .NET Framework runtime is not compatible with them. This
   package sets `<CetCompat>false</CetCompat>` in the host's project, unless the project sets it itself.
@@ -88,7 +88,6 @@ The manual describes the latest version of the library.
 - [Getting started](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/getting-started.md)
 - [Mapping an application](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/mapping.md)
 - [One application at several paths](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/registered-applications.md)
-- [External and integrated hosting](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/hosting-modes.md)
 - [Recycling](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/recycling.md)
 - [Starting, failing and stopping](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/starting-and-stopping.md)
 - [Servers: Kestrel and HTTP.sys](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/servers.md)

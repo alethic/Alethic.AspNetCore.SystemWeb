@@ -130,8 +130,7 @@ struct NativeBridgeTable
     public IntPtr HostStopping;
 
     /// <summary>
-    /// Host: <c>void (long hostToken)</c>. An ASP.NET AppDomain is unloading now, or the application in the default
-    /// AppDomain has ended; nothing will call back from it again.
+    /// Host: <c>void (long hostToken)</c>. An ASP.NET AppDomain is unloading now; nothing will call back from it again.
     /// </summary>
     public IntPtr HostUnloaded;
 
@@ -154,18 +153,17 @@ struct NativeBridgeTable
     /// <summary>
     /// .NET Framework: <c>int (int mode, char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>, the
     /// mode being a <see cref="HostingMode"/>. Starts an application under its app ID, in an ASP.NET AppDomain it creates,
-    /// every one of which the application has shares the ID, or in the default AppDomain itself, and fills in its table.
-    /// Returns <see cref="Created"/>, <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an AppDomain the
-    /// host can call; <see cref="StillRegistered"/> or <see cref="Abandoned"/>, which an integrated application never gets,
-    /// for none, in which case nothing used the table but its token, and the same table may be passed again; or a failing
-    /// HRESULT, with whatever the attempt created already unloading.
+    /// every one of which the application has shares the ID, and fills in its table. Returns <see cref="Created"/>,
+    /// <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an AppDomain the host can call;
+    /// <see cref="StillRegistered"/> or <see cref="Abandoned"/> for none, in which case nothing used the table but its
+    /// token, and the same table may be passed again; or a failing HRESULT, with whatever the attempt created already
+    /// unloading.
     /// </summary>
     public IntPtr CreateHost;
 
     /// <summary>
     /// .NET Framework: <c>void (long hostToken)</c>. Starts unloading the ASP.NET AppDomain created with that token's
-    /// table, whatever else its app ID names by now; <see cref="HostUnloaded"/> follows once its requests have finished. An
-    /// integrated application it ends, and <see cref="HostUnloaded"/> follows once it has, though the AppDomain stays.
+    /// table, whatever else its app ID names by now; <see cref="HostUnloaded"/> follows once its requests have finished.
     /// </summary>
     public IntPtr StopHost;
 

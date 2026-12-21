@@ -48,11 +48,7 @@ nothing reads `<system.webServer>`. [Coming from IIS](differences-from-iis.md) h
 | System.Web runs in | the .NET Framework runtime, loaded into the host's process | the host's own runtime |
 | Servers | Kestrel 10, or HTTP.sys | Kestrel 2.3, or HTTP.sys |
 | HTTP versions on Kestrel | HTTP/1.1, HTTP/2 and HTTP/3 | HTTP/1.x |
-| Hosting modes | external | external or integrated |
 | Windows sign-in | ASP.NET Core's Negotiate authentication on Kestrel, or HTTP.sys | HTTP.sys |
-
-An external application runs in an AppDomain that ASP.NET creates for it, beside the host's. An integrated application
-runs in the host's own AppDomain. [External and integrated hosting](hosting-modes.md#choosing) says which to choose.
 
 Both targets need Windows with .NET Framework 4.8, an application in full trust, and the `systemweb` folder that
 building and publishing put beside the host, deployed with it. [Getting started](getting-started.md#what-you-need) has
@@ -65,14 +61,11 @@ the list.
 - **application**: the classic ASP.NET application that the host serves.
 - **application's folder**: the folder with the application's `web.config` and `bin`, which the host maps. The examples
   call it `site`.
-- **AppDomain**: as in .NET Framework. ASP.NET runs an application in one.
-- **mapping, to map**: putting an application at a path of the host's pipeline, with `MapSystemWeb`,
-  `MapSystemWebApplication` or `MapIntegratedSystemWeb`.
+- **AppDomain**: as in .NET Framework. ASP.NET runs each application in one of its own, as under IIS.
+- **mapping, to map**: putting an application at a path of the host's pipeline, with `MapSystemWeb` or
+  `MapSystemWebApplication`.
 - **registered application**: one added to the host's services with `AddSystemWebApplication`, then mapped by name, at
   one path or several.
-- **external, integrated**: the two hosting modes. An external application runs in an AppDomain of its own. An
-  integrated application (.NET Framework only) runs in the host's own AppDomain, as the only classic application of
-  the process.
 - **recycle**: an application's AppDomain replaced by another, after a change to its files, say.
 - **`OnChange`, `Overlapped`, `Never`**: the values of `SystemWebRecycling`, which say what a change to the
   application's files does to its AppDomain.
@@ -96,8 +89,6 @@ the list.
   itself.
 - [One application at several paths](registered-applications.md): registering an application by name, and what it
   must do about the paths it is served at.
-- [External and integrated hosting](hosting-modes.md): an AppDomain of the application's own, or the host's (.NET
-  Framework only), and what follows from each.
 - [Recycling](recycling.md): what a change to the application's files does, and choosing between `OnChange`,
   `Overlapped` and `Never`.
 - [Starting, failing and stopping](starting-and-stopping.md): when the application starts, what happens if it can't,
@@ -133,7 +124,6 @@ Where to start, for some common tasks:
 
 - **Serve an application from a new host:** [Getting started](getting-started.md). Coming from IIS, read
   [Coming from IIS](differences-from-iis.md) next.
-- **Choose a hosting mode:** [Choosing](hosting-modes.md#choosing), in External and integrated hosting.
 - **Sign Windows users in:** [Who does what](sign-in-and-certificates.md#who-does-what), in Windows sign-in and client
   certificates.
 - **Update an application without stopping it:**
@@ -141,17 +131,11 @@ Where to start, for some common tasks:
   [`Overlapped`](recycling.md#overlapped).
 - **Find out why requests fail or wait:** [Troubleshooting](troubleshooting.md).
 
-## Samples
+## The sample
 
-The repository has two:
-
-- [`src/Alethic.AspNetCore.SystemWeb.Sample`](../src/Alethic.AspNetCore.SystemWeb.Sample) builds for both targets from
-  one `Program.cs`, and serves a small Web Forms application.
-- [`src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject`](../src/Alethic.AspNetCore.SystemWeb.Sample.SingleProject)
-  is an integrated application that is its own host (.NET Framework only).
-
-Both refer to the library's project, not the package, and the first imports the package's props file by path. A host
-that uses the package needs neither.
+[`src/Alethic.AspNetCore.SystemWeb.Sample`](../src/Alethic.AspNetCore.SystemWeb.Sample) builds for both targets from one
+`Program.cs`, and serves a small Web Forms application. It refers to the library's project, not the package, and
+imports the package's props file by path. A host that uses the package needs neither.
 
 ## For maintainers
 
