@@ -21,7 +21,9 @@ the whole form is there.
 - **What waits for what:** `Request.InputStream`, `Request.Form` and `Request.Files` wait for the whole body, and hold
   the request's thread meanwhile ([Threads and concurrency](threads.md#where-application-code-runs)).
   `Request.GetBufferlessInputStream()` hands the body on as it comes. An asynchronous read of it, `ReadAsync` or
-  `BeginRead`, holds no thread while it waits.
+  `BeginRead`, holds no thread while it waits. With `ThreadPool` on .NET 10, the request's thread belongs to .NET 10's
+  thread pool, and nothing makes up for it while it waits, however fast its client: count such pages in the pool's
+  minimum ([threads](threads.md#waits-for-the-client-on-net-10)).
 - **`0`** lets the application answer before any of the body has come: to refuse it, say.
 - **A size above every body** has each body come whole before ASP.NET gets the request. A client that sends slowly then
   holds no thread, but each body is all in memory. The host reads ahead 1 GB at most, whatever the option says.

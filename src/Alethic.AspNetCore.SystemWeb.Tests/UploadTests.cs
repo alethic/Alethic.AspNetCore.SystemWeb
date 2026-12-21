@@ -16,10 +16,12 @@ using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 
 #if NET
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 #else
 using Microsoft.AspNetCore.Server.Kestrel.Transport.Abstractions.Internal;
+using Microsoft.Extensions.DependencyInjection;
 #endif
 
 using Xunit;
@@ -150,6 +152,54 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
         Assert.Equal(expected.ToString(), await host.Client.GetStringAsync("/"));
     }
 
+    /// <summary>
+    /// Kestrel's sockets may run what they read on the thread that read it, with the application on dedicated threads.
+    /// </summary>
+    [Theory]
+    [InlineData("whole", 1)]
+    [InlineData("async", 1)]
+    [InlineData("whole", 60_000)]
+    public async Task SocketsMayRunTheServersWorkOnTheThreadThatReadIt(string how, int firstPart)
+    {
+        await using var host = await SiteHost.StartAsync((app, site) => app.MapSystemWeb("/", site, options => options.Threads = SystemWebThreads.Dedicated),
+            addServices: services => services.Configure<SocketTransportOptions>(options => options.UnsafePreferInlineScheduling = true));
+        using var connection = await RawConnection.OpenAsync(host.Address);
+
+        // where the request comes before the part of the body that goes along with it, and with it
+        await connection.SendAsync(Head("/Upload.ashx?how=" + how, "Content-Length: 200000") + new string('x', firstPart));
+        await Task.Delay(200);
+        await connection.SendBodyAsync(200_000 - firstPart);
+        Assert.Equal("200000", Lines.Get(await connection.ReadAsync(null), "length"));
+    }
+
+    /// <summary>
+    /// But not with <see cref="SystemWebThreads.ThreadPool"/>, which would run pages on the threads that read their requests: a
+    /// page that waits for more of its body would wait for the very thread it holds. Such a mapping fails, and starts nothing;
+    /// and so does the first of a registered application.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplicationOnThePoolIsRefusedTheSocketsThreads(bool registered)
+    {
+        var log = new LogCapture();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var host = await SiteHost.StartAsync((app, site) =>
+            {
+                if (registered)
+                    app.MapSystemWebApplication("/", "site");
+                else
+                    app.MapSystemWeb("/", site, options => options.Threads = SystemWebThreads.ThreadPool);
+            }, log: log,
+                register: registered ? (Action<IServiceCollection, string>)((services, site) => services.AddSystemWebApplication("site", "/", site, options => options.Threads = SystemWebThreads.ThreadPool)) : null,
+                addServices: services => services.Configure<SocketTransportOptions>(options => options.UnsafePreferInlineScheduling = true));
+        });
+
+        Assert.Contains("UnsafePreferInlineScheduling on", error.Message);
+        Assert.DoesNotContain(log.Entries, entry => entry.Contains(" runs its requests on "));
+    }
+
 #else
 
     [Theory]
@@ -158,7 +208,7 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
     [InlineData("whole", 60_000)]
     public async Task ServerMayRunTheApplicationOnItsOwnThread(string how, int firstPart)
     {
-        await using var host = await SiteHost.StartAsync((app, site) => app.MapSystemWeb("/", site),
+        await using var host = await SiteHost.StartAsync((app, site) => app.MapSystemWeb("/", site, options => options.Threads = SystemWebThreads.Dedicated),
             listen: options => options.KestrelServerOptions.ApplicationSchedulingMode = SchedulingMode.Inline);
         using var connection = await RawConnection.OpenAsync(host.Address);
 
@@ -167,6 +217,34 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
         await Task.Delay(200);
         await connection.SendBodyAsync(200_000 - firstPart);
         Assert.Equal("200000", Lines.Get(await connection.ReadAsync(null), "length"));
+    }
+
+    /// <summary>
+    /// But not with <see cref="SystemWebThreads.ThreadPool"/>, which would run pages on Kestrel's I/O threads: a page that
+    /// waits for its client to take what it writes would wait for the very thread it holds. Such a mapping fails, and starts
+    /// nothing; and so does the first of a registered application.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplicationOnThePoolIsRefusedKestrelsThreads(bool registered)
+    {
+        var log = new LogCapture();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var host = await SiteHost.StartAsync((app, site) =>
+            {
+                if (registered)
+                    app.MapSystemWebApplication("/", "site");
+                else
+                    app.MapSystemWeb("/", site, options => options.Threads = SystemWebThreads.ThreadPool);
+            }, log: log,
+                listen: options => options.KestrelServerOptions.ApplicationSchedulingMode = SchedulingMode.Inline,
+                register: registered ? (Action<IServiceCollection, string>)((services, site) => services.AddSystemWebApplication("site", "/", site, options => options.Threads = SystemWebThreads.ThreadPool)) : null);
+        });
+
+        Assert.Contains("ApplicationSchedulingMode is Inline", error.Message);
+        Assert.DoesNotContain(log.Entries, entry => entry.Contains(" runs its requests on "));
     }
 
 #endif
@@ -532,6 +610,9 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
         // it does as the application reads, if the answer hasn't started, for a client that waits to be told to send the body
         await using var host = await SiteHost.StartAsync(configure: options => options.UploadReadAheadSize = 0);
         await host.Client.GetStringAsync("/Upload.ashx?outcome=x");
+
+        // 8 pages at a time, each waiting for its client to send the body
+        using var minimum = PoolMinimum.ForPagesThatWaitForClients(8);
         var answers = await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
         {
             var all = new List<string>();
@@ -591,6 +672,8 @@ public sealed class UploadTests : IClassFixture<SharedSiteFixture>
             app.MapSystemWeb("/", site);
         });
 
+        // each of the 50 pages waits for its client as it reads past the read-ahead, however fast that has sent the rest
+        using var minimum = PoolMinimum.ForPagesThatWaitForClients(50);
         await Task.WhenAll(Enumerable.Range(0, 50).Select(async i =>
         {
             using var connection = await RawConnection.OpenAsync(host.Address);

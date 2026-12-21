@@ -138,6 +138,11 @@ static unsafe class HostBridge
         slot.Creating = creating;
         slot.Leaving = leaving;
         slots[slot.Token] = slot;
+#if NET
+        slot.Table->RequestsOnFrameworkPool = 0;
+#else
+        slot.Table->RequestsOnFrameworkPool = application?.Threads == SystemWebThreads.ThreadPool ? 1 : 0;
+#endif
 
         int hr;
         fixed (char* p = physicalPath)
@@ -148,7 +153,7 @@ static unsafe class HostBridge
         abandoned = hr == NativeBridgeTable.Abandoned;
         if (abandoned || hr == NativeBridgeTable.StillRegistered)
         {
-            // nothing knows the slot's token, and nothing used its table
+            // nothing knows the slot's token, and nothing used its table but what is set above
             slots.TryRemove(slot.Token, out _);
             slot.Application = null;
             slot.Creating = null;

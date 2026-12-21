@@ -32,6 +32,12 @@ sealed partial class ThreadLog
     [LoggerMessage(304, LogLevel.Debug, "One of the threads that run ASP.NET's requests ended by {Cause}, which came after its last call into ASP.NET had returned; nothing it was given is lost.")]
     public partial void ThreadEnded(string cause);
 
+    [LoggerMessage(305, LogLevel.Information, "The ASP.NET application for {VirtualPath} at {PhysicalPath} runs its requests on dedicated threads, {Count} at most at once in an AppDomain.")]
+    public partial void OnDedicatedThreads(string virtualPath, string physicalPath, int count);
+
+    [LoggerMessage(306, LogLevel.Information, "The ASP.NET application for {VirtualPath} at {PhysicalPath} runs its requests on {Pool}, {Count} at most at once in an AppDomain. The pool starts {MinThreads} worker threads without delay and has {MaxThreads} at most, with {Processors} processors to run them on; a page that blocks holds one.")]
+    public partial void OnThreadPool(string virtualPath, string physicalPath, int count, string pool, int minThreads, int maxThreads, int processors);
+
     /// <summary>
     /// For the tests alone, which have every call that hands ASP.NET a request compared: see
     /// <see cref="Interop.ThreadSnapshot.CompareEveryCall"/>.

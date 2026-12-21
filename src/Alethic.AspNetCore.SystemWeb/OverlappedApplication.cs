@@ -307,7 +307,8 @@ sealed class OverlappedApplication : ExternalApplication
         if (!CanTakeOver(slot, old))
             return false;
 
-        var requests = warmUp.RunAsync(slot);
+        // with ThreadPool the first would run on this thread, the recycle's own, which is to watch them
+        var requests = Threads == SystemWebThreads.ThreadPool ? Task.Run(() => warmUp.RunAsync(slot)) : warmUp.RunAsync(slot);
         var stopwatch = Stopwatch.StartNew();
         var slow = false;
         while (true)

@@ -1,22 +1,24 @@
 # API reference
 
-The library's whole public surface: two methods that register, two that map, the options a mapping takes and the ways
-an application can recycle. The other chapters say when to use each. This one says exactly what each does, what it
-refuses, and when.
+The library's whole public surface: two methods that register, two that map, the options a mapping takes, the ways an
+application can recycle and the threads its requests can run on. The other chapters say when to use each. This one says
+exactly what each does, what it refuses, and when.
 
 ## The surface
 
 The same on both targets: [`AddSystemWeb`](#addsystemweb) and [`AddSystemWebApplication`](#addsystemwebapplication),
 which register; [`MapSystemWeb`](#mapsystemweb) and [`MapSystemWebApplication`](#mapsystemwebapplication), which map;
-[`SystemWebApplicationOptions`](#systemwebapplicationoptions); and [`SystemWebRecycling`](#systemwebrecycling).
+[`SystemWebApplicationOptions`](#systemwebapplicationoptions); [`SystemWebRecycling`](#systemwebrecycling); and
+[`SystemWebThreads`](#systemwebthreads).
 
 Nothing else is public: the library has no interfaces, events or exception types of its own.
 
 The `Add…` methods extend `IServiceCollection`, and are in its namespace, `Microsoft.Extensions.DependencyInjection`.
 The `Map…` methods extend `IApplicationBuilder`, and are in its namespace, `Microsoft.AspNetCore.Builder`.
-`SystemWebApplicationOptions` and `SystemWebRecycling` are in `Alethic.AspNetCore.SystemWeb`. A host that names either,
-as `options.Recycling = SystemWebRecycling.Overlapped` does, needs `using Alethic.AspNetCore.SystemWeb;`. A `configure`
-lambda that sets only other options needs nothing more, as the compiler infers the type of its parameter.
+`SystemWebApplicationOptions`, `SystemWebRecycling` and `SystemWebThreads` are in `Alethic.AspNetCore.SystemWeb`. A host
+that names one of them, as `options.Recycling = SystemWebRecycling.Overlapped` does, needs
+`using Alethic.AspNetCore.SystemWeb;`. A `configure` lambda that sets only other options needs nothing more, as the
+compiler infers the type of its parameter.
 
 ## Registering
 
@@ -187,13 +189,28 @@ are not used. See [recycling](recycling.md#warm-up-urls).
 **Checked** at the mapping, under `Overlapped` only: an entry that is neither throws `ArgumentException`, and so does a
 URL that names a user, or is below one of the `HiddenSegments`.
 
+### `Threads`
+
+[`SystemWebThreads`](#systemwebthreads). Defaults to `Dedicated`.
+
+Which threads run the application's requests in ASP.NET: dedicated threads, or the host's thread pool. See
+[threads](threads.md#where-application-code-runs).
+
+**Checked** as it is set, inside `configure`: a value that is neither `Dedicated` nor `ThreadPool` throws
+`ArgumentOutOfRangeException`, which comes out of the mapping. With `ThreadPool`, the mapping also throws
+`InvalidOperationException` in a 32-bit .NET 10 host, and where the server is Kestrel and runs a request's code on the
+thread that read it: with `ApplicationSchedulingMode.Inline` on .NET Framework, or with `UnsafePreferInlineScheduling`
+for its sockets on .NET 10.
+
 ### `MaxConcurrentThreads`
 
 `int`. Defaults to 100 per processor the process may run on, but no more than 500 in a 32-bit process.
 
-The most threads the application's requests run on at once, in one AppDomain. A request holds one while its code runs
-or waits, until it ends or first awaits. With all of them taken, the next requests wait, as many as the application's
-`appRequestQueueLimit` lets wait, and the rest get 503. See [threads](threads.md#maxconcurrentthreads).
+The most threads the application's requests run on at once, in one AppDomain. A request holds one while its code runs or
+waits, until it ends or first awaits. With all of them taken, the next requests wait, as many as the application's
+`appRequestQueueLimit` lets wait, and the rest get 503. With [`ThreadPool`](#systemwebthreads) it counts threads of the
+host's thread pool: it bounds how many of the AppDomain's requests are in ASP.NET at once, and those that wait for their
+turn hold none. Raise the pool's minimum along with it. See [threads](threads.md#maxconcurrentthreads).
 
 **Checked** as it is set, inside `configure`: a value below 1 throws `ArgumentOutOfRangeException`, which comes out of
 the mapping.
@@ -233,6 +250,20 @@ each.
 - **`Never`** (2): nothing, until the process restarts. ASP.NET watches none of the application's files. See
   [recycling](recycling.md#never).
 
+## `SystemWebThreads`
+
+Which threads run an application's requests in ASP.NET, until an asynchronous page or handler first awaits: what follows
+an `await` runs on .NET Framework's thread pool either way. [Threads](threads.md) has the detail of each.
+
+- **`Dedicated`** (0), the default: dedicated threads, which the library keeps for calls into ASP.NET and runs nothing
+  else on. All the process's applications share them. A page that blocks holds one of them, and holds up nothing else;
+  the thread pool needs no tuning. See [threads](threads.md#where-application-code-runs).
+- **`ThreadPool`** (1): the host's thread pool, as under IIS. A request runs on the server's thread that brings it, with
+  nothing handed over, or, if it has waited for something first, on another of the pool's. On a .NET 10 host the pool is
+  .NET 10's, not .NET Framework's. A page that blocks holds a thread that the server and other requests need too, so the
+  host gives the pool a minimum of threads above the most pages that block at once. See
+  [threads](threads.md#threadpool).
+
 ## Exceptions
 
 What the methods throw, in the order they check. On .NET 10, with `WebApplication`, each comes out of the call. On
@@ -261,39 +292,54 @@ The rest come from a mapping, or from the first mapping of a registered applicat
 9. **`PlatformNotSupportedException`**, on .NET 10, on an operating system other than Windows, before anything of the
    application's is looked at: `System.Web runs only on Windows.`
 10. **Whatever `configure` throws**, such as `ArgumentOutOfRangeException`, for `value`: `An application needs one
-    thread at least.`
+    thread at least.`, or `Not a way to run an application's requests.`
 11. **`ArgumentException`**, for `physicalPath`: `The application's physical path is required.`
 12. **`ArgumentOutOfRangeException`**, for `options`: `The application's UploadReadAheadSize can't be negative.`
-13. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
-14. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
+13. **`InvalidOperationException`**, on .NET 10, for an application with `ThreadPool` in a 32-bit process: `The ASP.NET
+    application for {VirtualPath} can't have its Threads at ThreadPool in a 32-bit process: .NET Framework commits all
+    the stack of a .NET 10 thread that enters it, 1.5 MB, and some 550 of them take all the address space. Leave its
+    Threads at Dedicated, whose threads have half a megabyte, or run the host as a 64-bit process.`
+14. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
+15. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
     is the folder's full path, ending in a backslash. A relative path is resolved against the process's current
     directory: see [`PhysicalPath`](#physicalpath).
-15. **`ArgumentOutOfRangeException`**, for `options`: `Not a way for an application to recycle.`
-16. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
+16. **`ArgumentOutOfRangeException`**, for `options`: `Not a way for an application to recycle.`
+17. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
     {VirtualPath} can't warm up with a URL that names a user: its requests carry no credentials.`, or `The classic
     ASP.NET application at {VirtualPath} can't warm up with {url}: that is neither a path, which starts with '/', nor
     an http or https URL of the application's, or is below one of its HiddenSegments.`
-17. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
+18. **`InvalidOperationException`**, for an application with `ThreadPool` when the server is Kestrel and runs a
+    request's code on the thread that read it. On .NET Framework, with `ApplicationSchedulingMode.Inline`: `The ASP.NET
+    application for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's ApplicationSchedulingMode is
+    Inline: its pages would run on Kestrel's I/O threads, and one that waits for its client to take what it writes would
+    wait for the thread it holds. Leave ApplicationSchedulingMode at Default, or the application's Threads at
+    Dedicated.` Kestrel fixes its `ApplicationSchedulingMode` as the host builds it. On .NET 10, with
+    `UnsafePreferInlineScheduling` in the options of `UseSockets`: `The ASP.NET application for {VirtualPath} can't have
+    its Threads at ThreadPool, as Kestrel's sockets have UnsafePreferInlineScheduling on: its pages would run on the
+    threads that read their requests, and one that waits for more of its request's body would wait for the thread it
+    holds. Leave UnsafePreferInlineScheduling off, or the application's Threads at Dedicated.` A server of another kind,
+    or one that wraps Kestrel, isn't checked.
+19. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
     a systemweb folder beside the application; looked in {folders}. Building or publishing an application that
     references the Alethic.AspNetCore.SystemWeb package puts it there; an application deployed by hand needs its
     systemweb folder too.`
-18. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
+20. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
     is version {expected}. Both come from the same package; redeploy the application's systemweb folder.`
-19. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
+21. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
     Framework runtime that Alethic.AspNetCore.SystemWeb loads is not compatible with. Set <CetCompat>false</CetCompat>
     in the application's project file. The Alethic.AspNetCore.SystemWeb package does this by default; something has
     set it back.`
-20. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
+22. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
     load or start the .NET Framework runtime. The machine needs .NET Framework 4.8: see
     [getting started](getting-started.md#what-you-need).
-21. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
+23. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
     start. Its error, `Bootstrap failed.`, with the reason as the entry's exception, is in the log, or on standard error.
-22. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
+24. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
     {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason.
-23. **`NotSupportedException`**, with `StartImmediately`: `The ASP.NET application for {VirtualPath} at {PhysicalPath}
+25. **`NotSupportedException`**, with `StartImmediately`: `The ASP.NET application for {VirtualPath} at {PhysicalPath}
     is in partial trust, which isn't supported: its AppDomain refuses the library. Its trust level must be Full.` See
     [web.config settings](web-config.md#trust).
-24. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
+26. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
     {VirtualPath} at {PhysicalPath}. The log has the details.` The log has ASP.NET's own error: code in `App_Code` that
     doesn't compile, say, or a `web.config` that doesn't parse.
 
@@ -365,8 +411,9 @@ These are built in. No option changes them.
 - **5 minutes**, under `Overlapped`: how long creating a new AppDomain may take before the last one unloads all the
   same.
 - **Once a minute**: at most, the Warnings that requests wait for a thread, or get 503 as the wait queue is full.
-- **20 seconds**: how long an application thread with nothing to run waits before it ends.
-- **512 KB**: each application thread's stack.
+- **20 seconds**: how long a dedicated thread with nothing to run waits before it ends.
+- **512 KB**: the stack of each dedicated thread. With `ThreadPool`, requests run on the host's thread pool, whose
+  threads have the host's default stack: see [threads](threads.md#memory).
 - **2 minutes**: how long the library reads on in a body the application left unread, once the response is complete;
   **5 seconds** once the host is stopping.
 - **1 GB**: the most of a body read before ASP.NET gets the request, whatever `UploadReadAheadSize` says.

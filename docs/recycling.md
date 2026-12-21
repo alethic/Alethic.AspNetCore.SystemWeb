@@ -39,7 +39,9 @@ request waits while another starts.
 - **No request fails.** Requests that come while the next AppDomain starts wait for it.
 - **A request that is running** finishes in the old AppDomain.
 - **Requests that wait for a thread** ([`MaxConcurrentThreads`](threads.md#maxconcurrentthreads)) go to the new
-  AppDomain, which has threads of its own: a recycle helps an application whose pages all hang.
+  AppDomain, which may have as many threads again: a recycle helps an application whose pages all hang. With
+  [`ThreadPool`](threads.md#threadpool) the new AppDomain's threads are the same pool's as those the hung pages hold, so
+  it helps only as far as the pool has threads to spare.
 - **While ASP.NET waits out a series of changes,** as `httpRuntime`'s `waitChangeNotification` tells it to, the old
   AppDomain goes on serving.
 - **The new AppDomain has the same app ID,** so ASP.NET uses again what it compiled before
@@ -467,9 +469,11 @@ that the application's sign-in has set, by its own forms authentication or by Wi
 authentication turns into a redirect to its login page. After the postback, the AppDomain number on the page
 changes: at the next request under `OnChange`, and once the new copy has taken over under `Overlapped`.
 
-Such a page needs a thread to run on, like any request. When the application's pages all hang and hold every thread
-it may have ([`MaxConcurrentThreads`](threads.md#maxconcurrentthreads)), the page waits with the rest. Then change
-the application's `web.config` instead, under `OnChange` or `Overlapped`, or restart the host, under `Never`.
+Such a page needs a thread to run on, like any request. When the application's pages all hang and hold every thread it
+may have ([`MaxConcurrentThreads`](threads.md#maxconcurrentthreads)), the page waits with the rest. Then change the
+application's `web.config` instead, under `OnChange` or `Overlapped`, or restart the host, under `Never`. With
+[`ThreadPool`](threads.md#threadpool), the pages that hang hold the thread pool's threads, which this page and the next
+AppDomain's requests need too: a recycle then helps only as far as the pool has threads to spare.
 
 ## Choosing
 

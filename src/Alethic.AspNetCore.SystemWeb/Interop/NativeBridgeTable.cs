@@ -162,8 +162,9 @@ struct NativeBridgeTable
     /// every one of which the application has shares the ID, and fills in its table. Returns <see cref="Created"/>,
     /// <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an AppDomain the host can call;
     /// <see cref="StillRegistered"/> or <see cref="Abandoned"/> for none, in which case nothing used the table but its
-    /// token, and the same table may be passed again; or, with whatever the attempt created already unloading,
-    /// <see cref="PartialTrust"/>, or a failing HRESULT.
+    /// token and, for <see cref="Abandoned"/>, its <see cref="NativeHostTable.RequestsOnFrameworkPool"/>, which the host
+    /// sets before each call: the same table may be passed again. Or, with whatever the attempt created already
+    /// unloading, <see cref="PartialTrust"/>, or a failing HRESULT.
     /// </summary>
     public IntPtr CreateHost;
 

@@ -69,6 +69,8 @@ the list.
 - **recycle**: an application's AppDomain replaced by another, after a change to its files, say.
 - **`OnChange`, `Overlapped`, `Never`**: the values of `SystemWebRecycling`, which say what a change to the
   application's files does to its AppDomain.
+- **`Dedicated`, `ThreadPool`**: the values of `SystemWebThreads`, which say what threads run an application's requests:
+  dedicated threads, which run nothing else and serve all the process's applications, or the host's thread pool.
 - **warm-up URLs**: what a new AppDomain is asked for under `Overlapped`, before it takes over: the option
   `WarmUpUrls`.
 - **`systemweb` folder**: the folder beside the host that holds the library's .NET Framework assembly.
@@ -106,7 +108,8 @@ the list.
 - [Request bodies](request-bodies.md): how a body reaches the application, its limits, and clients that are slow or
   break off.
 - [Responses](responses.md): how a response reaches the client, with flushing, files and disconnects, and its limits.
-- [Threads and concurrency](threads.md): how many requests run at once, what waits, and how to tune it.
+- [Threads and concurrency](threads.md): how many requests run at once, what waits, how to tune it, and choosing between
+  `Dedicated` and `ThreadPool`.
 
 **Running it**
 

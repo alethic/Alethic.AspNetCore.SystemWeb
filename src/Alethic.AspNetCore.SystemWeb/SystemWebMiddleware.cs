@@ -120,9 +120,12 @@ sealed class SystemWebMiddleware
         var path = Combine(application.VirtualPath, ApplyDefaultDocument(relative));
         var log = application.Logs.Requests;
         RequestBody? body;
+        var waited = false;
         try
         {
-            body = await RequestBody.StartAsync(context, application.Options.UploadReadAheadSize, log);
+            var starting = RequestBody.StartAsync(context, application.Options.UploadReadAheadSize, log);
+            waited = !starting.IsCompleted;
+            body = await starting;
         }
         catch (Exception e) when (!IsGivenUp(context, e))
         {
@@ -141,7 +144,7 @@ sealed class SystemWebMiddleware
             var writing = response.WriteAsync();
 
             // ASP.NET's side copies the request out before it returns, and has a handle of its own to the account's token
-            var outcome = await DispatchAsync(state, buffer, length);
+            var outcome = await DispatchAsync(state, buffer, length, waited);
             ArrayPool<byte>.Shared.Return(buffer);
             Release(ref token);
             if (outcome != 1)
@@ -207,20 +210,26 @@ sealed class SystemWebMiddleware
     }
 
     /// <summary>
-    /// Hands the request to the AppDomain serving the application, or the one that warms up, in which ASP.NET runs it on one of
-    /// <see cref="ApplicationThreads"/>, until an asynchronous one first awaits. Returns 1 accepted, 0 refused (the
-    /// application has stopped, every AppDomain tried was going, there was none to call yet, or an attempt to create one
-    /// failed moments ago), -1 failed (creating an AppDomain, or the call).
+    /// Hands the request to the AppDomain serving the application, or the one that warms up, in which ASP.NET runs it until an
+    /// asynchronous one first awaits: on one of <see cref="ApplicationThreads"/>, or with
+    /// <see cref="SystemWebThreads.ThreadPool"/> on the thread that calls this: the server's, or, for a warm-up, one of the
+    /// pool's. Unless the request has <paramref name="waited"/> for something already, its body say, or does here: what follows
+    /// an <c>await</c> that waited may run on whatever thread ended the wait, so then on one of the pool's. Returns 1 accepted,
+    /// 0 refused (the application has stopped, every AppDomain tried was going, there was none to call yet, or an attempt to
+    /// create one failed moments ago), -1 failed (creating an AppDomain, or the call).
     /// </summary>
-    async ValueTask<int> DispatchAsync(RequestState state, byte[] buffer, int length)
+    async ValueTask<int> DispatchAsync(RequestState state, byte[] buffer, int length, bool waited)
     {
+        var onPool = application.Threads == SystemWebThreads.ThreadPool;
         Exception? failure = null;
         for (var attempts = 0; attempts < MaxAttempts;)
         {
             HostSlot? slot;
             try
             {
-                slot = warming ?? await application.GetHostAsync();
+                var finding = warming != null ? new ValueTask<HostSlot?>(warming) : application.GetHostAsync();
+                waited |= !finding.IsCompleted;
+                slot = await finding;
             }
             catch (Exception e)
             {
@@ -234,6 +243,7 @@ sealed class SystemWebMiddleware
 
             var thread = slot.TakeThreadAsync(state.Context.RequestAborted);
             var waits = !thread.IsCompleted;
+            waited |= waits;
             if (waits)
             {
                 application.OnThreadsTaken();
@@ -261,17 +271,25 @@ sealed class SystemWebMiddleware
             attempts++;
             try
             {
+                // after a wait, this may run on whatever thread ended it, an I/O thread of the server's, say, which the page
+                // would then hold. With ThreadPool the request calls from a thread of the pool's instead, once it has the
+                // request in its queue, and only then counts as in ASP.NET
+                var yielded = onPool && waited && failure == null;
+                if (yielded)
+                    await Task.Yield();
+
                 // or as its turn came
-                if (waits && state.Context.RequestAborted.IsCancellationRequested)
+                if ((waits || yielded) && state.Context.RequestAborted.IsCancellationRequested)
                     return 0;
 
-                // here rather than on the thread that calls, which an application may abort
+                // here rather than on a dedicated thread, which an application may abort
                 if (!slot.TryEnter())
                     continue;
 
                 try
                 {
-                    var result = await ApplicationThreads.RunAsync(() => Call(slot, buffer, length, state), onNewThread: failure != null);
+                    // an attempt after one that failed goes to a new dedicated thread, whatever the application's Threads
+                    var result = onPool && failure == null ? Call(slot, buffer, length, state) : await CallOnDedicatedThreadAsync(slot, buffer, length, state, failure != null);
                     if (result != 0)
                         return result;
 
@@ -311,6 +329,12 @@ sealed class SystemWebMiddleware
         state.Log.NotHandedOver(failure, state.Path, application.VirtualPath, application.PhysicalPath);
         return -1;
     }
+
+    /// <summary>
+    /// Calls into the AppDomain on one of <see cref="ApplicationThreads"/>: a new one if <paramref name="onNewThread"/>, rather
+    /// than one an application's code has run on.
+    /// </summary>
+    Task<int> CallOnDedicatedThreadAsync(HostSlot slot, byte[] buffer, int length, RequestState state, bool onNewThread) => ApplicationThreads.RunAsync(() => Call(slot, buffer, length, state), onNewThread);
 
     /// <summary>
     /// Calls into the AppDomain, on the thread that is to run the request there. For the tests, it compares that thread before

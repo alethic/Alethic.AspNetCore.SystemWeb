@@ -34,11 +34,17 @@ sealed class SystemWebRegistration
     public string VirtualPath { get; }
 
     /// <summary>
+    /// For the tests, which run the whole suite either way: the <see cref="SystemWebApplicationOptions.Threads"/> an
+    /// application has unless the host configures another.
+    /// </summary>
+    internal static SystemWebThreads DefaultThreads { get; set; }
+
+    /// <summary>
     /// The application's options, as the host configures them.
     /// </summary>
     public SystemWebApplicationOptions CreateOptions()
     {
-        var options = new SystemWebApplicationOptions() { PhysicalPath = physicalPath };
+        var options = new SystemWebApplicationOptions() { PhysicalPath = physicalPath, Threads = DefaultThreads };
         configure?.Invoke(options);
 
         // once configure has run, as it may set the path

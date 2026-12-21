@@ -51,15 +51,23 @@ abstract class SystemWebApplication
     readonly Stopwatch clock = Stopwatch.StartNew();
     TimeSpan nextAttempt;
 
+    // whether the log says which threads run the application's requests, as it does once; guarded by CreateLock
+    bool threadsLogged;
+
     protected SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, SystemWebLogs logs)
     {
         if (string.IsNullOrEmpty(options.PhysicalPath))
             throw new ArgumentException("The application's physical path is required.", nameof(options));
         if (options.UploadReadAheadSize < 0)
             throw new ArgumentOutOfRangeException(nameof(options), options.UploadReadAheadSize, "The application's UploadReadAheadSize can't be negative.");
+#if NET
+        if (options.Threads == SystemWebThreads.ThreadPool && IntPtr.Size == 4)
+            throw new InvalidOperationException($"The ASP.NET application for {virtualPath} can't have its Threads at ThreadPool in a 32-bit process: .NET Framework commits all the stack of a .NET 10 thread that enters it, 1.5 MB, and some 550 of them take all the address space. Leave its Threads at Dedicated, whose threads have half a megabyte, or run the host as a 64-bit process.");
+#endif
 
         VirtualPath = virtualPath;
         Options = options;
+        Threads = options.Threads;
         PhysicalPath = Path.GetFullPath(options.PhysicalPath).TrimEnd('\\') + '\\';
         Logs = logs;
 
@@ -84,6 +92,12 @@ abstract class SystemWebApplication
     public string PhysicalPath { get; }
 
     public SystemWebApplicationOptions Options { get; }
+
+    /// <summary>
+    /// Which threads run the application's requests in ASP.NET, as <see cref="SystemWebApplicationOptions.Threads"/> said when
+    /// the application was mapped: what was checked then is what runs.
+    /// </summary>
+    public SystemWebThreads Threads { get; }
 
     /// <summary>
     /// The app ID every AppDomain of the application runs under, from <see cref="Start"/> on.
@@ -278,8 +292,37 @@ abstract class SystemWebApplication
             }
 
             OnCreated(slot, starting, DateTime.UtcNow - started);
+            if (!threadsLogged && !slot.InitializationFailed)
+            {
+                threadsLogged = true;
+                LogThreads();
+            }
+
             return slot;
         }
+    }
+
+    /// <summary>
+    /// Says which threads run the application's requests, once ASP.NET has come up for it, and has set the thread pool's
+    /// limits as it does on .NET Framework, and the library has put back what it lowered. On a .NET Framework host the limits
+    /// are ASP.NET's of the moment should another AppDomain be coming up just then: they are read as the line is written.
+    /// </summary>
+    void LogThreads()
+    {
+        if (Threads == SystemWebThreads.Dedicated)
+        {
+            Logs.Threads.OnDedicatedThreads(VirtualPath, PhysicalPath, Options.MaxConcurrentThreads);
+            return;
+        }
+
+        ThreadPool.GetMinThreads(out var minimum, out _);
+        ThreadPool.GetMaxThreads(out var maximum, out _);
+#if NET
+        const string Pool = ".NET 10's thread pool";
+#else
+        const string Pool = "the .NET Framework thread pool";
+#endif
+        Logs.Threads.OnThreadPool(VirtualPath, PhysicalPath, Options.MaxConcurrentThreads, Pool, minimum, maximum, SystemWebApplicationOptions.ProcessorCount);
     }
 
     /// <summary>

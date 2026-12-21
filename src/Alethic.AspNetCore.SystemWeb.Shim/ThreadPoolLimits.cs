@@ -17,6 +17,11 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 /// the same pool, the server with them, which then can't even read what they wait for. So for each thread that waits the
 /// pool has room for another. What is logged of it is logged once the lock is released, as the host's logger may take its
 /// time.
+///
+/// Once an application's requests run on this pool, with <c>SystemWebThreads.ThreadPool</c> on a .NET Framework host, the pool
+/// keeps the most threads it may have apart from ASP.NET too. ASP.NET sets that to 100 per processor as it comes up, and pages
+/// that block, as many as the host lets in, could take them all: then nothing would run on the pool again, the server and
+/// whatever the pages wait for included.
 /// </remarks>
 static class ThreadPoolLimits
 {
@@ -26,6 +31,11 @@ static class ThreadPoolLimits
     /// </summary>
     static readonly int MostWaiting = 100 * Environment.ProcessorCount;
 
+    /// <summary>
+    /// The most threads the pool can have. It takes a higher maximum without a word, and has this.
+    /// </summary>
+    const int MaxPossible = short.MaxValue;
+
     // guards the fields below it
     static readonly object limitsLock = new object();
     static int waiting;
@@ -33,6 +43,13 @@ static class ThreadPoolLimits
     // the limits, without the threads that wait
     static int minimum;
     static int maximum;
+
+    // the most as another than ASP.NET has set it, or the pool had it to begin with; which it has again, for as long as the
+    // process runs, once an application's requests run on the pool. And how many times ASP.NET is coming up, as whatever is
+    // found to have changed meanwhile is ASP.NET's
+    static int outsideMaximum;
+    static bool keepsMaximum;
+    static int starting;
 
     // and with them: what the pool had when this last looked, or set them
     static int currentMinimum;
@@ -71,20 +88,25 @@ static class ThreadPoolLimits
     /// <summary>
     /// Runs <paramref name="start"/>, with which ASP.NET comes up in an AppDomain, and keeps how many threads the pool starts
     /// without delay. ASP.NET sets that to one per processor then; but an application may have raised it, or a host on .NET
-    /// Framework. Logs the limits the pool has once ASP.NET has come up, at Information the first time and at Debug after
-    /// that; and at Information what ASP.NET lowered that had to be put back.
+    /// Framework. And it sets the most threads the pool may have to 100 per processor, which the pool keeps apart from ASP.NET
+    /// once an application's requests run on it. Whatever sets them meanwhile counts as ASP.NET, the application's start-up
+    /// code included. Logs the limits the pool has once ASP.NET has come up, at Information the first time and at Debug after
+    /// that; and at Information what was lowered meanwhile and had to be put back.
     /// </summary>
     /// <param name="start">What has ASP.NET come up.</param>
+    /// <param name="requestsOnPool">Whether the application's requests run on the pool, from now on.</param>
     /// <param name="token">The host token of what ASP.NET comes up for, in whose host's log the limits go.</param>
     /// <param name="virtualPath">The virtual path of the application ASP.NET comes up for, which the log names.</param>
     /// <param name="physicalPath">And its physical path.</param>
-    public static int KeepMinimum(Func<int> start, long token, string virtualPath, string physicalPath)
+    public static int Keep(Func<int> start, bool requestsOnPool, long token, string virtualPath, string physicalPath)
     {
         int kept;
         lock (limitsLock)
         {
             Read();
             kept = minimum;
+            keepsMaximum |= requestsOnPool;
+            starting++;
         }
 
         ThreadPool.GetMinThreads(out _, out var ports);
@@ -97,7 +119,7 @@ static class ThreadPoolLimits
         }
         finally
         {
-            int lowered, loweredPorts, wanted, pinned;
+            int lowered, loweredPorts, loweredMost, wanted, pinned;
             lock (limitsLock)
             {
                 ThreadPool.GetMinThreads(out var threads, out var portsNow);
@@ -106,13 +128,20 @@ static class ThreadPoolLimits
                     ThreadPool.SetMinThreads(threads, ports);
 
                 Read();
+                starting--;
                 lowered = minimum < kept ? minimum : 0;
+                loweredMost = keepsMaximum && maximum < outsideMaximum ? maximum : 0;
                 minimum = Math.Max(minimum, kept);
+
+                // as the minimum, so that only another lowering counts the next time
+                if (keepsMaximum)
+                    maximum = Math.Max(maximum, outsideMaximum);
+
                 wanted = Set(out pinned);
             }
 
             if (up)
-                LogLimits(lowered, loweredPorts, token, virtualPath, physicalPath);
+                LogLimits(lowered, loweredPorts, loweredMost, token, virtualPath, physicalPath);
 
             if (wanted != 0)
                 LogRefused(wanted, pinned);
@@ -126,7 +155,11 @@ static class ThreadPoolLimits
         if (min != currentMinimum)
             minimum = currentMinimum = min;
         if (max != currentMaximum)
+        {
             maximum = currentMaximum = max;
+            if (starting == 0)
+                outsideMaximum = max;
+        }
     }
 
     /// <summary>
@@ -139,24 +172,26 @@ static class ThreadPoolLimits
         ThreadPool.GetMinThreads(out _, out var minIo);
         ThreadPool.GetMaxThreads(out _, out var maxIo);
         var more = Math.Min(waiting, MostWaiting);
+        var most = Math.Min((keepsMaximum ? Math.Max(maximum, outsideMaximum) : maximum) + more, MaxPossible);
+        var least = Math.Min(minimum + more, MaxPossible);
 
         // in this order, as the pool refuses a minimum above its maximum
-        if (maximum + more > currentMaximum && ThreadPool.SetMaxThreads(maximum + more, maxIo))
-            currentMaximum = maximum + more;
-        if (minimum + more != currentMinimum && ThreadPool.SetMinThreads(minimum + more, minIo))
-            currentMinimum = minimum + more;
-        if (maximum + more < currentMaximum && ThreadPool.SetMaxThreads(maximum + more, maxIo))
-            currentMaximum = maximum + more;
+        if (most > currentMaximum && ThreadPool.SetMaxThreads(most, maxIo))
+            currentMaximum = most;
+        if (least != currentMinimum && ThreadPool.SetMinThreads(least, minIo))
+            currentMinimum = least;
+        if (most < currentMaximum && ThreadPool.SetMaxThreads(most, maxIo))
+            currentMaximum = most;
 
         ThreadPool.GetMinThreads(out kept, out _);
-        return kept < minimum + more ? minimum + more : 0;
+        return kept < least ? least : 0;
     }
 
     /// <summary>
     /// Logs the limits the pool has once ASP.NET has come up for an application, and what it had to have put back of them.
     /// Throws nothing.
     /// </summary>
-    static void LogLimits(int lowered, int loweredPorts, long token, string virtualPath, string physicalPath)
+    static void LogLimits(int lowered, int loweredPorts, int loweredMost, long token, string virtualPath, string physicalPath)
     {
         try
         {
@@ -167,6 +202,9 @@ static class ThreadPoolLimits
                 var to = lowered == 0 ? $"{loweredPorts} for I/O" : loweredPorts == 0 ? $"{lowered} worker threads" : $"{lowered} worker threads and {loweredPorts} for I/O";
                 HostCallbacks.Log(HostCallbacks.Information, LogEvents.MinimumPutBack, token, $"ASP.NET lowered how many threads the .NET Framework thread pool starts without delay to {to} as it came up for {virtualPath} at {physicalPath}; it is back at {min} worker threads and {minIo} for I/O.");
             }
+
+            if (loweredMost != 0)
+                HostCallbacks.Log(HostCallbacks.Information, LogEvents.MaximumPutBack, token, $"As ASP.NET came up for {virtualPath} at {physicalPath}, the .NET Framework thread pool's maximum went down to {loweredMost} worker threads; it may have {max} again, as an application's requests run on the pool.");
 
             var first = Interlocked.Exchange(ref limitsLogged, 1) == 0;
             HostCallbacks.Log(first ? HostCallbacks.Information : HostCallbacks.Debug, LogEvents.ThreadPoolLimits, token, $"The .NET Framework thread pool starts {min} worker threads and {minIo} for I/O without delay, and has at most {max} and {maxIo}, as it stands once ASP.NET has come up for {virtualPath} at {physicalPath}.");

@@ -44,9 +44,11 @@ it is flushed, and when the client goes, the page stops at its next row.
 
 - **Flushed output reaches the client as it is flushed,** over HTTP/1.1, over HTTP/2 and HTTP/3 on .NET 10, and on
   HTTP.sys. Over HTTP/1.1, ASP.NET sends a flushed response in chunks.
-- **A flush waits for a client that reads slowly,** once more than 256 KB of the response are on their way to it,
-  until 128 KB or less are left. So a slow client holds back the page that writes to it, and the host doesn't hold the
-  rest of the response in memory.
+- **A flush waits for a client that reads slowly,** once more than 256 KB of the response are on their way to it, until
+  128 KB or less are left, and with a file over 64 KB in it, until the file has gone. So a slow client holds back the
+  page that writes to it, and the host doesn't hold the rest of the response in memory. With `ThreadPool` on .NET 10,
+  the page's thread belongs to .NET 10's thread pool, and nothing makes up for it while it waits, however briefly: count
+  such pages in the pool's minimum ([threads](threads.md#waits-for-the-client-on-net-10)).
 - **`Response.SupportsAsyncFlush` is true.** `FlushAsync` and `BeginFlush` hold no thread while they wait, in an
   asynchronous handler, or in a task that a page registers with `RegisterAsyncTask`.
 - **Await each flush** before writing more. What is written meanwhile is lost.

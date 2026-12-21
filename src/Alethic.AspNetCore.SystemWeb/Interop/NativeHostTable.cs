@@ -62,4 +62,11 @@ struct NativeHostTable
     /// </summary>
     public int RequestQueueLimit;
 
+    /// <summary>
+    /// Set by the host before <see cref="NativeBridgeTable.CreateHost"/>: 1 if the application's requests run on .NET
+    /// Framework's thread pool, as they do with <c>SystemWebThreads.ThreadPool</c> on a .NET Framework host, and 0 if not. A
+    /// spare table keeps what an earlier attempt had, so the host sets it each time.
+    /// </summary>
+    public int RequestsOnFrameworkPool;
+
 }
