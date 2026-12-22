@@ -59,6 +59,11 @@ static class LogEvents
     public const int CreateFailed = 413;
 
     /// <summary>
+    /// An application is in partial trust, so its AppDomain refuses the library.
+    /// </summary>
+    public const int PartialTrust = 449;
+
+    /// <summary>
     /// An AppDomain began to unload as it was created, and was let go.
     /// </summary>
     public const int LetGo = 415;

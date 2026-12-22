@@ -48,13 +48,13 @@ finish and its AppDomains to unload, when the host stops. See the [API reference
 
 ### `trust`
 
-Partial trust isn't supported: an application in partial trust can't load the library, so creating its AppDomain fails.
-See [a broken application after start](starting-and-stopping.md#a-broken-application-after-start).
+Partial trust isn't supported: the AppDomain of an application in partial trust refuses the library, so the application
+fails to start. See [a broken application after start](starting-and-stopping.md#a-broken-application-after-start).
 
 | Attribute | Here |
 | --- | --- |
-| `level` | Anything but `Full` fails the application. With `StartImmediately`, the default, the mapping fails with `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`, and the log has a `SecurityException` at Error. |
-| `legacyCasModel` | `true` asks for the legacy CAS model. Whether an application with it runs is untested. |
+| `level` | Anything but `Full` fails the application. With `StartImmediately`, the default, the mapping fails with a `NotSupportedException`: `The ASP.NET application for {VirtualPath} at {PhysicalPath} is in partial trust, which isn't supported: its AppDomain refuses the library. Its trust level must be Full.` The .NET Framework side's Error before it, `The ASP.NET AppDomain for {vp} at {pp} (host {token}) is in partial trust, which isn't supported: it refuses the library.`, has the refusal as its exception, a `SecurityException`. |
+| `legacyCasModel` | `true` asks for the legacy CAS model. In full trust, `<trust level="Full" legacyCasModel="true" />`, the application serves as it does without it. With any other level it fails as above, and the refusal is a `FileLoadException` from a `PolicyException`: `Execution permission cannot be acquired.` |
 
 ### `sessionState`
 

@@ -220,7 +220,7 @@ A request for `/App_Config/settings.xml` then gets 404, as one for `/bin/...` do
 | Status | When |
 | --- | --- |
 | 301 | a folder's URL, or the application's own, without its slash: to the URL with one |
-| 400 | a path that climbs above the application's root, or with more than 256 slashes once made canonical |
+| 400 | a path that climbs above the application's root, or a path base, as middleware before the mapping set it, that climbs above `/`; or either with more than 256 slashes once made canonical |
 | 404 | a path with a hidden segment, or a redirect to the URL with a slash that would leave the host |
 | 503 | no AppDomain for the request: none yet, backing off after a failure, the wait queue full, or the host stopping |
 | 500 | an AppDomain couldn't be created: the request that tried gets 500, and the others 503 for 5 seconds after it |

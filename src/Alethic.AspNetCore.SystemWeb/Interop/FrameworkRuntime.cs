@@ -33,15 +33,12 @@ static unsafe class FrameworkRuntime
     static IntPtr runtimeHost;
 
     /// <summary>
-    /// Loads and starts the runtime, once per process.
+    /// Loads and starts the runtime, once per process. Only on Windows, which the mapping that gets here has checked.
     /// </summary>
     public static void Start()
     {
         if (runtimeHost != IntPtr.Zero)
             return;
-
-        if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("System.Web runs only on Windows.");
 
         CheckShadowStacks();
 

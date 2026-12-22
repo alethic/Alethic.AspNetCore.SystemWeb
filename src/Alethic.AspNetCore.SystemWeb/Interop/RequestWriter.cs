@@ -48,7 +48,7 @@ static class RequestWriter
     /// <param name="body">The request's body, if it has one: what was read of it ahead goes along.</param>
     /// <param name="rawUrl">The raw URL to give it, or <c>null</c> for the path and the query.</param>
     /// <param name="prefix">
-    /// The path the browser has the application at, escaped, for a request to give it as a proxy would, with
+    /// The path the browser has the application at, canonical and escaped, for a request to give it as a proxy would, with
     /// <see cref="ForwardedHeaders"/> of the host's own; or <c>null</c> for one to give it with the headers it came with.
     /// </param>
     public static (byte[] Buffer, int Length) Write(HttpContext context, string path, RequestBody? body, string? rawUrl = null, string? prefix = null)

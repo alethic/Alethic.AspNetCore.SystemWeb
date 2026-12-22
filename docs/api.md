@@ -258,42 +258,44 @@ What the methods throw, in the order they check. On .NET 10, with `WebApplicatio
 
 The rest come from a mapping, or from the first mapping of a registered application that requests can reach:
 
-9. **Whatever `configure` throws**, such as `ArgumentOutOfRangeException`, for `value`: `An application needs one
-   thread at least.`
-10. **`ArgumentException`**, for `physicalPath`: `The application's physical path is required.`
-11. **`ArgumentOutOfRangeException`**, for `options`: `The application's UploadReadAheadSize can't be negative.`
-12. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
-13. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
+9. **`PlatformNotSupportedException`**, on .NET 10, on an operating system other than Windows, before anything of the
+   application's is looked at: `System.Web runs only on Windows.`
+10. **Whatever `configure` throws**, such as `ArgumentOutOfRangeException`, for `value`: `An application needs one
+    thread at least.`
+11. **`ArgumentException`**, for `physicalPath`: `The application's physical path is required.`
+12. **`ArgumentOutOfRangeException`**, for `options`: `The application's UploadReadAheadSize can't be negative.`
+13. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
+14. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
     is the folder's full path, ending in a backslash. A relative path is resolved against the process's current
     directory: see [`PhysicalPath`](#physicalpath).
-14. **`ArgumentOutOfRangeException`**, for `options`: `Not a way for an application to recycle.`
-15. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
+15. **`ArgumentOutOfRangeException`**, for `options`: `Not a way for an application to recycle.`
+16. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
     {VirtualPath} can't warm up with a URL that names a user: its requests carry no credentials.`, or `The classic
     ASP.NET application at {VirtualPath} can't warm up with {url}: that is neither a path, which starts with '/', nor
     an http or https URL of the application's, or is below one of its HiddenSegments.`
-16. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
+17. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
     a systemweb folder beside the application; looked in {folders}. Building or publishing an application that
     references the Alethic.AspNetCore.SystemWeb package puts it there; an application deployed by hand needs its
     systemweb folder too.`
-17. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
+18. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
     is version {expected}. Both come from the same package; redeploy the application's systemweb folder.`
-18. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
+19. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
     Framework runtime that Alethic.AspNetCore.SystemWeb loads is not compatible with. Set <CetCompat>false</CetCompat>
     in the application's project file. The Alethic.AspNetCore.SystemWeb package does this by default; something has
     set it back.`
-19. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
+20. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
     load or start the .NET Framework runtime. The machine needs .NET Framework 4.8: see
     [getting started](getting-started.md#what-you-need).
-20. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
+21. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
     start. Its error, `Bootstrap failed.`, with the reason as the entry's exception, is in the log, or on standard error.
-21. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
-    {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason: an application set to partial
-    trust, for one.
-22. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
+22. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
+    {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason.
+23. **`NotSupportedException`**, with `StartImmediately`: `The ASP.NET application for {VirtualPath} at {PhysicalPath}
+    is in partial trust, which isn't supported: its AppDomain refuses the library. Its trust level must be Full.` See
+    [web.config settings](web-config.md#trust).
+24. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
     {VirtualPath} at {PhysicalPath}. The log has the details.` The log has ASP.NET's own error: code in `App_Code` that
     doesn't compile, say, or a `web.config` that doesn't parse.
-
-On an operating system other than Windows, a .NET 10 host's first mapping throws: System.Web runs nowhere else.
 
 [Troubleshooting](troubleshooting.md#the-host-doesnt-start) says what to do about each. What fails after the host has
 started is never thrown to the host: clients get 503 or 500, and the log says why. See

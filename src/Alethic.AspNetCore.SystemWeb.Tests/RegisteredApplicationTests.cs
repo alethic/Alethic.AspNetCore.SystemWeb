@@ -306,6 +306,52 @@ public sealed class RegisteredApplicationTests
     }
 
     [Fact]
+    public async Task PrefixIsCanonicalSoThatTheApplicationsURLsStayOnTheHost()
+    {
+        await using var host = await SiteHost.StartAsync((app, _) =>
+        {
+#if NET
+            // which takes a prefix that starts with two slashes as it is
+            app.UseForwardedHeaders(new ForwardedHeadersOptions() { ForwardedHeaders = ForwardedHeaders.All });
+#else
+            app.Use((context, next) =>
+            {
+                context.Request.PathBase = PathString.FromUriComponent(context.Request.Headers["X-Forwarded-Prefix"].ToString());
+                return next();
+            });
+#endif
+            app.MapSystemWebApplication("/apps/shop", "shop");
+            app.MapSystemWebApplication("/", "shop");
+        }, register: (services, site) =>
+        {
+            Write(site, "Global.asax", GlobalAsax);
+            services.AddSystemWebApplication("shop", "/shop", site);
+        });
+
+        foreach (var (sent, path, prefix) in new[]
+        {
+            ("//attacker.example", "", "/attacker.example"),
+            ("//attacker.example", "/apps/shop", "/attacker.example/apps/shop"),
+            ("///attacker.example/", "", "/attacker.example"),
+            ("/\\attacker.example", "", "/attacker.example"),
+            ("/portal//./shop/", "", "/portal/shop"),
+        })
+        {
+            var text = await GetStringAsync(host.Client, path + "/Echo.aspx", ("X-Forwarded-Prefix", sent));
+            Assert.Equal(prefix, Lines.Get(text, "header[X-Forwarded-Prefix]"));
+
+            // the redirects of an application that follows the prefix: to //attacker.example/Echo.aspx, if it were sent on
+            // as it came
+            using var redirect = await GetAsync(host.Client, path + "/Redirect.aspx", ("X-Forwarded-Prefix", sent));
+            Assert.Equal(prefix + "/Echo.aspx?from=redirect", redirect.Headers.Location!.OriginalString);
+        }
+
+        // as a path that climbs above its root is
+        using var above = await GetAsync(host.Client, "/Echo.aspx", ("X-Forwarded-Prefix", "/portal/../.."));
+        Assert.Equal(HttpStatusCode.BadRequest, above.StatusCode);
+    }
+
+    [Fact]
     public async Task RawUrlIsTheOneSentAtTheOwnRootWhereMiddlewareRewroteThePath()
     {
         await using var host = await SiteHost.StartAsync((app, _) =>

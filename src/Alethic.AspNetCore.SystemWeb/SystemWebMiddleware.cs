@@ -70,7 +70,12 @@ sealed class SystemWebMiddleware
         var target = GetTarget(context);
         var relative = Canonicalize(DecodeSlashes(context.Request.Path.Value ?? "", target));
         var rawUrl = GetRawUrl(target);
-        if (relative == null || rawUrl == null)
+
+        // the path the browser has the application at, in canonical form too, without its slash at the end, if it has one.
+        // Middleware may have set it to anything: ASP.NET Core's forwarded-headers middleware takes //example.com from a
+        // proxy's X-Forwarded-Prefix, which as the application's prefix would name another host
+        var pathBase = Canonicalize(context.Request.PathBase.Value ?? "")?.TrimEnd('/');
+        if (relative == null || rawUrl == null || pathBase == null)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
@@ -105,7 +110,6 @@ sealed class SystemWebMiddleware
         // ASP.NET has the application at its own root, whatever path the browser has it at. Where that is another, and always
         // for an application that may be mapped anywhere, the request goes there as from a proxy
         string? prefix = null;
-        var pathBase = (context.Request.PathBase.Value ?? "").TrimEnd('/');
         if (application.Name != null || !string.Equals(pathBase, application.VirtualPath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
         {
             prefix = pathBase == "" ? "/" : Escape(pathBase);
@@ -409,8 +413,8 @@ sealed class SystemWebMiddleware
 
     /// <summary>
     /// Puts the application's own root in a canonical raw URL, in place of the path the browser has the application at,
-    /// <paramref name="pathBase"/>, as a proxy in front of the application would. The URL may begin with only the end of
-    /// that path, <see cref="mapping"/> at least, as what a proxy in front of the host has taken off is in
+    /// <paramref name="pathBase"/>, canonical too, as a proxy in front of the application would. The URL may begin with
+    /// only the end of that path, <see cref="mapping"/> at least, as what a proxy in front of the host has taken off is in
     /// <paramref name="pathBase"/> alone. What follows is the request's path below the application,
     /// <paramref name="relative"/>, unless middleware has rewritten that.
     /// </summary>

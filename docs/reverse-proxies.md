@@ -32,10 +32,11 @@ means for an application mapped at another path than its root.
 - **Trust only the proxy.** Apply the headers only to requests whose connection comes from it.
 - **Take the last entry** of a header that has several: the one the proxy added.
 - **A scheme is `http` or `https`**, and nothing else.
-- **A prefix starts with one `/`, not two.** An application that builds its redirects from `X-Forwarded-Prefix`, as
-  [registered applications' `Global.asax`](registered-applications.md#what-the-application-must-do) does, would
-  otherwise send them to another site. A prefix of `//attacker.example` makes its redirects start
-  `//attacker.example/`. The library answers 404 in place of a redirect of its own that would leave the host.
+- **A prefix starts with one `/`, not two.** `//attacker.example` names another site, and an application that builds
+  its redirects from `X-Forwarded-Prefix`, as
+  [registered applications' `Global.asax`](registered-applications.md#what-the-application-must-do) does, would send
+  them there. The prefix the library gives an application is canonical, as a request's path is, so that one comes as
+  `/attacker.example`; and the library answers 404 in place of a redirect of its own that would leave the host.
 
 ## .NET 10
 

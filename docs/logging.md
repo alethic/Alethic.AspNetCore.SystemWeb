@@ -9,7 +9,7 @@ a log provider first.
 | `Alethic.AspNetCore.SystemWeb.Applications` | applications and their AppDomains: starting, recycling, unloading and stopping | 101 to 136 |
 | `Alethic.AspNetCore.SystemWeb.Requests` | single requests: handing them to ASP.NET, reading their bodies, writing ASP.NET's responses, and the errors ASP.NET answers them with | 201 to 221 |
 | `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests | 301 to 304 |
-| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 448 |
+| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 449 |
 
 The first three are the host side's.
 
@@ -100,7 +100,7 @@ This is [getting-started's host](getting-started.md#a-net-framework-48-host), wi
 
 ## The .NET Framework side's messages
 
-- **Event IDs and text.** Each line has an event ID of its own, from 401 to 448, and arrives as one value, `{Message}`,
+- **Event IDs and text.** Each line has an event ID of its own, from 401 to 449, and arrives as one value, `{Message}`,
   its placeholders filled in already: that is why they are lowercase below. A line about an application has that
   application's `{VirtualPath}`, `{PhysicalPath}` and `{AppId}` too, and the host's `{Token}` for the AppDomain it is
   about, as the host side's lines have them; a line about no application, `ready` say, has none of them.
@@ -174,7 +174,11 @@ backslash. A message that can come again and again says how often it is logged a
 - **Error**, .NET Framework side (412): `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`
   Its exception is ASP.NET's own error: a compile error in `App_Code`, say, or a `web.config` that doesn't parse.
 - **Error**, .NET Framework side (413): `Creating the ASP.NET AppDomain for {vp} at {pp} failed.` Its exception is the
-  reason: a `SecurityException` for an application set to partial trust, for one.
+  reason.
+- **Error**, .NET Framework side (449): `The ASP.NET AppDomain for {vp} at {pp} (host {token}) is in partial trust,
+  which isn't supported: it refuses the library.` Its exception is the refusal: a `SecurityException`, or, in the legacy
+  CAS model, a `FileLoadException` from a `PolicyException`. The host's Error that follows, 104 or 105, has a
+  `NotSupportedException` that says the same. See [web.config settings](web-config.md#trust).
 - **Error**, host side (104): `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed.` as the host
   starts, or (105) `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the
   next {Seconds} s.` after it has.
