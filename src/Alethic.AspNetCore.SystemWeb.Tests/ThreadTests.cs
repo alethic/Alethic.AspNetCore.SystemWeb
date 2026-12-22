@@ -187,23 +187,47 @@ public class StartHandler : System.Web.IHttpHandler
 
     /// <summary>
     /// What the host's middleware puts in the logical call context stays in the host's AppDomain, though the call into the
-    /// application's is made in the request's context. On .NET 10 the page runs in another runtime, which has no part of it.
+    /// application's is made in the request's context. Nor does the application's start-up code have it, though a request
+    /// starts the application, and ASP.NET creates the AppDomain through a call that would take it along. On .NET 10 the
+    /// application runs in another runtime, which has no part of it.
     /// </summary>
     [Fact]
-    public async Task WhatTheHostPutsInTheLogicalCallContextDoesNotReachThePage()
+    public async Task WhatTheHostPutsInTheLogicalCallContextReachesNoApplicationCode()
     {
         await using var host = await SiteHost.StartAsync((app, site) =>
         {
+            Directory.CreateDirectory(Path.Combine(site, "App_Code"));
+            File.WriteAllText(Path.Combine(site, "App_Code", "Start.cs"), @"
+public static class Start
+{
+    public static object FromHost;
+
+    public static void AppInitialize()
+    {
+        FromHost = System.Runtime.Remoting.Messaging.CallContext.LogicalGetData(""host"");
+    }
+}");
+            File.WriteAllText(Path.Combine(site, "Start.ashx"), @"<%@ WebHandler Language=""C#"" Class=""StartHandler"" %>
+public class StartHandler : System.Web.IHttpHandler
+{
+    public bool IsReusable { get { return true; } }
+
+    public void ProcessRequest(System.Web.HttpContext context)
+    {
+        context.Response.Write(""fromHost: "" + Start.FromHost + ""\n"");
+    }
+}");
             app.Use((context, next) =>
             {
                 System.Runtime.Remoting.Messaging.CallContext.LogicalSetData("host", context.Request.Path.Value);
                 return next();
             });
-            app.MapSystemWeb("/", site);
+            app.MapSystemWeb("/", site, options => options.StartImmediately = false);
         });
 
         for (var i = 0; i < 3; i++)
             Assert.Equal("", Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx/{i}"), "fromHost"));
+        Assert.Equal("", Lines.Get(await host.Client.GetStringAsync("/Start.ashx"), "fromHost"));
     }
 
 #endif
@@ -356,7 +380,7 @@ public class StartHandler : System.Web.IHttpHandler
 
     /// <summary>
     /// For each AppDomain it creates, ASP.NET sets how many threads the thread pool starts without delay to one per processor,
-    /// for the whole process, also for the server on .NET Framework.
+    /// worker threads and I/O threads alike, for the whole process, also for the server on .NET Framework.
     /// </summary>
     [Fact]
     public async Task MinimumOfThreadsStaysAsAnotherApplicationStarts()
@@ -367,16 +391,18 @@ public class StartHandler : System.Web.IHttpHandler
             app.MapSystemWeb("/", site);
         });
 
-        var minimum = Environment.ProcessorCount * 3;
-        var before = Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx?min={minimum}"), "minThreads");
+        var minimum = (Environment.ProcessorCount * 3).ToString(CultureInfo.InvariantCulture);
+        var before = await host.Client.GetStringAsync($"/Thread.ashx?min={minimum}&minPorts={minimum}");
         try
         {
             await host.Client.GetStringAsync("/other/Ping.ashx");
-            Assert.Equal(minimum.ToString(CultureInfo.InvariantCulture), Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "minThreads"));
+            var text = await host.Client.GetStringAsync("/Thread.ashx");
+            Assert.Equal(minimum, Lines.Get(text, "minThreads"));
+            Assert.Equal(minimum, Lines.Get(text, "minPorts"));
         }
         finally
         {
-            await host.Client.GetStringAsync($"/Thread.ashx?min={before}");
+            await host.Client.GetStringAsync($"/Thread.ashx?min={Lines.Get(before, "minThreads")}&minPorts={Lines.Get(before, "minPorts")}");
         }
     }
 
@@ -494,13 +520,18 @@ public class StartHandler : System.Web.IHttpHandler
 
     /// <summary>
     /// ASP.NET's own queue has requests wait while the thread pool has few threads left, as they would hold them under IIS.
-    /// Those that run here don't, nor do a new AppDomain's first.
+    /// Those that run here don't, nor do those a new AppDomain warms up with. Of those the queue would let only the first by,
+    /// as ASP.NET sets it up while it serves that one.
     /// </summary>
     [Fact]
     public async Task RequestsDoNotWaitForTheThreadPool()
     {
         using var pages = new WaitingPages();
-        await using var host = await SiteHost.StartAsync(configure: options => options.Recycling = SystemWebRecycling.Overlapped);
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            options.Recycling = SystemWebRecycling.Overlapped;
+            options.WarmUpUrls.Add("/Ping.ashx");
+        });
 
         // enough for that queue, and the pool may have more at once, as the server of a .NET Framework host needs some
         var held = Environment.ProcessorCount * 26;
