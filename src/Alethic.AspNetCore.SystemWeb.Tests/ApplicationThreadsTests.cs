@@ -36,14 +36,16 @@ public sealed class ApplicationThreadsTests
     public async Task FunctionRunsInItsCallersContext()
     {
         Local.Value = "a request's";
-        Assert.Equal(("a request's", false), await ApplicationThreads.RunAsync(() => (Local.Value, Thread.CurrentThread.IsThreadPoolThread)));
+        var (local, isThreadPoolThread, thread) = await ApplicationThreads.RunAsync(() => (Local.Value, Thread.CurrentThread.IsThreadPoolThread, Thread.CurrentThread), onNewThread: true);
+        Assert.Equal(("a request's", false), (local, isThreadPoolThread));
 
-        // the thread, which may be there because of that one, keeps nothing of it
-        Task<string?> without;
+        // the thread, which is there because of that one, keeps nothing of it: the next function, run in no context, runs on it,
+        // as the last to have had something to do goes first
+        Task<(string?, Thread)> without;
         using (ExecutionContext.SuppressFlow())
-            without = ApplicationThreads.RunAsync<string?>(() => Local.Value);
+            without = ApplicationThreads.RunAsync<(string?, Thread)>(() => (Local.Value, Thread.CurrentThread));
 
-        Assert.Null(await without);
+        Assert.Equal((null, thread), await without);
     }
 
     [Fact]

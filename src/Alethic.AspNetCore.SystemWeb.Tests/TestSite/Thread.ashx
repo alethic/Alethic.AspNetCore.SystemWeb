@@ -11,9 +11,10 @@ using System.Web;
 
 /// <summary>
 /// Says which thread runs it, in what state that is, what a page before it left in its context, and whether what the host
-/// puts in its logical call context reaches it. With min=n it has the thread pool start up to n threads at once, and says how
-/// many that was before. With wait=folder it holds its thread until there is a file go in that folder, and says there that it
-/// has begun to; with hold=n too, n threads of the pool do that in its place. With task=1 it waits for a task of its own.
+/// puts in its logical call context reaches it. With min=n it has the thread pool start up to n threads at once, and with
+/// minPorts=n up to n for I/O, and says how many that was before. With wait=folder it holds its thread until there is a
+/// file go in that folder, and says there that it has begun to; with hold=n too, n threads of the pool do that in its place.
+/// With task=1 it waits for a task of its own.
 /// With change=1 it leaves the thread with another name, priority and so on, and impersonating somebody, which change=2 has
 /// Windows do, past .NET.
 /// With abort=1 it aborts the thread, as some applications do to end a response; with late=n another thread does, n ms later;
@@ -47,11 +48,12 @@ public class ThreadHandler : IHttpHandler
         ThreadPool.GetMinThreads(out threads, out ports);
         ThreadPool.GetMaxThreads(out most, out otherPorts);
         ThreadPool.GetAvailableThreads(out available, out otherPorts);
-        context.Response.Write("minThreads: " + threads + "\nmaxThreads: " + most + "\nbusyThreads: " + (most - available) + "\n");
+        context.Response.Write("minThreads: " + threads + "\nminPorts: " + ports + "\nmaxThreads: " + most + "\nbusyThreads: " + (most - available) + "\n");
         context.Response.Write("fromHost: " + CallContext.LogicalGetData("host") + "\n");
         context.Response.Write("context: " + (Local.Value ?? CallContext.LogicalGetData("page") ?? CallContext.GetData("page") ?? "nothing") + "\n");
-        if (context.Request.QueryString["min"] != null)
-            ThreadPool.SetMinThreads(int.Parse(context.Request.QueryString["min"]), ports);
+        string min = context.Request.QueryString["min"], minPorts = context.Request.QueryString["minPorts"];
+        if (min != null || minPorts != null)
+            ThreadPool.SetMinThreads(min != null ? int.Parse(min) : threads, minPorts != null ? int.Parse(minPorts) : ports);
 
         string folder = context.Request.QueryString["wait"], hold = context.Request.QueryString["hold"];
         if (hold != null)

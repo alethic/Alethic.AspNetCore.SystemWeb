@@ -605,7 +605,7 @@ public sealed class RequestBodyTests : IDisposable
         public Action? Reading { get; set; }
 
         /// <summary>
-        /// Called as a read is cancelled.
+        /// Called as a read is cancelled, though the read may have ended by then.
         /// </summary>
         public Action? Cancelling { get; set; }
 
@@ -643,17 +643,19 @@ public sealed class RequestBodyTests : IDisposable
             Reading?.Invoke();
             if (rest.Count == 0 && !ended)
             {
-                using (Cancelling == null ? default : cancellationToken.Register(Cancelling))
+                // for as long as the token's source lasts: the wait's own registration may run first, and end the read, which
+                // would take this one back before it ran
+                if (Cancelling != null)
+                    cancellationToken.Register(Cancelling);
+
+                IsReading = true;
+                try
                 {
-                    IsReading = true;
-                    try
-                    {
-                        await available.WaitAsync(cancellationToken);
-                    }
-                    finally
-                    {
-                        IsReading = false;
-                    }
+                    await available.WaitAsync(cancellationToken);
+                }
+                finally
+                {
+                    IsReading = false;
                 }
 
                 Assert.True(parts.TryDequeue(out var part));
