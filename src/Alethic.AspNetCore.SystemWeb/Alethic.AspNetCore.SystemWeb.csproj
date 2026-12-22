@@ -40,11 +40,13 @@
     <!--
         Alethic.AspNetCore.SystemWeb.props: applications on .NET 9 and later opt into CET hardware shadow stacks by default, which the .NET
         Framework runtime's exception handling violates; this turns them off unless the application sets CetCompat
-        itself. Alethic.AspNetCore.SystemWeb.targets: makes the .NET Framework half None items of the application, under systemweb\.
+        itself. Alethic.AspNetCore.SystemWeb.targets: makes the .NET Framework half None items of the application, under systemweb\,
+        and stops the build of a project on a framework the package isn't for. Both go in a folder for each target framework:
+        at the top of build\ and buildTransitive\ they would be for every framework, and NuGet would take the package for a
+        .NET 9 project, say, without a word, though it has no library for it.
     -->
     <ItemGroup>
-        <None Include="buildTransitive\Alethic.AspNetCore.SystemWeb.props" Pack="true" PackagePath="build\;buildTransitive\" />
-        <None Include="buildTransitive\Alethic.AspNetCore.SystemWeb.targets" Pack="true" PackagePath="build\;buildTransitive\" />
+        <None Include="buildTransitive\Alethic.AspNetCore.SystemWeb.props;buildTransitive\Alethic.AspNetCore.SystemWeb.targets" Pack="true" PackagePath="build\net48\;build\net10.0\;buildTransitive\net48\;buildTransitive\net10.0\" />
     </ItemGroup>
 
     <!-- The package page's readme is this project's README.md; the repository's README.md is the GitHub page. -->

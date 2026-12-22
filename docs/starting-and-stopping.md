@@ -31,51 +31,53 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
 
    A registered application's first mapping goes on with the steps below. Its later mappings stop here: they get the
    application the first one started.
-5. **`configure` runs.** A `MaxConcurrentThreads` below 1 throws as `configure` sets it, with an
+5. **The operating system,** on .NET 10. One other than Windows, a `PlatformNotSupportedException`, before anything of
+   the application's is looked at: `System.Web runs only on Windows.`
+6. **`configure` runs.** A `MaxConcurrentThreads` below 1 throws as `configure` sets it, with an
    `ArgumentOutOfRangeException`: `An application needs one thread at least.` Then a `PhysicalPath` that is empty, or
    only white space, is refused, with an `ArgumentException`: `The application's physical path is required.`
-6. **`UploadReadAheadSize`.** A negative one, an `ArgumentOutOfRangeException`:
+7. **`UploadReadAheadSize`.** A negative one, an `ArgumentOutOfRangeException`:
    `The application's UploadReadAheadSize can't be negative.`
-7. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
+8. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
    `The application's folder {PhysicalPath} does not exist.`
-8. **`Recycling`:**
+9. **`Recycling`:**
    - one that is none of the three, with an `ArgumentOutOfRangeException`:
      `Not a way for an application to recycle.`;
    - under `Overlapped`, the warm-up URLs ([Recycling](recycling.md#warm-up-urls)).
-9. **The .NET Framework side starts,** once per process:
-   - The `systemweb` folder is found, or a `FileNotFoundException`:
+10. **The .NET Framework side starts,** once per process:
+    - The `systemweb` folder is found, or a `FileNotFoundException`:
 
-     `Alethic.AspNetCore.SystemWeb.Shim.dll is not in a systemweb folder beside the application; looked in {folders}.
-     Building or publishing an application that references the Alethic.AspNetCore.SystemWeb package puts it there; an
-     application deployed by hand needs its systemweb folder too.`
-   - Its version is checked, or an `InvalidOperationException`:
+      `Alethic.AspNetCore.SystemWeb.Shim.dll is not in a systemweb folder beside the application; looked in
+      {folders}. Building or publishing an application that references the Alethic.AspNetCore.SystemWeb package puts
+      it there; an application deployed by hand needs its systemweb folder too.`
+    - Its version is checked, or an `InvalidOperationException`:
 
-     `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll is version {expected}. Both come from the
-     same package; redeploy the application's systemweb folder.`
-   - On .NET 10, CET shadow stacks are checked, with an `InvalidOperationException`:
+      `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll is version {expected}. Both come from
+      the same package; redeploy the application's systemweb folder.`
+    - On .NET 10, CET shadow stacks are checked, with an `InvalidOperationException`:
 
-     `This process runs with CET hardware shadow stacks, which the .NET Framework runtime that
-     Alethic.AspNetCore.SystemWeb loads is not compatible with. Set <CetCompat>false</CetCompat> in the application's
-     project file. The Alethic.AspNetCore.SystemWeb package does this by default; something has set it back.`
+      `This process runs with CET hardware shadow stacks, which the .NET Framework runtime that
+      Alethic.AspNetCore.SystemWeb loads is not compatible with. Set <CetCompat>false</CetCompat> in the
+      application's project file. The Alethic.AspNetCore.SystemWeb package does this by default; something has set it
+      back.`
 
-     Then the .NET Framework runtime is started. If a step of that fails, it throws an `InvalidOperationException`,
-     `{what} failed: 0x{hr}`, where `{what}` names the step.
-   - On both targets, the side itself starts, or an `InvalidOperationException`:
-     `Starting the System.Web bridge failed: 0x{hr}.`
-10. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
+      Then the .NET Framework runtime is started. If a step of that fails, it throws an `InvalidOperationException`,
+      `{what} failed: 0x{hr}`, where `{what}` names the step.
+    - On both targets, the side itself starts, or an `InvalidOperationException`:
+      `Starting the System.Web bridge failed: 0x{hr}.`
+11. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
 
     `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.`
-11. **With `StartImmediately`,** the first AppDomain is created ([below](#startimmediately)).
+12. **With `StartImmediately`,** the first AppDomain is created ([below](#startimmediately)).
 
-- **A mapping refused before step 9 starts nothing.** From step 9 on, the .NET Framework side has started, and it stays
-  for the life of the process, whatever fails after it. A `systemweb` folder that isn't found is looked for again by
-  the next mapping.
+- **A mapping refused before step 10 starts nothing.** From step 10 on, the .NET Framework side has started, and it
+  stays for the life of the process, whatever fails after it. A `systemweb` folder that isn't found is looked for again
+  by the next mapping.
 - **A registered application is checked in two places:** its name and path when it is registered
-  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 11 at its
+  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 12 at its
   first mapping. One that is never mapped is never started, and never checked further.
 - **Set options in `configure` only,** and leave them as they are after it: the library reads some of them again later,
   as an AppDomain is created or the host stops.
-- **On an operating system other than Windows,** a .NET 10 host's first mapping throws.
 
 ## Where its exceptions come out
 
@@ -120,12 +122,22 @@ With it on:
   The .NET Framework side's Error in the log has ASP.NET's own, as its exception:
 
   `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`
-- **An AppDomain that can't be created fails it too,** as for an application that asks for partial trust, which can't
-  load the library, with an `InvalidOperationException`:
+- **An application in partial trust fails it too,** as its AppDomain refuses the library, with a
+  `NotSupportedException`:
+
+  `The ASP.NET application for {VirtualPath} at {PhysicalPath} is in partial trust, which isn't supported: its
+  AppDomain refuses the library. Its trust level must be Full.`
+
+  The .NET Framework side's Error in the log has the refusal as its exception
+  ([web.config settings](web-config.md#trust)):
+
+  `The ASP.NET AppDomain for {vp} at {pp} (host {token}) is in partial trust, which isn't supported: it refuses the
+  library.`
+- **So does an AppDomain that can't be created otherwise,** with an `InvalidOperationException`:
 
   `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
 
-  The .NET Framework side's Error in the log has the reason as its exception, a `SecurityException` for partial trust:
+  The .NET Framework side's Error in the log has the reason as its exception:
 
   `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`
 - **Several applications start one after another,** as a process creates one AppDomain at a time
@@ -153,7 +165,7 @@ This is what an application does when something is wrong after its start, or at 
 | a page that doesn't compile | for that page, ASP.NET's own compiler error, with 500, until it is fixed | nothing of the library's |
 | `App_Code` that doesn't compile | ASP.NET's error page, with 500, for every request, until it is fixed | Warning: `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it unloads the AppDomain.` |
 | a `web.config` that doesn't parse | ASP.NET's error page, with 500, for the first request; 503 for the others until 5 s after the attempt; then the next request tries again | Warning: `ASP.NET could not initialize the application for {VirtualPath} at {PhysicalPath}, and answers its requests with the error until it unloads the AppDomain, which it does after the first; then requests get 503 until {Seconds} s after this attempt, rather than each creating another AppDomain.` |
-| an AppDomain that can't be created, as for an application that asks for partial trust | 500 for the request that tried; 503 for the others until 5 s after the attempt; then the next request tries again | Error: `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the next {Seconds} s.`, after the .NET Framework side's Error with the reason |
+| an application set to partial trust, or an AppDomain that can't be created otherwise | 500 for the request that tried; 503 for the others until 5 s after the attempt; then the next request tries again | Error: `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed; requests get 503 for the next {Seconds} s.`, after the .NET Framework side's Error with the reason; for partial trust, the host's Error has the `NotSupportedException` that says so |
 | start-up code that changes `bin`, `App_Code`, `App_Browsers` or `web.config`, or unloads the AppDomain, so that three new AppDomains in a row begin to unload as they are created | 503 until 5 s after the third | Warning: `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was created {Count} times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?` |
 | the application's last AppDomain still registered with ASP.NET, which is rare | the request waits up to 10 s; then 503 until that one has gone | Information: `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still registered under app ID {AppId}; waiting up to {Seconds} s for it to go.`, then Warning: `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered under app ID {AppId} after {Seconds} s, so no new one was created; requests get 503 until it goes.` |
 

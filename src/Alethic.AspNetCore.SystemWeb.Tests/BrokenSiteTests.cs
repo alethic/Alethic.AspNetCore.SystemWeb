@@ -21,12 +21,13 @@ public sealed class BrokenSiteTests
     [Fact]
     public async Task AppDomainThatCannotLoadTheLibraryGets503sBetweenAttemptsUntilFixed()
     {
+        // in the .NET Framework side's line and in the host's, which has the host's exception
         await using var host = await SiteHost.StartAsync();
-        host.Log.Expect("Creating the ASP.NET AppDomain for / at ");
+        host.Log.Expect("is in partial trust, which isn't supported");
         Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/Ping.ashx")).StatusCode);
 
-        // partial trust, in the application's own system.web: the next AppDomain may not load the library from outside
-        // the site's folder
+        // partial trust, in the application's own system.web: the next AppDomain refuses the library, from outside the
+        // site's folder
         var file = Path.Combine(host.SitePath, "web.config");
         var original = File.ReadAllText(file);
         File.WriteAllText(file, original.Insert(original.IndexOf("<system.web>", StringComparison.Ordinal) + "<system.web>".Length, "<trust level=\"Medium\" />"));

@@ -44,11 +44,18 @@ sealed class SystemWebRuntime
 
     /// <summary>
     /// Adds an application, starting the .NET Framework side if this is the first in the process: one for each
-    /// <c>MapSystemWeb</c>, and for a registered application, the one its keyed service makes.
+    /// <c>MapSystemWeb</c>, and for a registered application, the one its keyed service makes. On an operating system other
+    /// than Windows, throws before it looks at the application.
     /// </summary>
     public SystemWebApplication AddApplication(SystemWebRegistration registration)
     {
-        // first, as it checks the folder: the .NET Framework side, once started, stays for the life of the process
+#if NET
+        // before anything of the application's: on another operating system its folder, for one, would seem not to be there
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("System.Web runs only on Windows.");
+#endif
+
+        // before the .NET Framework side starts, as this checks the folder: once started, it stays for the life of the process
         var application = Create(registration.VirtualPath, registration.CreateOptions());
         application.Name = registration.Name;
 

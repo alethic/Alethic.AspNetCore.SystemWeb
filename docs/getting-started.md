@@ -5,11 +5,13 @@ The host then serves the application's pages, on .NET 10 or on .NET Framework 4.
 
 ## What you need
 
-- **A host on .NET 10 or on .NET Framework 4.8.** The package has nothing for .NET 9 or earlier: such a project
-  restores it without an error, and then doesn't find `AddSystemWeb`.
+- **A host on .NET 10 or on .NET Framework 4.8.** NuGet refuses the package to a project on an earlier .NET Framework,
+  with error NU1202. A project on .NET 9 or earlier, or on .NET Standard, gets the package's .NET Framework files, with
+  warning NU1701, and its build then stops: `Alethic.AspNetCore.SystemWeb is for .NET 10 and .NET Framework 4.8, not
+  net9.0. NuGet has given this project the package's .NET Framework files, which can't run on it.`
 - **Windows, with .NET Framework 4.8, on both targets.** System.Web runs nowhere else. On .NET 10 the library loads the
   .NET Framework runtime into the host's process to run it. On another operating system, a .NET 10 host's first mapping
-  throws.
+  throws a `PlatformNotSupportedException`: `System.Web runs only on Windows.`
 - **An application in full trust.** Partial trust isn't supported: an application whose `web.config` sets
   `<trust level="Medium" />`, say, fails to start. See [web.config settings](web-config.md#trust).
 - **The host's bitness.** The application runs in the host's process, so with its bitness. Only 64-bit hosts are

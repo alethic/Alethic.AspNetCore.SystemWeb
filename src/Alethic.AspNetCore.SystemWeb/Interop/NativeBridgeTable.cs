@@ -47,6 +47,12 @@ struct NativeBridgeTable
     public const int HostingInitFailed = 4;
 
     /// <summary>
+    /// <see cref="CreateHost"/>: an AppDomain was created, but ASP.NET has the application in partial trust, and the
+    /// AppDomain refuses the library; it has started to unload.
+    /// </summary>
+    public const int PartialTrust = 5;
+
+    /// <summary>
     /// <see cref="Flush"/>: ASP.NET may go on.
     /// </summary>
     public const int GoOn = 0;
@@ -156,8 +162,8 @@ struct NativeBridgeTable
     /// every one of which the application has shares the ID, and fills in its table. Returns <see cref="Created"/>,
     /// <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an AppDomain the host can call;
     /// <see cref="StillRegistered"/> or <see cref="Abandoned"/> for none, in which case nothing used the table but its
-    /// token, and the same table may be passed again; or a failing HRESULT, with whatever the attempt created already
-    /// unloading.
+    /// token, and the same table may be passed again; or, with whatever the attempt created already unloading,
+    /// <see cref="PartialTrust"/>, or a failing HRESULT.
     /// </summary>
     public IntPtr CreateHost;
 

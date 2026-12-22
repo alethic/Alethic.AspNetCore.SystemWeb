@@ -51,8 +51,9 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
   path from the `systemweb` folder, and would resolve any dependency of it from the application's own `bin`, against the
   application's versions, or not at all. The library writes nothing to an application's folder. `Alethic.AspNetCore.SystemWeb` publishes it
   with IKVM.Core.MSBuild's `PublishProjectReference` as `None` items under `systemweb\`, copied to its own output and
-  packed. The package's `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` only makes them `None` items of the consuming application,
-  with `CopyToOutputDirectory`; it runs no copy of its own. It keeps plural
+  packed. The package's `Alethic.AspNetCore.SystemWeb.targets`, packed in `build` and `buildTransitive` under a folder for each target
+  framework, only makes them `None` items of the consuming application, with `CopyToOutputDirectory`, and stops the build of
+  a project on a framework the package isn't for; it runs no copy of its own. It keeps plural
   `TargetFrameworks` (just net48) so the solution's build of it and the reference's are the same instance.
 - **Never `Marshal.GetDelegateForFunctionPointer` on the bridge's pointers.** In a .NET Framework host both sides share
   one runtime, and .NET Framework hands back the original delegate, of the other side's type. Call through C#

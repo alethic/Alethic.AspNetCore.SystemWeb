@@ -64,7 +64,9 @@ public static class SystemWebApplicationBuilderExtensions
     /// the request's client address, host and scheme in <c>X-Forwarded-For</c>, <c>X-Forwarded-Host</c> and
     /// <c>X-Forwarded-Proto</c>. All four are the host's own, in place of any that came with the request. ASP.NET doesn't
     /// read them, and makes its URLs from the application's own root. So where that isn't <paramref name="path"/>, the
-    /// application must see to its redirects itself, as behind any proxy, and to its links unless they are relative.
+    /// application must see to its redirects itself, as behind any proxy, and to its links unless they are relative. The
+    /// prefix is canonical, as a request's path is, so it never starts with two slashes: a path base that middleware has
+    /// set to <c>//example.com</c>, from a proxy's header say, comes as <c>/example.com</c>.
     /// </para>
     /// <para>
     /// A host that is behind a proxy itself should first take over what that proxy's headers say, with

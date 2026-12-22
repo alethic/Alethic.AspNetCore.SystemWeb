@@ -24,9 +24,10 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
   It depends on Kestrel 2.3 on .NET Framework and on the ASP.NET Core shared framework on .NET 10.
 - **`Alethic.AspNetCore.SystemWeb.Shim`** (net48 only) runs inside the .NET Framework runtime: `NativeEntry` in the
   default AppDomain, and `NativeHost` and `SystemWebWorkerRequest` in each ASP.NET AppDomain. It is never referenced.
-  The package carries it in a `systemweb` folder, and `buildTransitive/Alethic.AspNetCore.SystemWeb.targets` makes its
-  files `None` items of the application, with `CopyToOutputDirectory` and `CopyToPublishDirectory`, so the ordinary
-  build and publish put them in a `systemweb` folder beside the application. They go as the library beside them goes, so
+  The package carries it in a `systemweb` folder, and its `Alethic.AspNetCore.SystemWeb.targets`, in `buildTransitive`
+  under a folder for each target framework, makes its files `None` items of the application, with
+  `CopyToOutputDirectory` and `CopyToPublishDirectory`, so the ordinary build and publish put them in a `systemweb`
+  folder beside the application. They go as the library beside them goes, so
   the two stay one build: the build copies them whenever they differ (`IfDifferent`, or `Always` before MSBuild 17.14),
   and publishing only when they are newer, as it does the library, except in a single-file publish, which bundles the
   library afresh each time. `ExcludeFromSingleFile` keeps them beside the executable in a .NET single-file publish. The
@@ -572,10 +573,13 @@ Creating an AppDomain can still fail:
   is fixed, rather than one per request. (IIS answers a `web.config` that does not parse itself, with 500.19, and
   creates no AppDomain at all.) At startup, with `StartImmediately`, the library unloads it at once and `MapSystemWeb`
   fails instead.
-- **The AppDomain cannot load the library**: ASP.NET runs the application in partial trust (`<trust level="Medium" />`),
-  where an assembly from outside the application's folder may not load. `CreateHost` shuts that AppDomain down and
-  fails, and the request that tried gets 500. For the next 5 seconds the application's requests get 503, rather than
-  each starting another attempt. At startup, with `StartImmediately`, `MapSystemWeb` fails instead.
+- **The AppDomain refuses the library**: ASP.NET runs the application in partial trust (`<trust level="Medium" />`),
+  where an assembly from outside the application's folder and the GAC may not load: loading it from its file demands a
+  permission the AppDomain's grant set lacks, a `SecurityException`, or in the legacy CAS model the AppDomain's policy
+  gives it no permission to run, a `FileLoadException` from a `PolicyException`. `CreateHost` logs the refusal, shuts
+  that AppDomain down and returns `PartialTrust`, for which the host throws a `NotSupportedException` that says partial
+  trust isn't supported, and the request that tried gets 500. For the next 5 seconds the application's requests get
+  503, rather than each starting another attempt. At startup, with `StartImmediately`, `MapSystemWeb` fails instead.
 
 When the host stops, after the server has stopped taking requests, each application's AppDomain is unloaded
 (`StopHost`), and the host waits for `HostUnloaded`. `ShutdownTimeout` bounds the whole stop, the wait for an
@@ -754,9 +758,10 @@ catches ends the process with `0xC0000409`, a fast-fail in `ntdll`. In practice 
 AppDomain.
 
 The flag is in the executable's header and takes effect when the process is created, so no runtime setting can change
-it. `buildTransitive/Alethic.AspNetCore.SystemWeb.props` sets `CetCompat` to `false` in any application that references the package, unless
-the application sets it. `FrameworkRuntime` checks the process's shadow stack policy (`ProcessUserShadowStackPolicy`,
-15) before starting the .NET Framework runtime, and refuses with that advice if shadow stacks are on.
+it. The package's `Alethic.AspNetCore.SystemWeb.props` sets `CetCompat` to `false` in any application that references
+the package, unless the application sets it. `FrameworkRuntime` checks the process's shadow stack policy
+(`ProcessUserShadowStackPolicy`, 15) before starting the .NET Framework runtime, and refuses with that advice if shadow
+stacks are on.
 
 ## Learned the hard way
 
@@ -830,3 +835,12 @@ These come from the spikes that led here.
   response, cut large responses short now and then under load: about one in a hundred, with many sent at once. Nor can the library leave what is left of a
   body to HTTP.sys, which reads it by itself only once the last write has begun: a long response, in pieces, to a client
   that sends all of its body before it reads would never get that far.
+- **A file at the top of a package's `build` or `buildTransitive` folder is for every framework.** NuGet counts it as an
+  asset that any project can use, so it gave the package to a project on .NET 9, or on .NET Framework 4.7.2, without a
+  word, and the build then found no library. In a folder for each target framework, the files leave NuGet to refuse a
+  project that can use neither, with NU1202. One on .NET 9 or .NET Standard falls back to the .NET Framework files
+  with no more than NU1701, so the package's targets stop its build.
+- **In the legacy CAS model, an AppDomain in partial trust says it is fully trusted.** Its own grant set is full: the
+  policy ASP.NET gives it grants an assembly from outside the application nothing, and only loading one shows it. So
+  the library knows partial trust, in either model, by the AppDomain's refusal of it. In full trust, the legacy CAS
+  model serves as the other does.

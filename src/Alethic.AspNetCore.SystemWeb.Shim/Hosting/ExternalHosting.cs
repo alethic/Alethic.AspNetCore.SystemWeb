@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.Remoting;
+using System.Security;
+using System.Security.Policy;
 using System.Web.Hosting;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -127,8 +129,8 @@ sealed class ExternalHosting : ApplicationHosting
         }
         catch
         {
-            // what the attempt registered goes too: an AppDomain the NativeHost could not load into, as in partial trust, or
-            // one whose Attach failed
+            // what the attempt registered goes too: an AppDomain the NativeHost could not be created in, or one whose Attach
+            // failed
             context.Host = null;
             if (runtime != null)
                 Release(runtime, context);
@@ -154,16 +156,35 @@ sealed class ExternalHosting : ApplicationHosting
                 // let go all the same: not a failed attempt
             }
         }
+        else if (result == NativeBridgeTable.PartialTrust)
+        {
+            // with nothing of the library's in it, it goes as one that failed does, and whatever else it registered too
+            Unload(context);
+        }
 
         return result;
     }
 
     /// <summary>
-    /// Creates the <see cref="NativeHost"/> in the AppDomain, which loads this assembly there.
+    /// Creates the <see cref="NativeHost"/> in the AppDomain, which loads this assembly there, unless the AppDomain refuses
+    /// it, as one in partial trust does.
     /// </summary>
     int EnterAppDomain(HostingContext context, Func<int> next)
     {
-        context.Host = (NativeHost)domain!.CreateInstanceFromAndUnwrap(typeof(NativeHost).Assembly.Location, typeof(NativeHost).FullName);
+        try
+        {
+            context.Host = (NativeHost)domain!.CreateInstanceFromAndUnwrap(typeof(NativeHost).Assembly.Location, typeof(NativeHost).FullName);
+        }
+        catch (Exception e) when (e is SecurityException || e.InnerException is PolicyException)
+        {
+            // What a trust level short of Full does to code from outside the application's folder and the GAC: loading it
+            // from its file demands a permission the AppDomain's grant set lacks; or, in the legacy CAS model, where the
+            // AppDomain itself is fully trusted, its policy gives the assembly no permission to run, which the load reports
+            // as a FileLoadException
+            TryLog(HostCallbacks.Error, LogEvents.PartialTrust, "The ASP.NET AppDomain {0} is in partial trust, which isn't supported: it refuses the library.", context, e);
+            return NativeBridgeTable.PartialTrust;
+        }
+
         return next();
     }
 

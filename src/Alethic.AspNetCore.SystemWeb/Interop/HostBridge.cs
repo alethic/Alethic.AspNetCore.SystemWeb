@@ -126,7 +126,8 @@ static unsafe class HostBridge
     /// it is let go and <paramref name="abandoned"/> says so. <paramref name="creating"/> and
     /// <paramref name="leaving"/> become the slot's <see cref="HostSlot.Creating"/> and <see cref="HostSlot.Leaving"/>,
     /// which may both be called before this returns. The AppDomain's lines go to <paramref name="application"/>'s log,
-    /// if given.
+    /// if given. Throws <see cref="NotSupportedException"/> for an application in partial trust, and
+    /// <see cref="InvalidOperationException"/> if creating the AppDomain fails otherwise.
     /// </summary>
     public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, SystemWebApplication? application, Action? creating, Func<HostSlot, bool, bool>? leaving, out bool abandoned)
     {
@@ -159,6 +160,9 @@ static unsafe class HostBridge
         if (hr != NativeBridgeTable.Created && hr != NativeBridgeTable.NotInitialized && hr != NativeBridgeTable.HostingInitFailed)
         {
             slots.TryRemove(slot.Token, out _);
+            if (hr == NativeBridgeTable.PartialTrust)
+                throw new NotSupportedException($"The ASP.NET application for {virtualPath} at {physicalPath} is in partial trust, which isn't supported: its AppDomain refuses the library. Its trust level must be Full.");
+
             throw new InvalidOperationException($"Creating the ASP.NET AppDomain for {virtualPath} at {physicalPath} failed: 0x{hr:X8}. The log has the details.", Marshal.GetExceptionForHR(hr));
         }
 

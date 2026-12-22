@@ -33,21 +33,24 @@ have passed. [Starting and stopping](starting-and-stopping.md#what-a-mapping-doe
 4. `No classic ASP.NET application is registered as "{name}". Call services.AddSystemWebApplication before mapping it.`
    (`InvalidOperationException`), from `MapSystemWebApplication`. Names are case-sensitive: `shop` and `Shop` are two
    names. A service provider that doesn't support keyed services fails here, with an exception of its own.
-5. Whatever `configure` throws, such as `An application needs one thread at least.` (`ArgumentOutOfRangeException`)
+5. `System.Web runs only on Windows.` (`PlatformNotSupportedException`), on .NET 10, on an operating system other than
+   Windows, before anything of the application's is looked at. Run the host on Windows, with .NET Framework 4.8
+   ([getting started](getting-started.md#what-you-need)).
+6. Whatever `configure` throws, such as `An application needs one thread at least.` (`ArgumentOutOfRangeException`)
    for a `MaxConcurrentThreads` below 1. Then `The application's physical path is required.` (`ArgumentException`), if
    `configure` has left no folder: pass the folder, or set `PhysicalPath` in `configure`.
-6. `The application's UploadReadAheadSize can't be negative.` (`ArgumentOutOfRangeException`).
-7. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
+7. `The application's UploadReadAheadSize can't be negative.` (`ArgumentOutOfRangeException`).
+8. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
    full path the folder was resolved to, ending in a backslash. A relative path is resolved against the process's
    current directory, not the content root: pass an absolute path. See
    [getting started](getting-started.md#the-applications-folder).
-8. `Not a way for an application to recycle.` (`ArgumentOutOfRangeException`), for a `Recycling` value that isn't one
+9. `Not a way for an application to recycle.` (`ArgumentOutOfRangeException`), for a `Recycling` value that isn't one
    of the three.
-9. Under `Overlapped` only, a warm-up URL: `The classic ASP.NET application at {VirtualPath} can't warm up with a URL
-   that names a user: its requests carry no credentials.`, or `The classic ASP.NET application at {VirtualPath} can't
-   warm up with {url}: that is neither a path, which starts with '/', nor an http or https URL of the application's, or
-   is below one of its HiddenSegments.` (`ArgumentException`, parameter `WarmUpUrls`). Under `OnChange` and `Never` the
-   warm-up URLs are neither checked nor used. See [recycling](recycling.md#overlapped).
+10. Under `Overlapped` only, a warm-up URL: `The classic ASP.NET application at {VirtualPath} can't warm up with a URL
+    that names a user: its requests carry no credentials.`, or `The classic ASP.NET application at {VirtualPath} can't
+    warm up with {url}: that is neither a path, which starts with '/', nor an http or https URL of the application's,
+    or is below one of its HiddenSegments.` (`ArgumentException`, parameter `WarmUpUrls`). Under `OnChange` and `Never`
+    the warm-up URLs are neither checked nor used. See [recycling](recycling.md#overlapped).
 
 A registered application has its path and name checked as it is registered, and the rest, from step 5 on, at its first
 mapping that requests can reach. Registering checks, in order:
@@ -71,8 +74,6 @@ beside the host. See [deployment](deployment.md#how-systemweb-gets-there).
 
 **The .NET Framework runtime**, on .NET 10, which loads it into the host's process:
 
-- **On an operating system other than Windows,** the first mapping throws: System.Web runs nowhere else. Run the host
-  on Windows, with .NET Framework 4.8 ([getting started](getting-started.md#what-you-need)).
 - `This process runs with CET hardware shadow stacks, which the .NET Framework runtime that Alethic.AspNetCore.SystemWeb
   loads is not compatible with. Set <CetCompat>false</CetCompat> in the application's project file. The
   Alethic.AspNetCore.SystemWeb package does this by default; something has set it back.` (`InvalidOperationException`).
@@ -97,11 +98,15 @@ On both targets:
   doesn't compile, say, or a `web.config` that doesn't parse. Fix the application. With `StartImmediately` off, the host
   starts all the same, and the application's requests get the error instead; see
   [starting and stopping](starting-and-stopping.md#startimmediately).
+- `The ASP.NET application for {VirtualPath} at {PhysicalPath} is in partial trust, which isn't supported: its
+  AppDomain refuses the library. Its trust level must be Full.` (`NotSupportedException`). The application's
+  `web.config`, or one above it, sets a trust level other than `Full`, such as `<trust level="Medium" />`. Set it to
+  `Full`. The log has the .NET Framework side's `The ASP.NET AppDomain for {vp} at {pp} (host {token}) is in partial
+  trust, which isn't supported: it refuses the library.`, with the refusal as its exception; see
+  [web.config settings](web-config.md#trust).
 - `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
   (`InvalidOperationException`). The log has the .NET Framework side's `Creating the ASP.NET AppDomain for {vp} at {pp}
-  failed.`, with the reason as its exception. The known cause is partial trust, such as `<trust level="Medium" />`: the
-  AppDomain then can't load the library, and the exception is a `SecurityException`. Partial trust isn't supported. Set
-  the application to full trust.
+  failed.`, with the reason as its exception.
 
 ## Requests get 503
 
@@ -206,9 +211,12 @@ The Error's exception says why:
 - `{undone} in a row began to unload as they came up. Does the application's start-up change its bin, App_Code,
   App_Browsers or web.config, or unload its AppDomain?`
 - `An earlier one is still registered under app ID {AppId}.`
+- `The ASP.NET application for {VirtualPath} at {PhysicalPath} is in partial trust, which isn't supported: its
+  AppDomain refuses the library. Its trust level must be Full.` The deployment set the application to partial trust:
+  see [web.config settings](web-config.md#trust).
 - `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
-  ASP.NET could not create the AppDomain, as for an application set to partial trust. The .NET Framework side's
-  `Creating the ASP.NET AppDomain for {vp} at {pp} failed.` has the reason, as its exception.
+  ASP.NET could not create the AppDomain. The .NET Framework side's `Creating the ASP.NET AppDomain for {vp} at {pp}
+  failed.` has the reason, as its exception.
 
 Fix what the exception names. The next attempt, at the time the Error gives, takes the fix up.
 

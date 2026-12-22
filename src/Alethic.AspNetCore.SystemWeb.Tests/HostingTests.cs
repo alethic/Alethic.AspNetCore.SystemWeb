@@ -348,24 +348,41 @@ public static class Leave
         Assert.DoesNotContain(log.Entries, entry => entry.Contains("requests"));
     }
 
-    [Fact]
-    public async Task ApplicationThatCannotLoadTheLibraryFailsAtStartup()
+    [Theory]
+    [InlineData("<trust level=\"Medium\" />", "System.Security.SecurityException")]
+    [InlineData("<trust level=\"High\" legacyCasModel=\"true\" />", "System.Security.Policy.PolicyException")]
+    public async Task ApplicationInPartialTrustFailsAtStartup(string trust, string refusal)
     {
+        // before the application starts: partial trust, in which its AppDomain refuses the library, from outside the site's
+        // folder; by the AppDomain's grant set, or in the legacy CAS model, by its policy
         var log = new LogCapture();
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SiteHost.StartAsync(configure: options =>
-        {
-            // before the application starts: partial trust, in which its AppDomain may not load the library from
-            // outside the site's folder
-            var file = Path.Combine(options.PhysicalPath, "web.config");
-            var config = File.ReadAllText(file);
-            File.WriteAllText(file, config.Insert(config.IndexOf("<system.web>", StringComparison.Ordinal) + "<system.web>".Length, "<trust level=\"Medium\" />"));
-        }, log: log));
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => SiteHost.StartAsync(configure: options => SetTrust(options.PhysicalPath, trust), log: log));
+        Assert.Contains("is in partial trust, which isn't supported", error.Message);
 
-        Assert.Contains("Creating the ASP.NET AppDomain", error.Message);
-
-        // the log has the failure, and tells of no request: none ever reaches the application
-        Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain") && entry.Contains("SecurityException"));
+        // the log has the refusal, and tells of no request: none ever reaches the application
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("is in partial trust, which isn't supported: it refuses the library.") && entry.Contains(refusal));
         Assert.DoesNotContain(log.Entries, entry => entry.Contains("requests"));
+    }
+
+    [Fact]
+    public async Task ApplicationInTheLegacyCasModelServesInFullTrust()
+    {
+        await using var host = await SiteHost.StartAsync(configure: options => SetTrust(options.PhysicalPath, "<trust level=\"Full\" legacyCasModel=\"true\" />"));
+
+        // a handler, and a page that ASP.NET compiles, which the AppDomain's policy grants what it grants code on the machine
+        Assert.Equal("pong", await host.Client.GetStringAsync("/Ping.ashx"));
+        Assert.Contains("method: GET", await host.Client.GetStringAsync("/Echo.aspx"));
+    }
+
+    /// <summary>
+    /// Puts <paramref name="trust"/>, a <c>trust</c> element, first in the <c>system.web</c> of the site's
+    /// <c>web.config</c>.
+    /// </summary>
+    static void SetTrust(string site, string trust)
+    {
+        var file = Path.Combine(site, "web.config");
+        var config = File.ReadAllText(file);
+        File.WriteAllText(file, config.Insert(config.IndexOf("<system.web>", StringComparison.Ordinal) + "<system.web>".Length, trust));
     }
 
     /// <summary>

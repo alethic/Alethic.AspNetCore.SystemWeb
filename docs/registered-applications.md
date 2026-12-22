@@ -110,13 +110,17 @@ X-Forwarded-For: 203.0.113.7
 
 | Header | Value |
 | --- | --- |
-| `X-Forwarded-Prefix` | the path the browser has the application at, escaped; `/` where it is mapped at `/` |
+| `X-Forwarded-Prefix` | the path the browser has the application at, canonical and escaped; `/` where it is mapped at `/` |
 | `X-Forwarded-Host` | the request's `Host` header, when it has one |
 | `X-Forwarded-Proto` | the request's scheme |
 | `X-Forwarded-For` | the client's address, such as `203.0.113.7`, never `::ffff:203.0.113.7` |
 
 - **The prefix keeps the case the browser used**, and is escaped as a URL's path is. `/%61pps/shop` comes as
   `/apps/shop`, and `/café` as `/caf%C3%A9`. Under an outer `Map`, the prefix includes the `Map`'s path.
+- **The prefix is canonical**, as the request's path is, whatever middleware has set the path base to: `//example.com`,
+  from a proxy's header say, comes as `/example.com`, and `/portal//./shop/` as `/portal/shop`. So it never starts with
+  two slashes, which would name another host. A path base that climbs above the root, such as `/portal/../..`, gets the
+  request 400.
 - **The library's own redirects go to the browser's path.** These are the redirects from a folder's URL, or the
   application's, to the URL with a slash. `/apps/shop/folder` goes to `/apps/shop/folder/`.
 - **The application's own redirects go out as it made them**, naming its root. `Response.Redirect("~/Default.aspx")`

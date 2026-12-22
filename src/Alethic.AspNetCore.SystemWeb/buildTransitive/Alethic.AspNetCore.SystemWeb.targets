@@ -1,4 +1,15 @@
-<Project>
+<Project InitialTargets="_SystemWebCheckTargetFramework">
+
+    <!--
+        The package is for .NET 10 and .NET Framework 4.8, and so for the later versions of each, with this file in a
+        folder for each of the two. NuGet refuses it, with NU1202, to a project that can use neither, such as one on .NET
+        Framework 4.7.2. But a project on .NET or .NET Standard before .NET 10 may fall back to a package's .NET Framework
+        files, and NuGet gives it this one's with no more than NU1701: it would then build against a library that can't
+        run on its framework, so its build stops here. Not as NuGet restores it, which leaves out what packages import.
+    -->
+    <Target Name="_SystemWebCheckTargetFramework" Condition=" '$(TargetFrameworkIdentifier)' != '.NETFramework' and ('$(TargetFrameworkIdentifier)' != '.NETCoreApp' or $([MSBuild]::VersionLessThan('$(TargetFrameworkVersion)', '10.0'))) ">
+        <Error Text="Alethic.AspNetCore.SystemWeb is for .NET 10 and .NET Framework 4.8, not $(TargetFramework). NuGet has given this project the package's .NET Framework files, which can't run on it." />
+    </Target>
 
     <!--
         This package runs part of itself, Alethic.AspNetCore.SystemWeb.Shim.dll, inside the .NET Framework runtime: it is never referenced,
@@ -21,7 +32,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <None Include="$(MSBuildThisFileDirectory)..\systemweb\**\*" Link="systemweb\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="$(_SystemWebCopyToOutputDirectory)" CopyToPublishDirectory="$(_SystemWebCopyToPublishDirectory)" ExcludeFromSingleFile="true" Visible="false" Pack="false" />
+        <None Include="$(MSBuildThisFileDirectory)..\..\systemweb\**\*" Link="systemweb\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="$(_SystemWebCopyToOutputDirectory)" CopyToPublishDirectory="$(_SystemWebCopyToPublishDirectory)" ExcludeFromSingleFile="true" Visible="false" Pack="false" />
     </ItemGroup>
 
 </Project>
