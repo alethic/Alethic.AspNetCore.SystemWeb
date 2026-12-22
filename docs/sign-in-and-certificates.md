@@ -186,13 +186,17 @@ element too.
 | --- | --- | --- |
 | `User.Identity.Name`, `User.Identity.IsAuthenticated`, in `Windows` authentication mode | the account, true | empty, false |
 | `LOGON_USER`, `AUTH_USER`, `REMOTE_USER` | the account, as `DOMAIN\user` | empty |
-| `AUTH_TYPE` | `Negotiate` or `NTLM`; a Kerberos sign-in shows as `Negotiate` | empty |
+| `AUTH_TYPE` | `Negotiate` or `NTLM`, as the browser signed in; a Kerberos sign-in shows as `Negotiate`. On Kestrel, see below | empty |
 | `Request.LogonUserIdentity` | the account | the host process's account, not authenticated |
 | The thread's account, without impersonation | the host's account | the host's account |
 | The thread's account, with `<identity impersonate="true"/>` | the account | the host's account |
 
 - **Under forms authentication,** `AUTH_TYPE` is `Forms`, and `AUTH_USER` and `REMOTE_USER` are the forms user's name.
   `LOGON_USER` is still the account the host signed in, or empty.
+- **On Kestrel, `AUTH_TYPE` says what Negotiate settled on**, as the Negotiate handler names the account by that: `NTLM`
+  for a browser that signed in with Negotiate and got NTLM, as one does with a computer outside a domain, where IIS and
+  HTTP.sys say `Negotiate`. The handler doesn't tell how the browser signed in. A Kerberos sign-in shows as `Negotiate`,
+  as under IIS.
 - **The account lasts** as long as the application has the request.
 - **An account whose name Windows can't resolve** shows as its SID.
 

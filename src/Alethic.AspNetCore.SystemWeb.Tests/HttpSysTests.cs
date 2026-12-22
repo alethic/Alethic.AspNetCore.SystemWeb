@@ -18,7 +18,23 @@ namespace Alethic.AspNetCore.SystemWeb.Tests;
 public sealed class HttpSysTests
 {
 
-    static Task<SiteHost> StartAsync() => SiteHost.StartAsync((app, site) => app.MapSystemWeb("/", site), httpSys: options => options.EnableResponseCaching = false);
+    /// <summary>
+    /// Serves the test site, with <paramref name="config"/> in its <c>system.web</c>.
+    /// </summary>
+    static Task<SiteHost> StartAsync(string config = "") => SiteHost.StartAsync((app, site) =>
+    {
+        if (config.Length > 0)
+        {
+            // a part of the application's own system.web, of which a location has one too
+            const string Part = "<customErrors mode=\"Off\" />";
+            var file = Path.Combine(site, "web.config");
+            var text = File.ReadAllText(file);
+            Assert.Contains(Part, text);
+            File.WriteAllText(file, text.Replace(Part, Part + config));
+        }
+
+        app.MapSystemWeb("/", site);
+    }, httpSys: options => options.EnableResponseCaching = false);
 
     [Theory]
     [InlineData("whole")]
@@ -107,12 +123,14 @@ public sealed class HttpSysTests
     }
 
     /// <summary>
-    /// By default HTTP.sys would keep every static file, as ASP.NET lets it, for a day, and never look at it again.
+    /// By default HTTP.sys would keep every static file, as ASP.NET lets it, for a day, and never look at it again. ASP.NET's
+    /// own output cache is off: it keeps the file's response too, until Windows tells it of the change, a moment after, and
+    /// answers a request that comes first with that response, which can't be sent once the file is gone.
     /// </summary>
     [Fact]
     public async Task StaticFilesAreServedAsTheyAre()
     {
-        await using var host = await StartAsync();
+        await using var host = await StartAsync("<caching><outputCache enableOutputCache=\"false\" /></caching>");
         var file = Path.Combine(host.SitePath, "changing.txt");
         File.WriteAllText(file, "first");
         Assert.Equal("first", await host.Client.GetStringAsync("/changing.txt"));

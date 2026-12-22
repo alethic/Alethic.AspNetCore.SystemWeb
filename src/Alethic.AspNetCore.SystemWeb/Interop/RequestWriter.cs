@@ -26,8 +26,9 @@ namespace Alethic.AspNetCore.SystemWeb.Interop;
 /// all, -1 if not known; then that first part.
 /// </summary>
 /// <remarks>
-/// The handle is the host's own, which the .NET Framework side duplicates: it is good until the call returns that hands it
-/// the request, as whoever set the request's user keeps that until the request has ended.
+/// The handle is the host's own, which the .NET Framework side duplicates before the call returns that hands it the request.
+/// It goes as a number, so it is held on to until then: the request may wait for an AppDomain or a thread, and whoever set
+/// the request's user may let go of that meanwhile, which would close the handle, and another could have its number.
 /// </remarks>
 static class RequestWriter
 {
@@ -41,7 +42,9 @@ static class RequestWriter
 
     /// <summary>
     /// Writes the request, with what has been read of its body, into a buffer rented from the shared pool, which the
-    /// caller returns.
+    /// caller returns. Returns with it the handle to the signed-in account's token that it holds on to, if there is one,
+    /// which the caller lets go of with <see cref="SafeHandle.DangerousRelease"/> once the call that hands the request over
+    /// has returned. Throws <see cref="ObjectDisposedException"/> if whoever signed the account in has already let go of it.
     /// </summary>
     /// <param name="context">The request.</param>
     /// <param name="path">The path to give ASP.NET: the application's virtual path and the rest, decoded and canonical.</param>
@@ -51,7 +54,30 @@ static class RequestWriter
     /// The path the browser has the application at, escaped, for a request to give it as a proxy would, with
     /// <see cref="ForwardedHeaders"/> of the host's own; or <c>null</c> for one to give it with the headers it came with.
     /// </param>
-    public static (byte[] Buffer, int Length) Write(HttpContext context, string path, RequestBody? body, string? rawUrl = null, string? prefix = null)
+    public static (byte[] Buffer, int Length, SafeHandle? Token) Write(HttpContext context, string path, RequestBody? body, string? rawUrl = null, string? prefix = null)
+    {
+        var user = GetUser(context);
+        var token = user?.AccessToken;
+        var held = false;
+        token?.DangerousAddRef(ref held);
+        try
+        {
+            var (buffer, length) = LayOut(context, path, body, rawUrl, prefix, user, held ? token!.DangerousGetHandle().ToInt64() : 0);
+            return (buffer, length, held ? token : null);
+        }
+        catch
+        {
+            if (held)
+                token!.DangerousRelease();
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Writes the request as <see cref="Write"/> does, with <paramref name="token"/> as the handle to the account's token.
+    /// </summary>
+    static (byte[] Buffer, int Length) LayOut(HttpContext context, string path, RequestBody? body, string? rawUrl, string? prefix, WindowsIdentity? user, long token)
     {
         var request = context.Request;
 
@@ -102,7 +128,6 @@ static class RequestWriter
         }
 
         var headerStrings = strings.Count - FixedStrings;
-        var user = GetUser(context);
         ServerVariables.AddTo(strings, context, user);
         var certificate = GetClientCertificate(context)?.RawData;
 
@@ -137,7 +162,7 @@ static class RequestWriter
         WriteInt(span, context.Connection.RemotePort);
         WriteInt(span, request.IsHttps ? 1 : 0);
 
-        WriteLong(span, user == null ? 0 : user.AccessToken.DangerousGetHandle().ToInt64());
+        WriteLong(span, token);
         WriteInt(span, certificate?.Length ?? -1);
         certificate?.CopyTo(span.Slice(offset));
         offset += certificate?.Length ?? 0;

@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -127,16 +128,18 @@ sealed class SystemWebMiddleware
         }
 
         var readOn = false;
+        SafeHandle? token = null;
         try
         {
-            var (buffer, length) = RequestWriter.Write(context, path, body, rawUrl, prefix);
+            (var buffer, var length, token) = RequestWriter.Write(context, path, body, rawUrl, prefix);
             var state = new RequestState(context, log, body);
             var response = new ResponseWriter(state);
             var writing = response.WriteAsync();
 
-            // ASP.NET's side copies the request out before it returns
+            // ASP.NET's side copies the request out before it returns, and has a handle of its own to the account's token
             var outcome = await DispatchAsync(state, buffer, length);
             ArrayPool<byte>.Shared.Return(buffer);
+            Release(ref token);
             if (outcome != 1)
             {
                 // never accepted, so nothing will call back with this request's ID
@@ -156,9 +159,19 @@ sealed class SystemWebMiddleware
         }
         finally
         {
+            Release(ref token);
             if (body != null)
                 await body.EndAsync(readOn, stopping);
         }
+    }
+
+    /// <summary>
+    /// Lets go of the handle <see cref="RequestWriter.Write"/> held on to, if it hasn't been let go of yet.
+    /// </summary>
+    static void Release(ref SafeHandle? handle)
+    {
+        handle?.DangerousRelease();
+        handle = null;
     }
 
     /// <summary>

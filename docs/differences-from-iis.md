@@ -123,6 +123,8 @@ See [starting and stopping](starting-and-stopping.md#startimmediately).
 
 - **Anonymous requests run as the host's account**, where IIS has the one set for anonymous users. See
   [sign-in](sign-in-and-certificates.md#anonymous-requests-impersonation-and-file-permissions).
+- **`AUTH_TYPE` is `NTLM` on Kestrel** for a browser that signed in with Negotiate and got NTLM, where IIS says
+  `Negotiate`. See [sign-in](sign-in-and-certificates.md#what-the-application-sees).
 - **Response header values must be ASCII on Kestrel.** A header with anything else is dropped, with a Warning. On .NET
   10, Kestrel can be set to send them in UTF-8. See [responses](responses.md#status-line-and-headers).
 - **A request body that breaks off is an error** to whoever reads it, where `Request.InputStream` under IIS just ends

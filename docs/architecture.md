@@ -488,7 +488,10 @@ what came of it.
   Negotiate authentication and HTTP.sys set it. A server has no other kind of user to give ASP.NET, so one that signed
   in with a cookie, say, is nobody. The host passes on a handle to the account's token, and ASP.NET's side makes one of
   its own of that before the call returns, as whoever signed the user in may close it while the application still has
-  the request. No thread can impersonate a primary token, such as a process has, so of that it makes one that can be.
+  the request. Until then the host holds on to the handle, which goes as a number: the request may wait for an
+  AppDomain to start, or for a thread, while middleware that has already let go of the account would close the handle,
+  and Windows could give its number to another. No thread can impersonate a primary token, such as a process has, so of
+  that it makes one that can be.
 - **Where nobody has signed in**, ASP.NET gets the token of the host's own account, as it gets from IIS that of the
   account set for anonymous users. It makes `LogonUserIdentity` of it, which then isn't authenticated, impersonates it
   if the application has it impersonate, and checks the permissions of files with it. `FileAuthorizationModule` takes
