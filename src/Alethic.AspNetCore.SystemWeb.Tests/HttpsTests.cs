@@ -25,9 +25,17 @@ namespace Alethic.AspNetCore.SystemWeb.Tests;
 public sealed class HttpsTests : IDisposable
 {
 
-    readonly TestCertificate certificate = new TestCertificate("CN=localhost");
+    // issued by another, and each named in more than one part, so that the application can tell the names, and their order
+    readonly TestCertificate issuer = new TestCertificate("CN=Example Issuing CA, O=Example", authority: true);
+    readonly TestCertificate certificate;
 
-    public void Dispose() => certificate.Dispose();
+    public HttpsTests() => certificate = new TestCertificate("CN=localhost, O=Example Server", issuer);
+
+    public void Dispose()
+    {
+        certificate.Dispose();
+        issuer.Dispose();
+    }
 
     [Theory]
     [InlineData("1.1")]
@@ -65,14 +73,15 @@ public sealed class HttpsTests : IDisposable
 
         var text = await (await SendAsync(client, version, HttpMethod.Get, "/Variables.ashx")).Content.ReadAsStringAsync();
 
-        // Kestrel tells on .NET 10, but not over HTTP/3; IIS does of every connection, also where no client has a certificate
+        // Kestrel tells on .NET 10, but not over HTTP/3; IIS does of every connection, also where no client has a certificate.
+        // Names have their parts in the certificate's order, as IIS writes them
         var known = Environment.Version.Major >= 10 && version != "3.0";
         foreach (var prefix in new[] { "HTTPS_", "CERT_" })
         {
             Assert.Contains(Lines.Get(text, prefix + "KEYSIZE"), known ? new[] { "128", "256" } : new[] { "" });
             Assert.Equal(known ? "2048" : "", Lines.Get(text, prefix + "SECRETKEYSIZE"));
-            Assert.Equal(known ? "CN=localhost" : "", Lines.Get(text, prefix + "SERVER_ISSUER"));
-            Assert.Equal(known ? "CN=localhost" : "", Lines.Get(text, prefix + "SERVER_SUBJECT"));
+            Assert.Equal(known ? "O=Example, CN=Example Issuing CA" : "", Lines.Get(text, prefix + "SERVER_ISSUER"));
+            Assert.Equal(known ? "O=Example Server, CN=localhost" : "", Lines.Get(text, prefix + "SERVER_SUBJECT"));
         }
 
         foreach (var name in new[] { "CERT_COOKIE", "CERT_FLAGS", "CERT_ISSUER", "CERT_SERIALNUMBER", "CERT_SUBJECT" })

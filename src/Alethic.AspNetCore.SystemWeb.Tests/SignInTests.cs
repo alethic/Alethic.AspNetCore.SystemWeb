@@ -42,7 +42,7 @@ public sealed class SignInTests
         });
 
         await AssertRefusedAsync(host, "");
-        await AssertSignsInAsync(host);
+        await AssertSignsInAsync(host, scheme: false);
     }
 
     [Fact]
@@ -62,7 +62,7 @@ public sealed class SignInTests
 
         await AssertOpenAsync(host);
         await AssertRefusedAsync(host, "Access is denied");
-        await AssertSignsInAsync(host);
+        await AssertSignsInAsync(host, scheme: false);
     }
 
 #endif
@@ -77,7 +77,7 @@ public sealed class SignInTests
         });
 
         await AssertRefusedAsync(host, "");
-        await AssertSignsInAsync(host);
+        await AssertSignsInAsync(host, scheme: true);
     }
 
     [Fact]
@@ -91,7 +91,7 @@ public sealed class SignInTests
 
         await AssertOpenAsync(host);
         await AssertRefusedAsync(host, "Access is denied");
-        await AssertSignsInAsync(host);
+        await AssertSignsInAsync(host, scheme: true);
     }
 
     /// <summary>
@@ -134,9 +134,13 @@ public sealed class SignInTests
     }
 
     /// <summary>
-    /// Signs in as a browser does where it takes the server to be of its own network: with the account it runs under.
+    /// Signs in as a browser does where it takes the server to be of its own network: with the account it runs under, and with
+    /// Negotiate, which it prefers to NTLM.
     /// </summary>
-    static async Task AssertSignsInAsync(SiteHost host)
+    /// <param name="host">The host to sign in to.</param>
+    /// <param name="scheme">Whether <c>AUTH_TYPE</c> is the scheme the client signed in with, as under IIS, rather than what
+    /// Negotiate settled on, which the computer's network decides.</param>
+    static async Task AssertSignsInAsync(SiteHost host, bool scheme)
     {
         using var handler = new HttpClientHandler() { UseDefaultCredentials = true };
         using var client = new HttpClient(handler) { BaseAddress = host.Address, Timeout = TimeSpan.FromSeconds(60) };
@@ -146,7 +150,7 @@ public sealed class SignInTests
             foreach (var name in new[] { "LOGON_USER", "AUTH_USER", "user", "logonUser" })
                 Assert.Equal((name, WindowsAccounts.OwnName), (name, Lines.Get(text, name)));
             Assert.Equal("True", Lines.Get(text, "userIsAuthenticated"));
-            Assert.Contains(Lines.Get(text, "AUTH_TYPE"), new[] { "Negotiate", "NTLM" });
+            Assert.Contains(Lines.Get(text, "AUTH_TYPE"), scheme ? new[] { "Negotiate" } : new[] { "Negotiate", "NTLM" });
         }
 
         using var response = await client.PostAsync("/Echo.aspx", new StringContent(new string('x', 100_000)));

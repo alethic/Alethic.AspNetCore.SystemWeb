@@ -32,6 +32,7 @@ public class UserHandler : HttpTaskAsyncHandler
 
         Write(response, "user", context.User.Identity);
         Write(response, "logonUser", request.LogonUserIdentity);
+        response.Write("logonUserLevel: " + request.LogonUserIdentity.ImpersonationLevel + "\n");
         using (WindowsIdentity thread = WindowsIdentity.GetCurrent())
             response.Write("thread: " + thread.Name + "\n");
     }

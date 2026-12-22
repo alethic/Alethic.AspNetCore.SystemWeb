@@ -203,7 +203,8 @@ public sealed class RequestWriterTests
     static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context, int readAhead = 1000, bool whole = true, long? bodyLength = null, string? prefix = null)
     {
         var requestBody = await RequestBody.StartAsync(context, readAhead, new RequestLog(NullLogger.Instance));
-        var (buffer, length) = RequestWriter.Write(context, "/Echo.aspx", requestBody, prefix: prefix);
+        var (buffer, length, token) = RequestWriter.Write(context, "/Echo.aspx", requestBody, prefix: prefix);
+        Assert.Null(token);
         try
         {
             var offset = 0;

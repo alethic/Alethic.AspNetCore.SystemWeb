@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Threading;
 using System.Web;
 
 using Alethic.AspNetCore.SystemWeb.Shim.Interop;
@@ -24,7 +25,9 @@ sealed class RequestUser : IDisposable
     [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
     static extern bool DuplicateTokenEx(IntPtr token, uint access, IntPtr attributes, int level, int type, out SafeAccessTokenHandle duplicate);
 
-    static readonly Lazy<RequestUser?> host = new Lazy<RequestUser?>(CreateHost);
+    // a thread abort that cuts it short isn't kept, as by default it would be, for every request after: ASP.NET aborts a
+    // request that runs too long, wherever it is, and the next asks again
+    static readonly Lazy<RequestUser?> host = new Lazy<RequestUser?>(CreateHost, LazyThreadSafetyMode.PublicationOnly);
 
     /// <summary>
     /// The host's own account, for a request nobody signed in with, as IIS has that of the application pool. Or <c>null</c>
@@ -41,7 +44,7 @@ sealed class RequestUser : IDisposable
             using (var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate))
                 return new RequestUser(identity.Token);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not ThreadAbortException)
         {
             // the message built inside the guard, out of memory included
             try

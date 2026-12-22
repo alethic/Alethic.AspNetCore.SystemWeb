@@ -29,6 +29,7 @@ public class CertificateHandler : IHttpHandler
         response.Write("cookie: " + certificate.Cookie + "\n");
         response.Write("validFrom: " + certificate.ValidFrom.ToUniversalTime().ToString("s") + "\n");
         response.Write("validUntil: " + certificate.ValidUntil.ToUniversalTime().ToString("s") + "\n");
+        response.Write("validKinds: " + certificate.ValidFrom.Kind + " " + certificate.ValidUntil.Kind + "\n");
         response.Write("encoding: " + certificate.CertEncoding + "\n");
         response.Write("certificate: " + Describe(certificate.Certificate) + "\n");
         response.Write("binaryIssuer: " + Describe(certificate.BinaryIssuer) + "\n");

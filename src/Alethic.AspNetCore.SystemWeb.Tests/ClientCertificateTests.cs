@@ -143,6 +143,9 @@ public sealed class ClientCertificateTests : IDisposable
         Assert.Equal("True", Lines.Get(text, "isPresent"));
         Assert.Equal("True", Lines.Get(text, "isValid"));
         Assert.Equal("1", Lines.Get(text, "CERT_FLAGS"));
+
+        // in local time, as IIS has them of DateTime.FromFileTime
+        Assert.Equal("Local Local", Lines.Get(text, "validKinds"));
         foreach (var line in expected.Replace("\r", "").Split('\n'))
             Assert.Contains(line, text.Split('\n'));
     }
