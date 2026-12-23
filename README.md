@@ -90,7 +90,8 @@ A mapping takes every request under its path: map a nested path before its paren
   client certificate reaches the application.
 - [Request bodies](docs/request-bodies.md): how a body reaches the application, its limits, and slow clients.
 - [Responses](docs/responses.md): flushing, files, disconnects and limits.
-- [Threads and concurrency](docs/threads.md): how many requests run at once, what waits, and how to tune it.
+- [Threads and concurrency](docs/threads.md): how many requests run at once, what waits, how to tune it, and choosing
+  between `Dedicated` and `ThreadPool`.
 - [Deployment](docs/deployment.md): what to ship, what the machine needs, and how to update a running application.
 - [Logging](docs/logging.md): what the library logs, and how to see it on each target.
 - [Troubleshooting](docs/troubleshooting.md): what a symptom or a message means, and how to fix it.

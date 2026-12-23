@@ -57,6 +57,13 @@ project file. The certificate is found in the store by its subject, so no secret
 - **The application learns** whether the request came over HTTPS, and its protocol. Over HTTP/1.1 and HTTP/2 it also
   learns the cipher's strength, and the server certificate's subject and issuer; over HTTP/3 it doesn't. See
   [Server variables](the-request.md#server-variables).
+- **`UnsafePreferInlineScheduling`,** in the options of `UseSockets`, fails the mapping of an application with
+  [`ThreadPool`](threads.md#threadpool), as the host starts, with an `InvalidOperationException`: `The ASP.NET
+  application for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's sockets have
+  UnsafePreferInlineScheduling on: its pages would run on the threads that read their requests, and one that waits for
+  more of its request's body would wait for the thread it holds. Leave UnsafePreferInlineScheduling off, or the
+  application's Threads at Dedicated.` With `Dedicated`, the default, it is allowed. See [Inline
+  scheduling](threads.md#inline-scheduling).
 
 ### The HTTP/2 connection window
 
@@ -114,10 +121,18 @@ the same.
 - **No TLS details:** the application learns that a request came over HTTPS, but the `HTTPS_*` server variables are
   empty, and so are `CERT_KEYSIZE`, `CERT_SECRETKEYSIZE`, `CERT_SERVER_SUBJECT` and `CERT_SERVER_ISSUER`, which copy
   them. See [Server variables](the-request.md#server-variables).
-- **A busy host:** Kestrel 2.3 may reset a connection while its thread pool is too busy to see a response go out
-  within 5 seconds, as when applications start. Setting `Limits.MinResponseDataRate` to `null` stops that, and leaves
-  the host with no protection from clients that read slowly. See
-  [Troubleshooting](troubleshooting.md#connections-are-reset-while-the-host-is-busy).
+- **A busy host:** Kestrel 2.3 may reset a connection while its thread pool is too busy to see a response go out within
+  5 seconds, as when applications start. Setting `Limits.MinResponseDataRate` to `null` stops that, and leaves the host
+  with no protection from clients that read slowly. See
+  [Troubleshooting](troubleshooting.md#connections-are-reset-while-the-host-is-busy). With `ThreadPool`, pages that
+  block may keep the pool that busy too, which is untested: if they do, raise its
+  [minimum](threads.md#the-thread-pools-minimum).
+- **`ApplicationSchedulingMode.Inline`** fails the mapping of an application with `ThreadPool`, as the host starts, with
+  an `InvalidOperationException`: `The ASP.NET application for {VirtualPath} can't have its Threads at ThreadPool, as
+  Kestrel's ApplicationSchedulingMode is Inline: its pages would run on Kestrel's I/O threads, and one that waits for
+  its client to take what it writes would wait for the thread it holds. Leave ApplicationSchedulingMode at Default, or
+  the application's Threads at Dedicated.` With `Dedicated`, the default, `Inline` is allowed. See [Inline
+  scheduling](threads.md#inline-scheduling).
 
 ## HTTP.sys
 
@@ -194,6 +209,11 @@ file to tell it the host is too.
 - **Client certificates** reach an application on HTTP.sys through the host's middleware on .NET Framework 4.8: see
   [Client certificates on HTTP.sys](sign-in-and-certificates.md#client-certificates-on-httpsys).
 - **Windows sign-in:** see [HTTP.sys, on either target](sign-in-and-certificates.md#httpsys-on-either-target).
+- **`UnsafePreferInlineScheduling`** (.NET 10 only), in the options of `UseHttpSys`, is allowed. With
+  [`ThreadPool`](threads.md#threadpool) a page then runs on the thread that read its request, unless the request waited
+  first, and HTTP.sys reads the rest of its body by I/O of its own. That is untested under load, and not run by the
+  suite. By HTTP.sys's source, the option keeps it to `MaxAccepts` requests at once, 5 per processor by default, so that
+  many pages that block stop it taking others: untested.
 
 ## Server limits that reach the application
 

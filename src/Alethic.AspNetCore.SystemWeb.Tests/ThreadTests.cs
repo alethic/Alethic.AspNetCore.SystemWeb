@@ -28,8 +28,23 @@ namespace Alethic.AspNetCore.SystemWeb.Tests;
 public sealed class ThreadTests
 {
 
-    [Fact]
-    public async Task ApplicationRunsOnNoThreadOfTheServers()
+    /// <summary>
+    /// The thread pool that the host's server runs on, as the log names it.
+    /// </summary>
+#if NET
+    const string Pool = ".NET 10's thread pool";
+#else
+    const string Pool = "the .NET Framework thread pool";
+#endif
+
+    /// <summary>
+    /// On a dedicated thread, unless it is to run on the thread pool: then on the very thread that brings it the request, which
+    /// a page on .NET Framework sees as a thread pool thread, as under IIS, and on .NET 10 doesn't, as that pool is .NET 10's.
+    /// </summary>
+    [Theory]
+    [InlineData(SystemWebThreads.Dedicated)]
+    [InlineData(SystemWebThreads.ThreadPool)]
+    public async Task ApplicationRunsOnTheThreadsItIsGiven(SystemWebThreads threads)
     {
         var threadOfTheHost = 0;
         await using var host = await SiteHost.StartAsync((app, site) =>
@@ -39,12 +54,47 @@ public sealed class ThreadTests
                 threadOfTheHost = GetCurrentThreadId();
                 return next();
             });
-            app.MapSystemWeb("/", site);
+            app.MapSystemWeb("/", site, options => options.Threads = threads);
         });
 
+        // the second, which finds an AppDomain and waits for nothing: what has waited goes on on a thread of the pool's
+        await host.Client.GetStringAsync("/Thread.ashx");
         var text = await host.Client.GetStringAsync("/Thread.ashx");
-        Assert.NotEqual(threadOfTheHost.ToString(CultureInfo.InvariantCulture), Lines.Get(text, "thread"));
+        var onPool = threads == SystemWebThreads.ThreadPool;
+        Assert.Equal(onPool, threadOfTheHost.ToString(CultureInfo.InvariantCulture) == Lines.Get(text, "thread"));
+#if NET
+        // .NET Framework's pool, which has none of .NET 10's
         Assert.Equal("False", Lines.Get(text, "isThreadPoolThread"));
+#else
+        Assert.Equal(onPool ? "True" : "False", Lines.Get(text, "isThreadPoolThread"));
+#endif
+    }
+
+    /// <summary>
+    /// And the log says which, once ASP.NET has come up for the application.
+    /// </summary>
+    [Theory]
+    [InlineData(SystemWebThreads.Dedicated, "runs its requests on dedicated threads, 7 at most at once in an AppDomain.")]
+    [InlineData(SystemWebThreads.ThreadPool, "runs its requests on " + Pool + ", 7 at most at once in an AppDomain. The pool starts ")]
+    public async Task LogSaysWhichThreadsRunTheRequests(SystemWebThreads threads, string says)
+    {
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            options.Threads = threads;
+            options.MaxConcurrentThreads = 7;
+        });
+
+        Assert.Single(host.Log.Entries, entry => entry.StartsWith("Information ", StringComparison.Ordinal) && entry.Contains(says));
+        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains(" runs its requests on ") && !entry.Contains(says));
+    }
+
+    [Fact]
+    public void ThreadsAreDedicatedOrThePools()
+    {
+        var options = new SystemWebApplicationOptions();
+        Assert.Equal(SystemWebThreads.Dedicated, options.Threads);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.Threads = (SystemWebThreads)2);
+        Assert.Equal(SystemWebThreads.Dedicated, options.Threads);
     }
 
     /// <summary>
@@ -327,9 +377,12 @@ public class StartHandler : System.Web.IHttpHandler
             Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
             Assert.Contains("Thread was being aborted", await response.Content.ReadAsStringAsync());
 
-            // the thread too goes on, and serves the next
+            // the thread too goes on, and serves the next: of the dedicated threads, the one that idled least. The pool may
+            // take any of its own
             await Task.Delay(500);
-            Assert.Equal(before, Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "thread"));
+            var next = Lines.Get(await host.Client.GetStringAsync("/Thread.ashx"), "thread");
+            if (Suite.Threads == SystemWebThreads.Dedicated)
+                Assert.Equal(before, next);
         }
 
         Assert.DoesNotContain(log.Entries, entry => entry.Contains("unhandled exception") || entry.Contains("ended abnormally"));
@@ -347,6 +400,7 @@ public class StartHandler : System.Web.IHttpHandler
     [InlineData(true)]
     public async Task AbortThatComesTooLateCostsNoOtherRequest(bool interrupt)
     {
+        SkipLateAbortOfAPoolThread();
         var what = interrupt ? "interrupts" : "aborts";
         var ended = 0;
         LogCapture log;
@@ -424,6 +478,7 @@ public class StartHandler : System.Web.IHttpHandler
     [Fact]
     public async Task NoRequestIsLostOverAnAbort()
     {
+        SkipLateAbortOfAPoolThread();
         await using var host = await SiteHost.StartAsync();
 
         // such an abort may come anywhere in the library's own code too, even between a header's name and its value, so that
@@ -567,6 +622,7 @@ public class StartHandler : System.Web.IHttpHandler
 
             // more than ASP.NET's classic pipeline runs at once by itself: 24 per processor, from the same computer
             var count = Environment.ProcessorCount * 25;
+            using var minimum = PoolMinimum.ForPagesThatBlock(count + Environment.ProcessorCount * 4);
             var waiting = Enumerable.Range(0, count).Select(_ => host.Client.GetAsync(pages.Url)).ToList();
             try
             {
@@ -597,7 +653,8 @@ public class StartHandler : System.Web.IHttpHandler
     /// <summary>
     /// ASP.NET's own queue has requests wait while the thread pool has few threads left, as they would hold them under IIS.
     /// Those that run here don't, nor do those a new AppDomain warms up with. Of those the queue would let only the first by,
-    /// as ASP.NET sets it up while it serves that one.
+    /// as ASP.NET sets it up while it serves that one. The queue goes by the most threads the pool may have, which is
+    /// ASP.NET's 100 per processor here, as the test sees to.
     /// </summary>
     [Fact]
     public async Task RequestsDoNotWaitForTheThreadPool()
@@ -612,13 +669,24 @@ public class StartHandler : System.Web.IHttpHandler
         // enough for that queue, and the pool may have more at once, as the server of a .NET Framework host needs some
         var held = Environment.ProcessorCount * 26;
         var before = Lines.Get(await host.Client.GetStringAsync($"/Thread.ashx?min={held * 2}"), "minThreads");
+#if !NET
+        ThreadPool.GetMaxThreads(out var most, out var mostPorts);
+#endif
         try
         {
+#if !NET
+            // the pool is the test's too, and once an application of the process has run on the thread pool, it may have as
+            // many as it had apart from ASP.NET
+            ThreadPool.SetMaxThreads(100 * Environment.ProcessorCount, mostPorts);
+#endif
             await host.Client.GetStringAsync($"{pages.Url}&hold={held}");
             await WaitForAsync(() => pages.Count, held, "threads of the pool were held at once");
 
+            // with so few threads left that the queue would hold back a request from this computer
             var text = await SoonAsync(host.Client.GetStringAsync("/Thread.ashx"));
             Assert.Equal((held * 2).ToString(CultureInfo.InvariantCulture), Lines.Get(text, "minThreads"));
+            var left = int.Parse(Lines.Get(text, "maxThreads")!, CultureInfo.InvariantCulture) - int.Parse(Lines.Get(text, "busyThreads")!, CultureInfo.InvariantCulture);
+            Assert.True(left < 76 * Environment.ProcessorCount, $"The pool had {left} threads left, too many for ASP.NET's queue to hold back any request.");
 
             var config = Path.Combine(host.SitePath, "web.config");
             File.WriteAllText(config, File.ReadAllText(config) + "\r\n<!-- changed -->");
@@ -628,6 +696,9 @@ public class StartHandler : System.Web.IHttpHandler
         {
             await pages.GoAsync();
             await host.Client.GetStringAsync($"/Thread.ashx?min={before}");
+#if !NET
+            ThreadPool.SetMaxThreads(most, mostPorts);
+#endif
         }
     }
 
@@ -692,10 +763,174 @@ public class StartHandler : System.Web.IHttpHandler
             process.ProcessorAffinity = affinity;
         }
     }
+
+    /// <summary>
+    /// With <see cref="SystemWebThreads.ThreadPool"/>, on .NET Framework, pages run on the thread pool that ASP.NET keeps to
+    /// 100 threads per processor at most as it creates an AppDomain. Pages that block could take them all, as many as
+    /// <see cref="SystemWebApplicationOptions.MaxConcurrentThreads"/> lets in, and then nothing would run on the pool again,
+    /// not even the tasks they wait for. So once an application runs on the pool, the library puts back the most the pool had
+    /// apart from ASP.NET, whichever application ASP.NET comes up for after that. The test's own code runs on the pool too, so
+    /// a thread of its own does the asking, and lets the pages go however that went.
+    /// </summary>
+    [Fact]
+    public async Task PagesThatTakeAllThePoolsThreadsHoldUpNothingForGood()
+    {
+        const int Pages = 100;
+        var before = SiteHost.CopySite();
+        var other = SiteHost.CopySite();
+        using var process = Process.GetCurrentProcess();
+        var affinity = process.ProcessorAffinity;
+        ThreadPool.GetMinThreads(out var minimum, out var ports);
+        try
+        {
+            // one processor, for which ASP.NET has the pool keep 100 threads at most, and the application let in as many pages
+            // at once, which the pool starts threads for without delay
+            process.ProcessorAffinity = (IntPtr)1;
+            ThreadPool.SetMinThreads(Pages, ports);
+            using var pages = new WaitingPages();
+            await using var host = await SiteHost.StartAsync((app, site) =>
+            {
+                app.Map("/core", core => core.Run(context => context.Response.WriteAsync("core")));
+
+                // ASP.NET comes up for one before, and for one later
+                app.MapSystemWeb("/before", before, options => options.Threads = SystemWebThreads.Dedicated);
+                app.MapSystemWeb("/other", other, options =>
+                {
+                    options.Threads = SystemWebThreads.Dedicated;
+                    options.StartImmediately = false;
+                });
+                app.MapSystemWeb("/", site, options => options.Threads = SystemWebThreads.ThreadPool);
+            });
+
+            // compiled first: else the pages wait for the first to compile it, which the rest of the pool's threads queue
+            // behind, so that the pool has to add threads before any page runs
+            await host.Client.GetStringAsync("/Thread.ashx");
+            var seen = await Task.Factory.StartNew(() => TakeAllThePoolsThreads(host.Address, pages, Pages), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var coreAnswered = Says(seen.Core, "core");
+            var otherAnswered = Says(seen.Other, "pong");
+            Assert.True(seen.Ran == Pages && coreAnswered && otherAnswered && seen.Most > Pages && seen.Answered == Pages,
+                $"{seen.Ran} of {Pages} pages ran at once; /core was {(coreAnswered ? "" : "not ")}answered ({First(seen.Core)}), and the other application {(otherAnswered ? "" : "not ")}({First(seen.Other)}); the pool had {seen.Most} threads at most; {seen.Answered} pages were answered with 200.");
+
+            // and the log says each time it went down, for the application and for the other, which ASP.NET came up for later;
+            // not for the one before, which it may have come up for before any application ran on the thread pool
+            foreach (var path in new[] { "/", "/other" })
+                Assert.Contains(host.Log.Records, record => record.EventId.Id == 450 && record.Level == LogLevel.Information && record.Message.StartsWith($"As ASP.NET came up for {path} at ", StringComparison.Ordinal) && record.Message.Contains(" maximum went down to 100 worker threads; "));
+        }
+        finally
+        {
+            process.ProcessorAffinity = affinity;
+
+            // the minimum only: the most threads the pool may have, the library keeps as the pool had it apart from ASP.NET,
+            // and what was read before may have been ASP.NET's
+            ThreadPool.SetMinThreads(minimum, ports);
+            SiteHost.Delete(before);
+            SiteHost.Delete(other);
+        }
+    }
+
+    /// <summary>
+    /// Has <paramref name="count"/> pages wait, and then each for a task of its own; asks <c>/core</c> and the other
+    /// application meanwhile, and reads the most threads the pool may have; then lets the pages go, giving the pool room first
+    /// if it has none, and counts those answered with 200.
+    /// </summary>
+    static (int Ran, string Core, string Other, int Most, int Answered) TakeAllThePoolsThreads(Uri address, WaitingPages pages, int count)
+    {
+        var clients = new List<TcpClient>();
+        try
+        {
+            for (var i = 0; i < count; i++)
+                clients.Add(Send(address, pages.Url + "&task=1"));
+
+            for (var stopwatch = Stopwatch.StartNew(); pages.Count < count && stopwatch.Elapsed < TimeSpan.FromSeconds(30);)
+                Thread.Sleep(50);
+
+            var ran = pages.Count;
+            var core = Ask(address, "/core", TimeSpan.FromSeconds(20));
+            var other = Ask(address, "/other/Ping.ashx", TimeSpan.FromSeconds(60));
+            ThreadPool.GetMaxThreads(out var most, out _);
+            Release(pages, count);
+            var answered = clients.Count(client => Answer(client, TimeSpan.FromSeconds(60)).StartsWith("HTTP/1.1 200 ", StringComparison.Ordinal));
+            return (ran, core, other, most, answered);
+        }
+        finally
+        {
+            Release(pages, count);
+            foreach (var client in clients)
+                client.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Whether an answer is a 200 with <paramref name="text"/> in it, in one chunk or not.
+    /// </summary>
+    static bool Says(string answer, string text) => answer.StartsWith("HTTP/1.1 200 ", StringComparison.Ordinal) && answer.Contains("\r\n" + text);
+
+    /// <summary>
+    /// The first line of an answer, or why there is none.
+    /// </summary>
+    static string First(string answer) => answer.Split('\r', '\n')[0];
+
+    /// <summary>
+    /// Lets the pages go on, once the pool may have more threads than they hold, or what they wait for would never run.
+    /// </summary>
+    static void Release(WaitingPages pages, int count)
+    {
+        ThreadPool.GetMaxThreads(out var most, out var ports);
+        if (most <= count)
+            ThreadPool.SetMaxThreads(count * 2, ports);
+
+        _ = pages.GoAsync();
+    }
+
+    /// <summary>
+    /// Sends a request for <paramref name="path"/> on a connection of its own, which it returns.
+    /// </summary>
+    static TcpClient Send(Uri address, string path)
+    {
+        var client = new TcpClient() { NoDelay = true };
+        try
+        {
+            client.Connect(IPAddress.Loopback, address.Port);
+            var request = Encoding.ASCII.GetBytes($"GET {path} HTTP/1.1\r\nHost: {address.Authority}\r\nConnection: close\r\n\r\n");
+            client.GetStream().Write(request, 0, request.Length);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// What a path is answered with, on a connection of its own, or why it isn't within <paramref name="timeout"/>.
+    /// </summary>
+    static string Ask(Uri address, string path, TimeSpan timeout)
+    {
+        using var client = Send(address, path);
+        return Answer(client, timeout);
+    }
+
+    /// <summary>
+    /// The answer on a connection, or why there is none, nothing having come for <paramref name="timeout"/>.
+    /// </summary>
+    static string Answer(TcpClient client, TimeSpan timeout)
+    {
+        try
+        {
+            client.ReceiveTimeout = (int)timeout.TotalMilliseconds;
+            using var reader = new StreamReader(client.GetStream(), Encoding.ASCII, false, 1024, leaveOpen: true);
+            return reader.ReadToEnd();
+        }
+        catch (IOException e)
+        {
+            return e.Message;
+        }
+    }
 #endif
 
     /// <summary>
-    /// A recycle is what helps an application whose pages all hang: the next AppDomain has threads of its own.
+    /// A recycle is what helps an application whose pages all hang: the next AppDomain may have as many threads again.
     /// </summary>
     [Theory]
     [InlineData(SystemWebRecycling.OnChange)]
@@ -824,6 +1059,7 @@ public class StartHandler : System.Web.IHttpHandler
         await using var host = await SiteHost.StartAsync();
         await host.Client.GetStringAsync("/Upload.ashx?outcome=x");
         var count = Environment.ProcessorCount * 4;
+        using var minimum = query == "" ? PoolMinimum.ForPagesThatBlock(count) : null;
         using var begun = new Barrier(count);
         var answers = new string[count];
         var threads = Enumerable.Range(0, count).Select(i => new Thread(() => answers[i] = Upload(host.Address, query, begun)) { IsBackground = true }).ToArray();
@@ -871,6 +1107,12 @@ public class StartHandler : System.Web.IHttpHandler
     [InlineData("async&later=1", 0)]
     public async Task ThreadOfThePoolThatWaitsForABodyIsMadeUpFor(string how, int threads)
     {
+#if !NET
+        // with ThreadPool a page has one of the pool's too
+        if (how == "whole" && Suite.Threads == SystemWebThreads.ThreadPool)
+            threads = 1;
+#endif
+
         await using var host = await SiteHost.StartAsync();
         await AreThreadsMadeUpForAsync(host, threads,
             connection => connection.SendAsync($"POST /Upload.ashx?how={how}&size=1000000 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n" + new string('x', 100_000)),
@@ -907,6 +1149,10 @@ public class StartHandler : System.Web.IHttpHandler
     {
         const int Count = 20;
 
+        // some of these pages, an upload's that reads its whole body before any await under ThreadPool, wait for their
+        // clients on threads of the server's pool, which on .NET 10 nothing makes up for
+        using var minimum = PoolMinimum.ForPagesThatWaitForClients(Count);
+
         var before = await GetThreadsAtRestAsync(host);
         var connections = await Task.WhenAll(Enumerable.Range(0, Count).Select(_ => RawConnection.OpenAsync(host.Address)));
         try
@@ -914,8 +1160,8 @@ public class StartHandler : System.Web.IHttpHandler
             foreach (var connection in connections)
                 await begin(connection);
 
-            // the pool starts that many more at once, and may have that many more
-            await WaitForThreadsAsync(host, now => now.Min == before.Min + threads * Count && now.Max == before.Max + threads * Count && now.Busy >= Count == (threads > 0));
+            // the pool starts that many more at once, and may have that many more, up to the most it can have
+            await WaitForThreadsAsync(host, now => now.Min == before.Min + threads * Count && now.Max == Math.Min(before.Max + threads * Count, short.MaxValue) && now.Busy >= Count == (threads > 0));
         }
         finally
         {
@@ -1032,6 +1278,14 @@ public class StartHandler : System.Web.IHttpHandler
 
     [DllImport("kernel32.dll")]
     static extern int GetCurrentThreadId();
+
+    /// <summary>
+    /// Skips a test of an abort or an interrupt that comes once the request has ended, for an application that runs on the
+    /// thread pool: it strikes whatever the thread runs next, which is the server's own code, as under IIS. On .NET 10 it waits
+    /// until the thread next calls into .NET Framework, for whatever reason, and <c>Thread.Abort</c> returns only then. That is
+    /// the application's to answer for, not the library's.
+    /// </summary>
+    static void SkipLateAbortOfAPoolThread() => Assert.SkipWhen(Suite.Threads == SystemWebThreads.ThreadPool, "A late abort of a thread of the pool's strikes the server.");
 
     static async Task WaitForAsync(Func<int> count, int expected, string what, int seconds = 30)
     {

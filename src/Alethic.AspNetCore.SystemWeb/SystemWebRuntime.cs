@@ -9,9 +9,18 @@ using Alethic.AspNetCore.SystemWeb.Logging;
 
 using Microsoft.Extensions.Logging;
 
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.Extensions.DependencyInjection;
+
 #if NET
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
+using Microsoft.Extensions.Options;
+
 using ApplicationLifetime = Microsoft.Extensions.Hosting.IHostApplicationLifetime;
 #else
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Abstractions.Internal;
+
 using ApplicationLifetime = Microsoft.AspNetCore.Hosting.IApplicationLifetime;
 #endif
 
@@ -27,10 +36,12 @@ sealed class SystemWebRuntime
     readonly SystemWebLogs logs;
     readonly ApplicationLifetime lifetime;
     readonly List<SystemWebApplication> applications = new List<SystemWebApplication>();
+    readonly IServiceProvider services;
 
-    public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime)
+    public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime, IServiceProvider services)
     {
         this.lifetime = lifetime;
+        this.services = services;
         logs = new SystemWebLogs(loggerFactory);
 
         // after the server has stopped, so no new request arrives while ASP.NET unloads
@@ -58,6 +69,7 @@ sealed class SystemWebRuntime
         // before the .NET Framework side starts, as this checks the folder: once started, it stays for the life of the process
         var application = Create(registration.VirtualPath, registration.CreateOptions());
         application.Name = registration.Name;
+        RefuseInline(application);
 
         HostBridge.EnsureStarted(logs);
         application.Start();
@@ -69,6 +81,37 @@ sealed class SystemWebRuntime
     }
 
     SystemWebApplication Create(string virtualPath, SystemWebApplicationOptions options) => options.Recycling == SystemWebRecycling.Overlapped ? new OverlappedApplication(virtualPath, options, logs) : new ExternalApplication(virtualPath, options, logs);
+
+#if !NET
+
+    /// <summary>
+    /// Throws for an application to run on the thread pool when the server's threads are Kestrel's I/O threads, which its pages
+    /// would then run on: a page that writes more than the connection takes at once would wait for room, on the very thread
+    /// that would make it, and stand still for good. Kestrel acts on its <c>ApplicationSchedulingMode</c> as the host builds
+    /// it, before the pipeline that maps the application; a server of another kind, or one that wraps Kestrel, isn't checked.
+    /// </summary>
+    void RefuseInline(SystemWebApplication application)
+    {
+        if (application.Threads == SystemWebThreads.ThreadPool && services.GetService<IServer>() is KestrelServer { Options.ApplicationSchedulingMode: SchedulingMode.Inline })
+            throw new InvalidOperationException($"The ASP.NET application for {application.VirtualPath} can't have its Threads at ThreadPool, as Kestrel's ApplicationSchedulingMode is Inline: its pages would run on Kestrel's I/O threads, and one that waits for its client to take what it writes would wait for the thread it holds. Leave ApplicationSchedulingMode at Default, or the application's Threads at Dedicated.");
+    }
+
+#else
+
+    /// <summary>
+    /// Throws for an application to run on the thread pool when Kestrel's sockets run what they read on the thread that read
+    /// it, as they do with <c>UnsafePreferInlineScheduling</c>: a page that waits for more of its request's body would wait for
+    /// the thread it holds, as nothing more is read from the connection meanwhile, nor is it seen that the client has gone. A
+    /// server of another kind, or one that wraps Kestrel, isn't checked; HTTP.sys's inline scheduling needs no check, as
+    /// HTTP.sys reads a body by I/O of its own, not on the thread that a page holds.
+    /// </summary>
+    void RefuseInline(SystemWebApplication application)
+    {
+        if (application.Threads == SystemWebThreads.ThreadPool && services.GetService<IServer>()?.GetType().Namespace == "Microsoft.AspNetCore.Server.Kestrel.Core" && services.GetService<IOptions<SocketTransportOptions>>()?.Value.UnsafePreferInlineScheduling == true)
+            throw new InvalidOperationException($"The ASP.NET application for {application.VirtualPath} can't have its Threads at ThreadPool, as Kestrel's sockets have UnsafePreferInlineScheduling on: its pages would run on the threads that read their requests, and one that waits for more of its request's body would wait for the thread it holds. Leave UnsafePreferInlineScheduling off, or the application's Threads at Dedicated.");
+    }
+
+#endif
 
     void Stop()
     {

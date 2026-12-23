@@ -34,6 +34,12 @@ static class LogEvents
     public const int MinimumPutBack = 405;
 
     /// <summary>
+    /// ASP.NET lowered the thread pool's maximum as it came up, and the library put back the one the pool had, as an
+    /// application's requests run on the pool.
+    /// </summary>
+    public const int MaximumPutBack = 450;
+
+    /// <summary>
     /// An application set to recycle <c>Overlapped</c> recycles as with <c>OnChange</c>.
     /// </summary>
     public const int RecyclesAsOnChange = 406;

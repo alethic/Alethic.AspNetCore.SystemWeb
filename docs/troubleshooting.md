@@ -36,21 +36,38 @@ have passed. [Starting and stopping](starting-and-stopping.md#what-a-mapping-doe
 5. `System.Web runs only on Windows.` (`PlatformNotSupportedException`), on .NET 10, on an operating system other than
    Windows, before anything of the application's is looked at. Run the host on Windows, with .NET Framework 4.8
    ([getting started](getting-started.md#what-you-need)).
-6. Whatever `configure` throws, such as `An application needs one thread at least.` (`ArgumentOutOfRangeException`)
-   for a `MaxConcurrentThreads` below 1. Then `The application's physical path is required.` (`ArgumentException`), if
-   `configure` has left no folder: pass the folder, or set `PhysicalPath` in `configure`.
+6. Whatever `configure` throws, such as `An application needs one thread at least.` (`ArgumentOutOfRangeException`) for
+   a `MaxConcurrentThreads` below 1, or `Not a way to run an application's requests.` (`ArgumentOutOfRangeException`)
+   for a `Threads` value that is neither `Dedicated` nor `ThreadPool`. Then
+   `The application's physical path is required.` (`ArgumentException`), if `configure` has left no folder: pass the
+   folder, or set `PhysicalPath` in `configure`.
 7. `The application's UploadReadAheadSize can't be negative.` (`ArgumentOutOfRangeException`).
-8. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
+8. On .NET 10, with `Threads` at `ThreadPool` in a 32-bit process: `The ASP.NET application for {VirtualPath} can't have
+   its Threads at ThreadPool in a 32-bit process: .NET Framework commits all the stack of a .NET 10 thread that enters
+   it, 1.5 MB, and some 550 of them take all the address space. Leave its Threads at Dedicated, whose threads have half
+   a megabyte, or run the host as a 64-bit process.` (`InvalidOperationException`). See
+   [threads](threads.md#a-32-bit-host-on-net-10).
+9. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
    full path the folder was resolved to, ending in a backslash. A relative path is resolved against the process's
    current directory, not the content root: pass an absolute path. See
    [getting started](getting-started.md#the-applications-folder).
-9. `Not a way for an application to recycle.` (`ArgumentOutOfRangeException`), for a `Recycling` value that isn't one
-   of the three.
-10. Under `Overlapped` only, a warm-up URL: `The classic ASP.NET application at {VirtualPath} can't warm up with a URL
+10. `Not a way for an application to recycle.` (`ArgumentOutOfRangeException`), for a `Recycling` value that isn't one
+    of the three.
+11. Under `Overlapped` only, a warm-up URL: `The classic ASP.NET application at {VirtualPath} can't warm up with a URL
     that names a user: its requests carry no credentials.`, or `The classic ASP.NET application at {VirtualPath} can't
     warm up with {url}: that is neither a path, which starts with '/', nor an http or https URL of the application's,
     or is below one of its HiddenSegments.` (`ArgumentException`, parameter `WarmUpUrls`). Under `OnChange` and `Never`
     the warm-up URLs are neither checked nor used. See [recycling](recycling.md#overlapped).
+12. With `Threads` at `ThreadPool` where Kestrel runs a request's code on the thread that read it
+    (`InvalidOperationException`). On .NET Framework, with `ApplicationSchedulingMode` at `Inline`: `The ASP.NET
+    application for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's ApplicationSchedulingMode is
+    Inline: its pages would run on Kestrel's I/O threads, and one that waits for its client to take what it writes would
+    wait for the thread it holds. Leave ApplicationSchedulingMode at Default, or the application's Threads at
+    Dedicated.` On .NET 10, with `UnsafePreferInlineScheduling` in the options of `UseSockets`: `The ASP.NET application
+    for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's sockets have UnsafePreferInlineScheduling on:
+    its pages would run on the threads that read their requests, and one that waits for more of its request's body would
+    wait for the thread it holds. Leave UnsafePreferInlineScheduling off, or the application's Threads at Dedicated.`
+    See [threads](threads.md#inline-scheduling).
 
 A registered application has its path and name checked as it is registered, and the rest, from step 5 on, at its first
 mapping that requests can reach. Registering checks, in order:
@@ -139,7 +156,8 @@ before the mapping can replace them is untested.
 - **The wait queue is full.** The log has the Warning `Requests to the ASP.NET application for {VirtualPath} at
   {PhysicalPath} get 503, as {Count} wait for a thread already, as many as its appRequestQueueLimit lets wait. Do its
   pages wait for something that doesn't come?`, at most once a minute. Find what the pages wait for, or raise
-  `MaxConcurrentThreads`, or `appRequestQueueLimit` in `web.config`. See [threads](threads.md#the-wait-queue).
+  `MaxConcurrentThreads`, or `appRequestQueueLimit` in `web.config`. With `Threads` at `ThreadPool`, raise the minimum
+  of the host's thread pool along with `MaxConcurrentThreads`. See [threads](threads.md#the-wait-queue).
 - **The host is stopping.** Requests that reach the mapping then get 503.
 
 ASP.NET itself answers 503, with the file's content, while an `App_Offline.htm` takes the application offline.
@@ -149,15 +167,23 @@ another is there.`
 
 ## Requests wait
 
-- **The application has all the threads it may have.** The log has the Warning `Requests to the ASP.NET application
-  for {VirtualPath} at {PhysicalPath} wait, as it has all {Count} threads it may have at once: see
-  MaxConcurrentThreads. Do its pages wait for something that doesn't come?`, at most once a minute. Find what the pages
-  wait for, or raise `MaxConcurrentThreads`. See [threads](threads.md#maxconcurrentthreads).
+- **The application has all the threads it may have.** The log has the Warning `Requests to the ASP.NET application for
+  {VirtualPath} at {PhysicalPath} wait, as it has all {Count} threads it may have at once: see MaxConcurrentThreads. Do
+  its pages wait for something that doesn't come?`, at most once a minute. Find what the pages wait for, or raise
+  `MaxConcurrentThreads`, and with `SystemWebThreads.ThreadPool` the minimum of the host's thread pool along with it.
+  See [threads](threads.md#maxconcurrentthreads).
 - **.NET Framework's thread pool is short of threads.** What follows an `await`, and the tasks that pages start, run on
   that pool, which adds threads slowly. The log has the Warning `What is queued to the .NET Framework thread pool has
   waited over a second for a thread: ...`, at most once a minute. An application whose pages wait for such tasks can
   raise the pool's minimum with `ThreadPool.SetMinThreads` in its `Application_Start`. That holds for the whole
   process, for every application in it. See [threads](threads.md#the-net-framework-thread-pool).
+- **With `SystemWebThreads.ThreadPool`, pages that block hold threads of the host's thread pool,** which the server
+  needs too: until the pool has added more, one or two a second at best, the server neither takes another request nor
+  sends the responses of those that are done. On .NET 10, pages that wait for their clients hold them too, however fast
+  those clients are ([threads](threads.md#waits-for-the-client-on-net-10)). On a .NET Framework host the log has the
+  Warning above; on .NET 10 the library logs nothing of it. Raise the pool's minimum with `ThreadPool.SetMinThreads` in
+  the host's code, before the application starts, above the most pages that block at once, or leave the application at
+  `Dedicated`. See [threads](threads.md#the-thread-pools-minimum).
 - **The application is being created.** With `StartImmediately` off, or after a recycle under `OnChange`, requests wait
   for the new AppDomain. A process creates one AppDomain at a time, for all its applications, so one application's
   slow start-up delays another's. Under `Overlapped` the last AppDomain serves meanwhile, and after 60 seconds the log
@@ -303,7 +329,8 @@ mapping. See [servers](servers.md#httpsys).
 
 On .NET Framework, Kestrel 2.3 may reset a connection while the host is busy, as when applications start and keep the
 thread pool waiting. It does so when it can't see within 5 seconds that a response has gone out, as its
-`MinResponseDataRate` asks. Clients see the connection reset.
+`MinResponseDataRate` asks. Clients see the connection reset. With `ThreadPool`, pages that block may keep the pool that
+busy too, which is untested: if they do, raise its minimum ([threads](threads.md#the-thread-pools-minimum)).
 
 ```csharp
 // .NET Framework 4.8

@@ -102,7 +102,11 @@ jobs:
         tfm:
         - net48
         - net10.0
-    name: Test (Alethic.AspNetCore.SystemWeb.Tests:${{ matrix.tfm }}:win-x64)
+        # Which threads run the applications' requests unless a test says otherwise: the whole suite runs in each mode.
+        threads:
+        - Dedicated
+        - ThreadPool
+    name: Test (Alethic.AspNetCore.SystemWeb.Tests:${{ matrix.tfm }}:win-x64:${{ matrix.threads }})
     needs:
     - build
     runs-on: windows-2025
@@ -121,6 +125,8 @@ jobs:
     - name: Execute Tests
       timeout-minutes: 30
       shell: pwsh
+      env:
+        SYSTEMWEB_TEST_THREADS: ${{ matrix.threads }}
       run: |
         $tfm = "${{ matrix.tfm }}"
         $runner = "tests/Alethic.AspNetCore.SystemWeb.Tests/$tfm/Alethic.AspNetCore.SystemWeb.Tests.exe"
@@ -132,13 +138,13 @@ jobs:
 
         New-Item -ItemType Directory -Force TestResults | Out-Null
         # the report is written at the end of the run, so a test still running after a minute is named here
-        & $runner -longRunning 60 -xml "TestResults/Alethic.AspNetCore.SystemWeb.Tests--$tfm--win-x64.xml"
+        & $runner -longRunning 60 -xml "TestResults/Alethic.AspNetCore.SystemWeb.Tests--$tfm--win-x64--$env:SYSTEMWEB_TEST_THREADS.xml"
         exit $LASTEXITCODE
     - name: Upload Test Results
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: TestResults--${{ matrix.tfm }}
+        name: TestResults--${{ matrix.tfm }}--${{ matrix.threads }}
         path: TestResults
   release:
     name: Release

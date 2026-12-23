@@ -8,10 +8,13 @@ using Alethic.AspNetCore.SystemWeb.Interop;
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
-/// The threads applications run on: the library's own, as many as it takes. An application holds one for as long as it
-/// likes, waiting for a database say, and that holds up nothing else. On the thread pool it would. The server works there,
-/// and stands still once pages have all its threads; and so do the tasks that pages start themselves, and wait for, which
-/// would be behind the next pages in the pool's queue.
+/// The dedicated threads that applications run on, as many as it takes. An application holds one for as long as it likes,
+/// waiting for a database say, and that holds up nothing else. On the thread pool it would. The server works there, and stands
+/// still once pages have all its threads; and so do the tasks that pages start themselves, and wait for, which would be behind
+/// the next pages in the pool's queue. An application's AppDomains are created on these, whichever threads run its requests,
+/// but for the first with <see cref="SystemWebApplicationOptions.StartImmediately"/>, which is created on the thread that maps
+/// the application; and a request's attempt after one that failed runs here, even with
+/// <see cref="SystemWebThreads.ThreadPool"/>.
 /// </summary>
 /// <remarks>
 /// On .NET Framework an application can abort such a thread, or interrupt it, and do so late, once its request has ended.

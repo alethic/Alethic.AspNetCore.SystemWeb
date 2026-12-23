@@ -76,6 +76,9 @@ public sealed class HttpSysTests
     {
         await using var host = await StartAsync();
         var body = new string('x', 100_000);
+
+        // 8 pages at a time, each waiting for its client as it reads past the read-ahead
+        using var minimum = PoolMinimum.ForPagesThatWaitForClients(8);
         await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
         {
             for (var i = 0; i < 50; i++)

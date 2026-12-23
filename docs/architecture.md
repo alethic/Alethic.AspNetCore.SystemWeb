@@ -47,15 +47,16 @@ This library serves a classic ASP.NET (System.Web) application from Kestrel, in 
 ## Starting
 
 `MapSystemWeb` refuses what it can before anything starts, as the .NET Framework runtime, once started, stays for the
-life of the process: a folder not given or not there, a warm-up URL that isn't the application's or that it hides, and a
-mapping that no request could reach. ASP.NET Core tries
-mappings in order, and each takes every request under its path, so a mapping under one made before it on the same
-pipeline, or on a branch made after `/` was mapped, would never get one. The paths are kept among the pipeline's
-properties, which a branch reads as its parent's until it sets its own, marked with the pipeline they belong to. A
-branch's paths may lie below its parent's, as under `Map`, so of its parent's only `/` counts, and branches by host
-name, say, can each map `/`. Under `MapWhen` and `UseWhen` a branch's paths are its parent's, but a branch can't tell
-which it is under: one that maps a path its parent mapped before it goes unnoticed, as does a `Map` branch under such a
-path, though the parent's mapping takes all their requests.
+life of the process: a folder not given or not there, a warm-up URL that isn't the application's or that it hides, an
+application on the thread pool in a 32-bit .NET 10 host or under Kestrel's inline scheduling, 2.3's `Inline` or
+.NET 10's `UnsafePreferInlineScheduling` for its sockets (see On the thread pool), and a mapping that no request could
+reach. ASP.NET Core tries mappings in order, and each takes every request under its path, so a mapping under one made
+before it on the same pipeline, or on a branch made after `/` was mapped, would never get one. The paths are kept among
+the pipeline's properties, which a branch reads as its parent's until it sets its own, marked with the pipeline they
+belong to. A branch's paths may lie below its parent's, as under `Map`, so of its parent's only `/` counts, and branches
+by host name, say, can each map `/`. Under `MapWhen` and `UseWhen` a branch's paths are its parent's, but a branch can't
+tell which it is under: one that maps a path its parent mapped before it goes unnoticed, as does a `Map` branch under
+such a path, though the parent's mapping takes all their requests.
 
 What `AddSystemWebApplication` registers is the application itself: a `SystemWebApplication`, as a keyed singleton
 under its name, whose factory makes it from a description of the application, a `SystemWebRegistration`, and starts it
@@ -136,7 +137,7 @@ that sets each apart:
 
 | `HostingMode` | Steps |
 | --- | --- |
-| `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `KeepMinimumOfThreads`, `CreateAppDomain`, `EnterAppDomain`, `HeedFileChanges`, `Attach` |
+| `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `KeepLimitsOfThreads`, `CreateAppDomain`, `EnterAppDomain`, `HeedFileChanges`, `Attach` |
 | `ExternalUnwatched` | the same, with `IgnoreFileChanges` for `HeedFileChanges` |
 | `ExternalOverlapped` | the same, with `AskBeforeUnloading` for `HeedFileChanges` |
 
@@ -164,10 +165,10 @@ over before the last goes.
   ASP.NET reads no further than a `Content-Length` says, so the host goes by the end of the body itself, and passes on
   no length that has proved wrong.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
-  `SystemWebWorkerRequest`, on the thread the host calls on, one of the library's own (see Threads). The worker request
-  buffers the response and calls the host's `Flush` once per flush, and once more for each large file in it, with
-  pointers into pinned arrays. The final flush is held back and sent with the end of the request, so a buffered response
-  costs one call back.
+  `SystemWebWorkerRequest`, on the thread the host calls on: a dedicated thread, or a thread of the host's thread pool
+  if the application's `Threads` says `ThreadPool` (see Threads). The worker request buffers the response and calls the
+  host's `Flush` once per flush, and once more for each large file in it, with pointers into pinned arrays. The final
+  flush is held back and sent with the end of the request, so a buffered response costs one call back.
 - **Back in the host.** The host copies each flush into pooled buffers and queues it. The middleware writes the queue to
   the response asynchronously.
 - **The rest of the body.** ASP.NET asks for it with `ReadBody`, as the application reads. The host reads a block of it
@@ -387,8 +388,8 @@ from a folder's URL to the one with a slash, is for the browser's path.
 ### Threads
 
 A page holds its thread while its code runs, and most of that time it waits, for a database say. So an application's
-code runs on threads of the library's own (`ApplicationThreads`), and so does its start-up code, unless the application
-starts with the pipeline, which that is there to wait for. On any others it would hold something up.
+code runs on dedicated threads, which run nothing else (`ApplicationThreads`), and so does its start-up code, unless the
+application starts with the pipeline, which that is there to wait for. On any others it would hold something up.
 
 - **The server's** are what the middleware runs on, and with those in pages nothing else is served. On .NET 10, with two
   processors and 100 pages at once that sleep for a second, an endpoint of the host's took 7 seconds to answer.
@@ -399,8 +400,12 @@ starts with the pipeline, which that is there to wait for. On any others it woul
   processors and twelve clients, pages like that were not answered at all. Besides, once there is a thread for each
   processor, the pool adds one or two a second at best.
 
-A thread of the library's is there at once. One with nothing to run waits 20 seconds for something, and the last to
-begin waiting goes first, so there are about as many as the last while has needed. They are the process's, for all its
+An application whose `Threads` is `ThreadPool`, not the default `Dedicated`, has its requests run on the host's thread
+pool all the same, as under IIS, and the host gives the pool enough threads for the pages that block (see On the thread
+pool).
+
+A dedicated thread is there at once. One with nothing to run waits 20 seconds for something, and the last to begin
+waiting goes first, so there are about as many as the last while has needed. They are the process's, for all its
 applications. What runs on one has the execution context of whoever asked for that: so a page runs as whom the host
 impersonates, though what that context has in an `AsyncLocal` or in the logical call context stays in the host's
 AppDomain. Only an application starts in no context, as it is not to start as the user whose request happens to be the
@@ -410,7 +415,8 @@ How many requests may hold a thread at once is counted for each AppDomain (`Host
 `MaxConcurrentThreads`. The other requests wait without a thread, and if the AppDomain begins to unload before it is
 their turn, they go on to the next one. With one count for the process, pages that hang in an AppDomain that is going
 would keep those of the next from running, and a recycle wouldn't help; nor would its warm-up (see Overlapped recycling)
-get a thread.
+get a thread. With `ThreadPool` the threads counted are the pool's, and the next AppDomain's are the same pool's as
+those the hung pages hold, so a recycle helps only as far as the pool has threads to spare.
 
 The default, 100 per processor, is what .NET Framework's pool is limited to in IIS's classic pipeline. In its integrated
 one the limits are so high, 5,000 requests per processor, that what counts is how slowly the pool grows. With threads
@@ -418,29 +424,35 @@ that are all there at once the limit has to count, as each takes memory: on .NET
 the whole stack of a thread that enters it, which would be 1.5 MB, 1.6 GB for 1,000 waiting pages. In a 32-bit process
 such threads had taken all the address space at some 550 waiting pages, and the process ended. So they have half a
 megabyte, as IIS gives a thread in a 64-bit process, and 1,000 waiting pages take 0.6 GB. That is twice what IIS gives
-one in a 32-bit process, where the default is 500 at most. Processors are counted as ASP.NET counts them, those the
-process may run on, which on .NET Framework `Environment.ProcessorCount` doesn't.
+one in a 32-bit process, where the default is 500 at most. With `ThreadPool` the threads are those of the host's pool,
+with the host's default stack: on .NET 10, 1.5 MB each, all of it committed, so a 32-bit .NET 10 host can't use
+`ThreadPool`. `DOTNET_Thread_DefaultStackSize=80000`, hexadecimal, in the host's environment gives 512 KB to each thread
+that .NET 10 starts, all but the process's first ([Memory](threads.md#memory)). Processors are counted as ASP.NET counts
+them, those the process may run on, which on .NET Framework `Environment.ProcessorCount` doesn't.
 
 ASP.NET's own queue, in the classic pipeline, which this is, would hold requests back too: while fewer than 88 of the
 pool's threads per processor are free, or 76 for a client on the same computer, as under IIS each would take one. Here
-none does, so they go past that queue, to the method it hands its requests to (`HttpRuntime.ProcessRequestNow`).
+none does, except with `ThreadPool` on a .NET Framework host, where the host gives the pool threads for them; and in
+either mode the host sees to how many run at once. So they go past that queue, to the method it hands its requests to
+(`HttpRuntime.ProcessRequestNow`).
 
 Its limit stays: as many requests may wait for a thread as `appRequestQueueLimit` lets wait in that queue, 5,000 by
 default, and the rest get 503. And one whose client gives up stops waiting. Without both, while an application's pages
 hung, 12,000 clients that each sent 50 KB and gave up left more than a gigabyte behind.
 
-An application can change the thread it runs on, for whatever runs there next. Under IIS the thread is put back; here
-the entry points of the .NET Framework side do that (`ApplicationThread`). A thread's name, for one, can be set only
-once. And after a page that impersonates a user and forgets to undo it, the next request would run as that user. ASP.NET
-itself puts back a principal and a culture that a page sets, though the culture as the one it read: so a thread with no
-culture of its own, which has its AppDomain's default (`CultureInfo.DefaultThreadCurrentCulture`, or else the user's),
-keeps the default of that moment from then on, whatever the default becomes. That happens to the thread that runs
-`Application_Start`, which may set the default. ASP.NET doesn't put back a culture that the application's `Init` sets,
-as ASP.NET makes it an `HttpApplication`; and where the thread had no `SynchronizationContext`, ASP.NET leaves a plain
-one for the rest of the call, which `AsyncOperationManager` puts there as ASP.NET saves the thread's: it lives in the
-call's `ExecutionContext`, which the runtime discards as a call into the application's AppDomain returns. So those are
-put back too: the thread's own cultures, none included, which the setter can't put back, Windows' locale for the thread,
-which setting a culture sets as well, and the `SynchronizationContext`.
+An application can change the thread it runs on, for whatever runs there next: another request, or with `ThreadPool` the
+server's own code. Under IIS the thread is put back; here the entry points of the .NET Framework side do that
+(`ApplicationThread`), in either mode. A thread's name, for one, can be set only once. And after a page that
+impersonates a user and forgets to undo it, the next request would run as that user. ASP.NET itself puts back a
+principal and a culture that a page sets, though the culture as the one it read: so a thread with no culture of its own,
+which has its AppDomain's default (`CultureInfo.DefaultThreadCurrentCulture`, or else the user's), keeps the default of
+that moment from then on, whatever the default becomes. That happens to the thread that runs `Application_Start`, which
+may set the default. ASP.NET doesn't put back a culture that the application's `Init` sets, as ASP.NET makes it an
+`HttpApplication`; and where the thread had no `SynchronizationContext`, ASP.NET leaves a plain one for the rest of the
+call, which `AsyncOperationManager` puts there as ASP.NET saves the thread's: it lives in the call's `ExecutionContext`,
+which the runtime discards as a call into the application's AppDomain returns. So those are put back too: the thread's
+own cultures, none included, which the setter can't put back, Windows' locale for the thread, which setting a culture
+sets as well, and the `SynchronizationContext`.
 
 The tests compare the thread before and after every call that hands ASP.NET a request (`ThreadSnapshot`): what Windows
 keeps of it, and what the caller's runtime does, which on .NET Framework is ASP.NET's too. The host logs at Error what a
@@ -458,10 +470,10 @@ points cancel it, as IIS's does.
 
 Such an abort may also come too late: once the request has ended, from a thread that watches over it, say. So may an
 interrupt, which has the thread's next wait throw. Under IIS the thread's next request bears either. On .NET Framework
-either strikes the thread as that waits for the next request, and ends it; what it has been given meanwhile goes to
-another.
+either strikes a dedicated thread as that waits for its next request, and ends it; what it has been given meanwhile goes
+to another.
 
-On .NET 10 the thread waits outside the .NET Framework runtime, where neither reaches it, so both wait for the thread
+On .NET 10 such a thread waits outside the .NET Framework runtime, where neither reaches it, so both wait for the thread
 to call in again, for its next request, which may be another application's. An interrupt left behind like that is
 cancelled as that request starts (`ApplicationThread.Enter`), before anything in it can wait. An abort is raised as
 the thread calls in, before any code of the .NET Framework side's runs, and comes out into the host as an exception.
@@ -477,24 +489,124 @@ middleware, ahead of the mapping, has seen its request end. It used to abort 50 
 when the processors were busy, that struck the page itself, on either target, while ASP.NET still ran it.
 
 An application that starts, or recycles, holds nothing else up either, however long it takes. Of the requests that find
-no AppDomain, one has it created, on one of these threads, and the others wait for that one without a thread
-(`GetHostAsync`). With a thread of the server's each, 64 requests for an application that was starting kept the server
-from taking any more for as long as it took. Nor does a request take a thread to find that there is no AppDomain to be
-had, after a failed start say: a busy site with a typo in its `web.config` had thousands within seconds.
+no AppDomain, one has it created, on a dedicated thread in either mode, and the others wait for that one without a
+thread (`GetHostAsync`). With a thread of the server's each, 64 requests for an application that was starting kept the
+server from taking any more for as long as it took. Nor does a request take a thread to find that there is no AppDomain
+to be had, after a failed start say: a busy site with a typo in its `web.config` had thousands within seconds.
 
-On .NET Framework's pool remains what follows an `await`, and the tasks. Each time ASP.NET comes up in an AppDomain it
-sets how many threads that pool starts without delay, for the whole process: one per processor. An application may have
-raised that, or a host on .NET Framework, and the step `KeepMinimumOfThreads` puts it back once the AppDomain has been
-created. While it is, the pool has ASP.NET's.
+On .NET Framework's pool remains what follows an `await`, and the tasks, and with `ThreadPool` on a .NET Framework host
+the requests themselves. Each time ASP.NET comes up in an AppDomain it sets how many threads that pool starts without
+delay, for the whole process: one per processor. An application may have raised that, or a host on .NET Framework, and
+the step `KeepLimitsOfThreads` puts it back once the AppDomain has been created. ASP.NET also sets the most threads the
+pool may have, to 100 per processor, and once an application's requests run on the pool, the step puts back the most it
+had apart from ASP.NET too (see On the thread pool). While an AppDomain is created, the pool has ASP.NET's minimum, and
+ASP.NET's maximum too unless a thread of the pool begins or ends a wait for a client meanwhile (below): once an
+application's requests run on the pool, that puts back the maximum, but not the minimum.
 
-A thread may also wait for the request's client, to send more of the body or to take more of the response. One of the
-library's is there for that. But what follows an `await` may do it on the pool, and as many slow clients as there are
-processors would then hold up everything else there, and on .NET Framework the server too, which could not even read
-what they wait for: 40 uploads of 200 KB at once took 14 seconds. So whenever a thread of the pool begins to wait for a
-client, and when it has done, ASP.NET's side says so (`ThreadWaits` in the bridge table), and `ThreadPoolLimits` has the
-pool start, and have, one more meanwhile, up to 100 per processor. The limits are the process's, whatever the AppDomain,
-so that is in the default one. ASP.NET sets them too, and so may the host and the applications: what has changed since
-`ThreadPoolLimits` last looked is theirs, and its own comes on top.
+A thread may also wait for the request's client, to send more of the body or to take more of the response. With
+`Dedicated` that thread is a dedicated one, and holds up nothing else. But what follows an `await` may do it on the
+pool, and as many slow clients as there are processors would then hold up everything else there, and on .NET Framework
+the server too, which could not even read what they wait for: 40 uploads of 200 KB at once took 14 seconds. So whenever
+a thread of the pool begins to wait for a client, and when it has done, ASP.NET's side says so (`ThreadWaits` in the
+bridge table), and `ThreadPoolLimits` raises the pool's minimum and its maximum by one meanwhile, up to 100 per
+processor. The limits are the process's, whatever the AppDomain, so that is in the default one. ASP.NET sets them too,
+and so may the host and the applications: what has changed since `ThreadPoolLimits` last looked is theirs, and its own
+comes on top. With `ThreadPool` a page waits on a thread of the host's pool: on a .NET Framework host one of .NET
+Framework's, made up for as any other, and on a .NET 10 host one of .NET 10's, which nothing makes up for (see On the
+thread pool).
+
+### On the thread pool
+
+With `SystemWebThreads.ThreadPool` an application's requests run on the host's thread pool, as under IIS. On .NET 10
+that is .NET 10's pool, not the .NET Framework pool that the application's own code calls `ThreadPool`; on
+.NET Framework it is the process's one pool. A request runs on the server's thread that brings it, with nothing handed
+over, or, if it has waited for something first, on another of the pool's. The option is read as the application is
+mapped, and `SystemWebApplication.Threads` keeps it: what was checked then is what runs. Once ASP.NET has first come up
+for the application, the log says which threads run its requests, how many at once, and, when they are the pool's, what
+its limits are by then (`LogThreads`).
+
+- **The call.** `DispatchAsync` calls into the AppDomain (`Call`) right on the thread that runs the middleware. If the
+  request has waited for something on the way, though, for the first part of its body, for an AppDomain or for its turn,
+  what follows the `await` may run on whatever thread ended the wait: an I/O thread of the server's, say, and the page
+  would hold that thread. So such a request first yields (`Task.Yield`), and calls from a thread of the pool's. Only
+  then does it count as a call into the AppDomain (`HostSlot.TryEnter`), and one whose client has gone meanwhile doesn't
+  run.
+- **Start-up, retries and the warm-up.** The application's start-up code, its `PreApplicationStartMethod` and
+  `AppInitialize`, runs on a dedicated thread in either mode, as above; `Application_Start` comes with an AppDomain's
+  first request, on that request's thread. Once an attempt to hand a request over has failed, each attempt after it goes
+  to a new dedicated thread, rather than one that application code has run on (`CallOnDedicatedThreadAsync`). The
+  warm-up of an overlapped recycle runs on the pool (`IsWarm`), as its first request would otherwise run on the
+  recycle's own thread, which is to watch them.
+- **The count** is the same (`HostSlot.TakeThreadAsync`, above). It bounds how many of the pool's threads one
+  AppDomain's pages hold, not how many the process's do: two applications, or the two AppDomains of an overlapped
+  recycle, have a count each. So what keeps pages from holding every thread that .NET Framework's pool may have is done
+  at the pool, below.
+- **The minimum** is the host's to give its pool, with `ThreadPool.SetMinThreads` in its own code before the application
+  starts ([The thread pool's minimum](threads.md#the-thread-pools-minimum)). On .NET 10 that is .NET 10's pool; on
+  .NET Framework the process's one, whose minimum `KeepLimitsOfThreads` puts back once ASP.NET has come up, as it does
+  an application's.
+- **The maximum, on .NET Framework.** ASP.NET sets the most threads the pool may have to 100 per processor as it comes
+  up in an AppDomain, as many as `MaxConcurrentThreads` lets into one by default in a 64-bit process. In a test, with
+  the maximum left at that, pages took every thread, and nothing else ran, the server included, until something raised
+  it. So once an application's requests run on the thread pool of a .NET Framework host, `ThreadPoolLimits` puts back
+  the most the pool had apart from ASP.NET (`outsideMaximum`), whichever application ASP.NET comes up for after that,
+  for as long as the process runs (`keepsMaximum`). A change to the maximum that it finds while ASP.NET comes up
+  (`starting`) it takes for ASP.NET's, and any other for the one to keep. So a change that the application's own
+  start-up code makes, in a `PreApplicationStartMethod` or `AppInitialize`, is ASP.NET's too, as is one that code
+  anywhere makes while another application's AppDomain comes up. Once it has put the maximum back, it takes that for the
+  maximum it found (`maximum`), as it does the minimum, so that only a change counts the next time. It asks for 32,767
+  threads at most (`MaxPossible`): the pool can have no more, and takes a higher maximum without a word. Each time it
+  puts the maximum back, the .NET Framework side says so at Information.
+- **Its test** is `PagesThatTakeAllThePoolsThreadsHoldUpNothingForGood`. On one processor, for which ASP.NET keeps the
+  pool to 100 threads, a hundred pages on the thread pool run at once, and each then waits for a task of its own. Beside
+  them are an endpoint of the host's and two applications on dedicated threads, one that ASP.NET came up for before and
+  one that it comes up for meanwhile: the endpoint and the latter are to answer while the pages wait, the pool is to
+  allow more than 100 threads, and the pages are to answer once let go. The test's own code runs on the pool too, so a
+  thread of its own does the asking.
+- **`RequestsOnFrameworkPool`**, the last field of the host table, is how the .NET Framework side learns that an
+  application's requests run on its pool. The host sets it before each `CreateHost`: 1 for an application with
+  `SystemWebThreads.ThreadPool` on a .NET Framework host, and 0 for any other, as always on .NET 10. `HostBridge` reuses
+  the table of an attempt that came to nothing, which keeps what that one had, so it is set every time.
+  `KeepLimitsOfThreads` hands it to `ThreadPoolLimits.Keep`.
+- **Waits for the client, on .NET 10.** `HostRequest.Wait` reports a wait (`ThreadWaits`) only for a thread of .NET
+  Framework's pool (`IsThreadPoolThread`). A page on the thread pool of a .NET 10 host waits on one of .NET 10's, which
+  nothing makes up for. That is left as it is, and documented ([Waits for the client, on
+  .NET 10](threads.md#waits-for-the-client-on-net-10)): the host counts such pages in its pool's minimum. What ends such
+  a wait runs on that pool too, `RequestBody` reading on and the `ResponseWriter` sending, so more such pages at once
+  than the pool has threads wait for threads that they hold, however fast their clients. In the tests, 50 uploads at
+  once that read past the read-ahead, with the pool at its default minimum of 16 threads, on a machine mostly over 80%
+  busy, held up the whole process for minutes: all 44 threads that the pool had by then were in calls into ASP.NET, 36
+  of them the uploads'. On a machine that busy, with all its threads held, .NET 10's pool adds a thread only once
+  nothing has been taken from its queue for as many seconds as it has threads, as its source has it
+  (`SufficientDelaySinceLastDequeue`). .NET Framework's does the same while the processors that the process may run on
+  are that busy, by the source of the native pool that .NET Core took from it. The tests count such pages in the
+  minimum, as a host does.
+- **Kestrel's inline scheduling is refused** (`SystemWebRuntime.RefuseInline`). On .NET Framework that is 2.3's
+  `Inline`, with which the server's threads are Kestrel's I/O threads, and a page that writes more than the connection
+  takes at once would wait for room on the very thread that would make it, and stand still for good. Kestrel fixes its
+  `ApplicationSchedulingMode` as the host builds it, before the pipeline that maps the application, so the mapping fails
+  at once, before the application starts. On .NET 10 it is the sockets' `UnsafePreferInlineScheduling`, read from their
+  options at mapping too. A request that waited for nothing then calls into ASP.NET on the thread that read it, and a
+  page that waits for more of its body waits for that thread. Tried with the check bypassed and `UploadReadAheadSize` at
+  0, a body sent in two parts stood still until Kestrel gave the request up after 5.4 s (`MinRequestBodyDataRate`), and
+  the application answered 408. With the default read-ahead, the request had waited for the body, so it called from a
+  pool thread and was answered. Whether a request waits depends on how much Kestrel reads at once, which is its own
+  affair, so the check goes by the option; nor would Kestrel see meanwhile that the client has gone (untested). A server
+  of another kind, or one that wraps Kestrel, isn't checked.
+- **HTTP.sys's inline scheduling is allowed:** `UnsafePreferInlineScheduling`, under which a page runs on the thread
+  that read its request, unless the request waited first. HTTP.sys reads the rest of a body by I/O of its own: tried as
+  above, each upload was answered, the one with no read-ahead included. It is not tested under load, nor run by the
+  suite. By its source, HTTP.sys then runs at most `MaxAccepts` requests at once, 5 per processor by default, so that
+  many pages that block would stop it taking others: untested.
+- **A 32-bit .NET 10 host can't use `ThreadPool`.** `SystemWebApplication`'s constructor refuses it: the .NET Framework
+  runtime commits all the stack of a .NET 10 thread that enters it, 1.5 MB by default, and some 550 such threads took
+  all the address space (above). The dedicated threads have 512 KB, so such a host keeps `Dedicated`, or runs as a
+  64-bit process.
+- **The tests.** `SYSTEMWEB_TEST_THREADS=ThreadPool` runs the whole suite with `ThreadPool` as every application's
+  default, unless a test maps one otherwise (`Suite.Threads`, which `SystemWebRegistration.DefaultThreads` applies
+  before the mapping's `configure`). A value other than `ThreadPool` or `Dedicated` fails the run. CI runs the suite
+  both ways on both targets. Tests whose pages block give the pool a minimum under `ThreadPool`, as a host would
+  (`PoolMinimum`), and `ThreadSnapshot` compares the pool's threads as it does the dedicated ones.
 
 ### Who is asking
 
@@ -864,3 +976,8 @@ These come from the spikes that led here.
   policy ASP.NET gives it grants an assembly from outside the application nothing, and only loading one shows it. So
   the library knows partial trust, in either model, by the AppDomain's refusal of it. In full trust, the legacy CAS
   model serves as the other does.
+- **ASP.NET keeps .NET Framework's thread pool to 100 threads per processor** as it comes up in an AppDomain, as many as
+  `MaxConcurrentThreads` lets into one by default in a 64-bit process. Once pages ran on the thread pool of a .NET
+  Framework host, those that block took every thread in a test, and nothing else ran, the server included, until
+  something raised the maximum. So the library puts back the maximum the pool had apart from ASP.NET (see On the thread
+  pool).

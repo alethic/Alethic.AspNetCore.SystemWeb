@@ -282,9 +282,11 @@ public sealed class WarmUpTests : OverlappedTests
     /// but no test can have it do so.
     /// </summary>
     [Theory]
-    [InlineData(2, null)]
-    [InlineData(3, "It answered http://localhost/ with 500.")]
-    public async Task RequestThatDidNotGetThereIsHandedOverAgainOnANewThread(int exceptions, string? expected)
+    [InlineData(2, null, SystemWebThreads.Dedicated)]
+    [InlineData(3, "It answered http://localhost/ with 500.", SystemWebThreads.Dedicated)]
+    [InlineData(2, null, SystemWebThreads.ThreadPool)]
+    [InlineData(3, "It answered http://localhost/ with 500.", SystemWebThreads.ThreadPool)]
+    public async Task RequestThatDidNotGetThereIsHandedOverAgainOnANewThread(int exceptions, string? expected, SystemWebThreads mode)
     {
         var threads = new List<int>();
         var failure = await WarmUpAsync((_, id) =>
@@ -295,7 +297,7 @@ public sealed class WarmUpTests : OverlappedTests
 
             End(id, 200);
             return 1;
-        });
+        }, mode);
 
         Assert.Equal(expected, failure?.Substring(0, expected?.Length ?? 0));
         Assert.Equal(3, threads.Count);
@@ -309,8 +311,10 @@ public sealed class WarmUpTests : OverlappedTests
     /// <summary>
     /// When that comes as the call returns.
     /// </summary>
-    [Fact]
-    public async Task RequestThatDidGetThereIsNotHandedOverAgain()
+    [Theory]
+    [InlineData(SystemWebThreads.Dedicated)]
+    [InlineData(SystemWebThreads.ThreadPool)]
+    public async Task RequestThatDidGetThereIsNotHandedOverAgain(SystemWebThreads mode)
     {
         var calls = 0;
         Assert.Null(await WarmUpAsync((request, id) =>
@@ -319,7 +323,7 @@ public sealed class WarmUpTests : OverlappedTests
             Marshal.WriteInt32(request, 1);
             End(id, 200);
             throw new InvalidOperationException("the thread's");
-        }));
+        }, mode));
 
         Assert.Equal(1, calls);
         Assert.Equal(1, CountLogged("Debug Alethic.AspNetCore.SystemWeb.Requests: Calling into the ASP.NET application for / with the request to / threw as it returned, after ASP.NET had taken the request, which goes on."));
@@ -328,12 +332,12 @@ public sealed class WarmUpTests : OverlappedTests
 #endif
 
     /// <summary>
-    /// What comes of warming up with one URL in what stands in for an AppDomain: a function that gets the request and its ID.
-    /// What is logged meanwhile goes to <see cref="OverlappedTests.Log"/>.
+    /// What comes of warming up with one URL in what stands in for an AppDomain: a function that gets the request and its ID,
+    /// on the threads <paramref name="mode"/> says. What is logged meanwhile goes to <see cref="OverlappedTests.Log"/>.
     /// </summary>
-    async Task<string?> WarmUpAsync(Func<IntPtr, long, int> process)
+    async Task<string?> WarmUpAsync(Func<IntPtr, long, int> process, SystemWebThreads mode = SystemWebThreads.Dedicated)
     {
-        var application = new OverlappedApplication("/", new SystemWebApplicationOptions { PhysicalPath = Site }, Log.CreateLogs());
+        var application = new OverlappedApplication("/", new SystemWebApplicationOptions { PhysicalPath = Site, Threads = mode }, Log.CreateLogs());
         var (slot, entry) = CreateSlot(process);
         var failure = await new WarmUp(application, ["/"]).RunAsync(slot);
         GC.KeepAlive(entry);

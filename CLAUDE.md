@@ -43,8 +43,16 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - **A way to host an application is a pipeline of steps**, named by a `HostingMode`: the .NET Framework side's
   `Hosting/ApplicationHosting.cs` builds each, all three as `ExternalHosting` with the step that sets the mode apart.
   Share a step rather than branch inside one.
-- **An application's code runs on threads of the library's own**, its start-up code included (`ApplicationThreads.cs`):
-  never on one of the server's, nor of a thread pool. What waits for an AppDomain or for one of those threads holds none.
+- **A request's call into ASP.NET runs on a dedicated thread** (`ApplicationThreads.cs`), one that runs nothing else.
+  With `SystemWebThreads.ThreadPool` in the application's options it runs on the host's thread pool instead: on the
+  server's thread that brings it, or, if anything before it waited, on another of the pool's, after a `Task.Yield`. The
+  host then sizes its pool, and on a .NET Framework host the library puts back the maximum that ASP.NET lowers as it
+  comes up (`ThreadPoolLimits`). `ThreadPool` is refused under Kestrel's inline scheduling, 2.3's `Inline` and the
+  sockets' `UnsafePreferInlineScheduling`, and in a 32-bit .NET 10 host. In either mode a call leaves the thread it ran
+  on as it found it (`ApplicationThread`); a call retried after a failed attempt runs on a new dedicated thread; an
+  AppDomain is created on a dedicated thread, except the first with `StartImmediately`, which is created on the thread
+  that maps the application; what follows an `await` runs on .NET Framework's pool; and what waits for an AppDomain or
+  for its turn holds no thread.
 - **Nothing may throw across the native boundary**, in either direction: it ends the process. Every entry point and
   callback catches everything.
 - **`Alethic.AspNetCore.SystemWeb.Shim` depends on nothing but the framework**, not even `System.Memory`: each ASP.NET AppDomain loads it by
@@ -75,6 +83,8 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - `Span<T>` over pointer arithmetic where native memory is read or written, on the host side. The .NET Framework side
   has no `Span<T>` without `System.Memory` (see above).
 
-Set `SYSTEMWEB_TEST_LOG=1` to see the tests' logs, the .NET Framework side's included, on the console.
+Set `SYSTEMWEB_TEST_LOG=1` to see the tests' logs, the .NET Framework side's included, on the console. Set
+`SYSTEMWEB_TEST_THREADS=ThreadPool` to run the suite with `ThreadPool` as every application's default, unless a test
+maps one otherwise; any value but that or `Dedicated` fails the run. CI runs each suite both ways.
 
 [docs/architecture.md](docs/architecture.md) explains the design and records what was learned getting here.

@@ -35,6 +35,12 @@ sealed unsafe class HostingContext
     /// </summary>
     public long Token => ((NativeHostTable*)HostTable)->Token;
 
+    /// <summary>
+    /// Whether the application's requests run on .NET Framework's thread pool: see
+    /// <see cref="NativeHostTable.RequestsOnFrameworkPool"/>.
+    /// </summary>
+    public bool RequestsOnFrameworkPool => ((NativeHostTable*)HostTable)->RequestsOnFrameworkPool != 0;
+
     public string AppId { get; }
 
     public string VirtualPath { get; }

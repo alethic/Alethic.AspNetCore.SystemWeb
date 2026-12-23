@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
 
+using Alethic.AspNetCore.SystemWeb.Logging;
+
 using Xunit;
 
 namespace Alethic.AspNetCore.SystemWeb.Tests;
@@ -325,9 +327,9 @@ public static class Leave
 
         Assert.Contains("could not initialize", error.Message);
 
-        // the log has ASP.NET's error, and tells of no request: none ever reaches the application
+        // the log has ASP.NET's error, and says nothing of what becomes of requests: none ever reaches the application
         Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("CS0103"));
-        Assert.DoesNotContain(log.Entries, entry => entry.Contains("requests"));
+        Assert.DoesNotContain(log.Records, record => record.Category == ApplicationLog.Category && record.Message.Contains("requests"));
     }
 
     [Fact]
@@ -343,9 +345,9 @@ public static class Leave
 
         Assert.Contains("could not initialize", error.Message);
 
-        // the log has ASP.NET's error, and tells of no request: none ever reaches the application
+        // the log has ASP.NET's error, and says nothing of what becomes of requests: none ever reaches the application
         Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("ConfigurationErrorsException"));
-        Assert.DoesNotContain(log.Entries, entry => entry.Contains("requests"));
+        Assert.DoesNotContain(log.Records, record => record.Category == ApplicationLog.Category && record.Message.Contains("requests"));
     }
 
     [Theory]
@@ -359,9 +361,9 @@ public static class Leave
         var error = await Assert.ThrowsAsync<NotSupportedException>(() => SiteHost.StartAsync(configure: options => SetTrust(options.PhysicalPath, trust), log: log));
         Assert.Contains("is in partial trust, which isn't supported", error.Message);
 
-        // the log has the refusal, and tells of no request: none ever reaches the application
+        // the log has the refusal, and says nothing of what becomes of requests: none ever reaches the application
         Assert.Contains(log.Entries, entry => entry.StartsWith("Error", StringComparison.Ordinal) && entry.Contains("is in partial trust, which isn't supported: it refuses the library.") && entry.Contains(refusal));
-        Assert.DoesNotContain(log.Entries, entry => entry.Contains("requests"));
+        Assert.DoesNotContain(log.Records, record => record.Category == ApplicationLog.Category && record.Message.Contains("requests"));
     }
 
     [Fact]

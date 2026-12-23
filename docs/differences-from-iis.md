@@ -148,13 +148,20 @@ See [starting and stopping](starting-and-stopping.md#startimmediately).
 
 ## Threads
 
-- **The limits are explicit, and the threads are there at once.** An application's requests run on threads of the
-  library's own, up to `MaxConcurrentThreads`: 100 per processor by default, at most 500 in a 32-bit process. IIS's
-  integrated pipeline allows 5,000 requests per processor, a limit its thread pool reaches only slowly. See
-  [threads](threads.md#maxconcurrentthreads).
-- **Every thread has 512 KB of stack**, in a 64-bit process as in a 32-bit one. That is what IIS gives a thread in a
-  64-bit process, and twice what it gives in a 32-bit one. See [threads](threads.md#memory).
-- **A `Thread.Abort` that comes after its request has ended** lands on no other request. See
+- **The limits are explicit, and the threads are there at once.** With `Threads` at `Dedicated`, the default, an
+  application's requests run on dedicated threads, up to `MaxConcurrentThreads`: 100 per processor by default, at most
+  500 in a 32-bit process. IIS's integrated pipeline allows 5,000 requests per processor, a limit its thread pool
+  reaches only slowly. See [threads](threads.md#maxconcurrentthreads).
+- **With `SystemWebThreads.ThreadPool`, pages run on the thread pool, as under IIS.** The pool is the host's. On .NET
+  Framework it is the process's one pool, where a page finds `Thread.CurrentThread.IsThreadPoolThread` `true`; on
+  .NET 10 it is .NET 10's, not the one that the application's own code calls `ThreadPool`, and a page finds that
+  property `false`. A page that blocks holds a thread that the server needs as well, so here too the pool needs tuning:
+  the host gives it more threads without delay than the most pages that block at once. See
+  [threads](threads.md#threadpool).
+- **Dedicated threads have 512 KB of stack**, in a 64-bit process as in a 32-bit one. That is what IIS gives a thread in
+  a 64-bit process, and twice what it gives in a 32-bit one. With `ThreadPool`, a page's thread has the host's default
+  stack: on .NET 10, 1.5 MB, all of it committed. See [threads](threads.md#memory).
+- **With `Dedicated`, a `Thread.Abort` that comes after its request has ended** lands on no other request. See
   [threads](threads.md#threadabort-responseend-and-executiontimeout).
 
 ## The process

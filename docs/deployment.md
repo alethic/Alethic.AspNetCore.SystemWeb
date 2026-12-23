@@ -17,7 +17,8 @@ ASP.NET Core 10 runtime. It needs no IIS.
   fails: see [troubleshooting](troubleshooting.md#the-host-doesnt-start).
 - **The host's bitness and account.** The application runs in the host's process, so with its bitness, and as its
   account, except where a request impersonates another. Only x64 hosts are tested. In a 32-bit host,
-  `MaxConcurrentThreads` is 500 at most by default ([threads](threads.md#maxconcurrentthreads)).
+  `MaxConcurrentThreads` is 500 at most by default ([threads](threads.md#maxconcurrentthreads)), and on .NET 10 the
+  mapping of an application with `ThreadPool` fails ([threads](threads.md#a-32-bit-host-on-net-10)).
 - **Not covered:** Windows Server Core and Windows containers; whether the "ASP.NET 4.8" Windows feature must be on;
   32-bit and ARM64 hosts. [Getting started](getting-started.md#what-you-need) lists what else is untested.
 
@@ -76,8 +77,10 @@ Copy the publish folder, whole, to the machine, and run `Host.exe` there.
   application's folder needs nothing added, and the library writes nothing there.
 - **Its version must be the library's.** Both come from the package, and the first mapping checks.
 - **Several applications in one host** share its process: one .NET Framework runtime, one thread pool
-  ([threads](threads.md#the-net-framework-thread-pool)), and one AppDomain created at a time, so that one
-  application's slow start delays the next ([mapping](mapping.md#several-applications-and-their-order)).
+  ([threads](threads.md#the-net-framework-thread-pool)), and one AppDomain created at a time, so that one application's
+  slow start delays the next ([mapping](mapping.md#several-applications-and-their-order)). Those with `ThreadPool` run
+  their requests on the host's thread pool, the same one on .NET Framework, and .NET 10's on .NET 10: the minimum the
+  host gives it is for the pages that block in all of them ([threads](threads.md#the-thread-pools-minimum)).
 
 ## How `systemweb` gets there
 

@@ -8,8 +8,8 @@ a log provider first.
 | --- | --- | --- |
 | `Alethic.AspNetCore.SystemWeb.Applications` | applications and their AppDomains: starting, recycling, unloading and stopping | 101 to 136 |
 | `Alethic.AspNetCore.SystemWeb.Requests` | single requests: handing them to ASP.NET, reading their bodies, writing ASP.NET's responses, and the errors ASP.NET answers them with | 201 to 221 |
-| `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests | 301 to 304 |
-| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 449 |
+| `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests | 301 to 306 |
+| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 450 |
 
 The first three are the host side's.
 
@@ -100,7 +100,7 @@ This is [getting-started's host](getting-started.md#a-net-framework-48-host), wi
 
 ## The .NET Framework side's messages
 
-- **Event IDs and text.** Each line has an event ID of its own, from 401 to 449, and arrives as one value, `{Message}`,
+- **Event IDs and text.** Each line has an event ID of its own, from 401 to 450, and arrives as one value, `{Message}`,
   its placeholders filled in already: that is why they are lowercase below. A line about an application has that
   application's `{VirtualPath}`, `{PhysicalPath}` and `{AppId}` too, and the host's `{Token}` for the AppDomain it is
   about, as the host side's lines have them; a line about no application, `ready` say, has none of them.
@@ -155,8 +155,27 @@ backslash. A message that can come again and again says how often it is logged a
   without delay to {to} as it came up for {vp} at {pp}; it is back at {min} worker threads and {minIo} for I/O.` ASP.NET
   sets the pool's minimum as it creates an AppDomain, and the library has put back the higher one an application or the
   host had set.
+- **Information**, .NET Framework side (450): `As ASP.NET came up for {vp} at {pp}, the .NET Framework thread pool's
+  maximum went down to {most} worker threads; it may have {max} again, as an application's requests run on the pool.`
+  ASP.NET sets the pool's maximum to 100 per processor as it creates an AppDomain, and the library has put back the
+  higher one the pool had apart from ASP.NET. It does so on a .NET Framework host, once an application of the process
+  runs with `ThreadPool`, for as long as the process runs. A maximum that anything else sets while ASP.NET comes up, in
+  any AppDomain, counts as ASP.NET's: one that an application's `PreApplicationStartMethod` or `AppInitialize` sets,
+  say. See [threads](threads.md#the-thread-pools-maximum-on-net-framework).
 - **Information**, host side (102): `ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} (host {Token}) created in
   {Elapsed} ms.` The AppDomain serves from now on. It follows the `up for` line.
+- **Information**, host side (305): `The ASP.NET application for {VirtualPath} at {PhysicalPath} runs its requests on
+  dedicated threads, {Count} at most at once in an AppDomain.` With `Dedicated`, once per application, right after the
+  line above for the first of its AppDomains that ASP.NET initializes. `{Count}` is its `MaxConcurrentThreads`. See
+  [threads](threads.md#where-application-code-runs).
+- **Information**, host side (306): `The ASP.NET application for {VirtualPath} at {PhysicalPath} runs its requests on
+  {Pool}, {Count} at most at once in an AppDomain. The pool starts {MinThreads} worker threads without delay and has
+  {MaxThreads} at most, with {Processors} processors to run them on; a page that blocks holds one.` In place of the line
+  above, with `ThreadPool`. `{Pool}` is `.NET 10's thread pool` on .NET 10, and `the .NET Framework thread pool` on .NET
+  Framework; `{MinThreads}` and `{MaxThreads}` are that pool's, as they stand then: on a .NET Framework host, ASP.NET's
+  of the moment, one and 100 per processor, should another AppDomain be coming up just then. `{Processors}` is how many
+  processors the process may run on, as `MaxConcurrentThreads`' default counts them. See
+  [threads](threads.md#threadpool).
 - **Warning**, .NET Framework side (406): `The application in AppDomain {id} recycles as with OnChange, not Overlapped:
   its web.config turns on compilation's optimizeCompilations, with which a new AppDomain would get the code of the one
   still serving.` See [recycling](recycling.md#overlapped).
