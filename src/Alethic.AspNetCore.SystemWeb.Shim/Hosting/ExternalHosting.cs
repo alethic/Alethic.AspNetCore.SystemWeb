@@ -103,7 +103,8 @@ sealed class ExternalHosting : ApplicationHosting
 
     /// <summary>
     /// Has ASP.NET create the AppDomain. One that ASP.NET begins to unload as it is created, a change to bin say, is let go,
-    /// and the host may try again with a new one; what the rest fails in starts to unload before the exception goes on.
+    /// and the host may try again with a new one, also when it has unloaded before <c>CreateObject</c> could return; what
+    /// the rest fails in starts to unload before the exception goes on.
     /// </summary>
     int CreateAppDomain(HostingContext context, Func<int> next)
     {
@@ -122,9 +123,12 @@ sealed class ExternalHosting : ApplicationHosting
             domain = Registered(context.AppId);
             result = domain != null ? next() : NativeBridgeTable.Abandoned;
         }
-        catch (AppDomainUnloadedException) when (runtime != null && !attaching)
+        catch (AppDomainUnloadedException) when (!attaching)
         {
-            // unloaded since, which it began to as it was created
+            // unloaded since, which it began to as it was created; or before CreateObject could return, which then throws
+            // this: start-up code that went on after HttpRuntime.UnloadAppDomain(), say, until ASP.NET's unload aborted it.
+            // Then there is no ISAPIRuntime to release, and ApplicationManager's table has the AppDomain only as one
+            // unloaded, if at all, which CreateObject replaces
             result = NativeBridgeTable.Abandoned;
         }
         catch
@@ -142,7 +146,8 @@ sealed class ExternalHosting : ApplicationHosting
         // only now that the NativeHost is registered: the AppDomain keeps a registered object, where the ISAPIRuntime gone
         // first would have left it none, and ASP.NET unloads an AppDomain once its last one goes. Which is what is wanted of
         // one let go: it goes, and the next attempt waits for it to, should it still be in ApplicationManager's table
-        Release(runtime, context);
+        if (runtime != null)
+            Release(runtime, context);
 
         if (result == NativeBridgeTable.Abandoned)
         {

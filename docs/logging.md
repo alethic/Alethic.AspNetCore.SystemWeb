@@ -210,8 +210,10 @@ backslash. A message that can come again and again says how often it is logged a
   created {Count} times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change
   its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?`
 - **Information**, .NET Framework side (415): `The ASP.NET AppDomain for {vp} at {pp} began to unload while it was
-  created, and was let go.` It began to unload as it came up, after a change to the application's files, say. Another
-  attempt follows.
+  created, and was let go.` It began to unload as it came up, after a change to the application's files, say, or as
+  its start-up code asked. Another attempt follows. If it unloaded before ASP.NET had initialized it, ASP.NET also
+  reports it in the Windows Application event log, as the Error 1325 `Failed to initialize the AppDomain`, with an
+  `AppDomainUnloadedException`.
 - **Information**, host side (109): `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still
   registered under app ID {AppId}; waiting up to {Seconds} s for it to go.`
 - **Warning**, host side (110): `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered

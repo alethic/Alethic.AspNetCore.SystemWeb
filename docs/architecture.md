@@ -103,15 +103,22 @@ AppDomain out of the table, its private `_removedFromAppManager`, under the lock
 at once if it has. If it has not, the pass is yet to come and will find the `NativeHost`, however long ASP.NET first
 waits out file changes (see Recycling). `CreateHost` also stops the `NativeHost` if the table no longer has the
 AppDomain, for the case the record cannot be read. An AppDomain that has begun to leave before the `NativeHost`
-attaches is let go, and `CreateHost` tells the host so: if it is out of the table by the time `CreateObject` returns,
-before the library is even loaded into it, or else if the record says so.
+attaches is let go, and `CreateHost` tells the host so: if it has unloaded before `CreateObject` could return, which
+then throws `AppDomainUnloadedException`; if it is out of the table by the time `CreateObject` returns, before the
+library is even loaded into it; or else if the record says so.
 
 The table cannot tell in one case. ApplicationManager holds its lock for the app ID while `HostingEnvironment.Initialize`
 runs the application's start-up code, its `PreApplicationStartMethod`s and App_Code's `AppInitialize`, and records the
 AppDomain only after that. Start-up code that shuts the AppDomain down on the same thread, with
 `HttpRuntime.UnloadAppDomain()` say, has ASP.NET take it out of the table before it is there; `CreateObject` then puts it
 there, and nothing takes it out again until it unloads. HostingEnvironment's record says it is going, and it is let go;
-the next attempt waits for it to unload (see Recycling).
+the next attempt waits for it to unload (see Recycling). ASP.NET unloads it a third of a second or so later, from .NET
+Framework's thread pool, and if `CreateObject` has not returned by then, it throws `AppDomainUnloadedException`.
+Start-up code that goes on after asking can hold it up that long, as can compiling App_Code and Global.asax, which
+`Initialize` does after the `PreApplicationStartMethod`s, or a busy machine. The table then has the AppDomain only as
+one unloaded, if at all, which the next `CreateObject` replaces; it is let go all the same, and the next attempt
+needn't wait. If it unloaded before `Initialize` returned, ASP.NET also reports it in the Windows Application event
+log, as an AppDomain that failed to initialize.
 
 The `ISAPIRuntime` has then done its part. Its `Stop` calls `AppDomainRestart` in `webengine4.dll`, which belongs to
 IIS, so it is unregistered before ASP.NET would stop it: once the `NativeHost` is registered, as ASP.NET unloads an
@@ -930,6 +937,12 @@ These come from the spikes that led here.
   app ID meanwhile, the table hands back the dying AppDomain, and ASP.NET answers what reaches it with 503 "Server Too
   Busy". HostingEnvironment's own record, `_removedFromAppManager`, is right, so the library asks the AppDomain itself
   whether it is going, not only the table.
+- **An AppDomain can unload before `CreateObject` returns**, which then throws `AppDomainUnloadedException`. ASP.NET
+  unloads one whose start-up code asks for a restart, on the thread creating it, a third of a second or so later, by
+  when `CreateObject` has usually returned: not if the start-up code goes on after asking, if App_Code and Global.asax
+  compile after a `PreApplicationStartMethod` asked, or on a busy machine. The library took that for a failed attempt:
+  the request that tried got 500 and the rest 503 for 5 seconds, or at startup, with `StartImmediately`, `MapSystemWeb`
+  failed. Now it lets that AppDomain go, and tries again, as after any that began to unload as it was created.
 - **An ASP.NET AppDomain looks for assemblies by name only in the GAC, `bin` and its codegen folder**: its
   `PrivateBinPathProbe` keeps out even the application's folder. That is why the library once copied itself into `bin`,
   and why `CreateObject` now creates the AppDomain around an `ISAPIRuntime`, from the GAC. An `ISAPIRuntime` left
