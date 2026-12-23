@@ -193,7 +193,10 @@ backslash. A message that can come again and again says how often it is logged a
 - **Error**, .NET Framework side (412): `ASP.NET could not initialize the application in AppDomain {id} (host {token}).`
   Its exception is ASP.NET's own error: a compile error in `App_Code`, say, or a `web.config` that doesn't parse.
 - **Error**, .NET Framework side (413): `Creating the ASP.NET AppDomain for {vp} at {pp} failed.` Its exception is the
-  reason.
+  reason: ASP.NET's own, or an application value that the new AppDomain couldn't take, whose exception says `The
+  application value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}` or `The application value
+  "{name}" can't be given: the AppDomain has data of that name already, …`. See
+  [values from the host](values.md#when-a-value-cant-cross).
 - **Error**, .NET Framework side (449): `The ASP.NET AppDomain for {vp} at {pp} (host {token}) is in partial trust,
   which isn't supported: it refuses the library.` Its exception is the refusal: a `SecurityException`, or, in the legacy
   CAS model, a `FileLoadException` from a `PolicyException`. The host's Error that follows, 104 or 105, has a

@@ -95,6 +95,30 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     public bool HasLeftTable() => HostingInternals.HasLeftAppManagerTable() == true;
 
     /// <summary>
+    /// Publishes the application's values as this AppDomain's data, from the block at <paramref name="values"/>, which the
+    /// host keeps for the length of the call: what came through BinaryFormatter deserialized here, where its type loads from
+    /// the application's bin. All or none: throws, having published nothing, for a value it can't deserialize, or a name
+    /// the AppDomain has data under already, which the start-up code that ASP.NET ran as it created the AppDomain may have
+    /// set. Called before <see cref="Attach"/>, after which requests may come.
+    /// </summary>
+    public void PublishValues(long values, int length)
+    {
+        var offset = 0;
+        NativeValueReader.Read((byte*)values, ref offset, length, out var names, out var read);
+        if (offset != length)
+            throw new InvalidOperationException($"The block of application values is {length} bytes long, but its values end at {offset}.");
+
+        NativeValueReader.Deserialize("application value", names, read);
+        var domain = AppDomain.CurrentDomain;
+        foreach (var name in names)
+            if (domain.GetData(name) != null)
+                throw new InvalidOperationException($"The application value \"{name}\" can't be given: the AppDomain has data of that name already, which the application's start-up code may have set.");
+
+        for (var i = 0; i < names.Length; i++)
+            domain.SetData(names[i], read[i]);
+    }
+
+    /// <summary>
     /// Leaves it to ASP.NET what a change to the application's files does: see <see cref="FileChanges"/>. Called before
     /// <see cref="Attach"/>, after which requests may come.
     /// </summary>

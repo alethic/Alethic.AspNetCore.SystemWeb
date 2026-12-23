@@ -87,6 +87,16 @@ the AppDomain an `AssemblyResolve` handler for the library. Remoting's calls on 
 through the object itself and need none, but anything else that looks the library up by name, the application's own
 reflection say, finds it there.
 
+Then the application's values, if it has any, become the AppDomain's data. `CreateHost` is given them as a block in the
+encoding of a request's values (see A request), which the host wrote once, at the mapping, and keeps for the length of
+the call. The `PublishValues` step, after `EnterAppDomain`, has the `NativeHost` read the block in the new AppDomain,
+where what came through BinaryFormatter is deserialized and its types load from the application's `bin`, and set each
+value with `AppDomain.SetData`: all of them, or, if one fails, none, and the creation fails. ASP.NET has run the
+application's start-up code by then, its `PreApplicationStartMethod`s and App_Code's `AppInitialize`, which see none of
+them; `Application_Start` runs with the first request, and sees them all. A name that the start-up code has set is
+refused rather than overwritten, as a name of ASP.NET's or the .NET Framework's own is at the mapping
+(`ApplicationValueNames`).
+
 The `NativeHost` then publishes `ProcessRequest`, `WarmUp` and `Release`. Those are function pointers made from
 delegates created *in that AppDomain*, and in .NET Framework such a pointer belongs to its delegate's AppDomain, so
 calling it lands straight inside ASP.NET's AppDomain. The `NativeHost` takes no remoting lease, so remoting holds it,
@@ -144,7 +154,7 @@ that sets each apart:
 
 | `HostingMode` | Steps |
 | --- | --- |
-| `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `KeepLimitsOfThreads`, `CreateAppDomain`, `EnterAppDomain`, `HeedFileChanges`, `Attach` |
+| `External` | `RequireFreeAppId`, `OneAtATime`, `RequireFreeAppId`, `KeepLimitsOfThreads`, `CreateAppDomain`, `EnterAppDomain`, `PublishValues`, `HeedFileChanges`, `Attach` |
 | `ExternalUnwatched` | the same, with `IgnoreFileChanges` for `HeedFileChanges` |
 | `ExternalOverlapped` | the same, with `AskBeforeUnloading` for `HeedFileChanges` |
 

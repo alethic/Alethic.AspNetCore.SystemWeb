@@ -121,7 +121,7 @@ Each request reaches the application at its own root, as from a proxy. The host'
 
 A mapping makes the options of its application, and runs `configure` on them once. Set them there, and only there:
 what changes them later, through an object kept from `configure` say, has no defined effect. The lists and the
-dictionary can't be replaced, only changed in place: `Clear()` them, `Add` to them, or `Remove` from them in
+dictionaries can't be replaced, only changed in place: `Clear()` them, `Add` to them, or `Remove` from them in
 `configure`.
 
 ### `PhysicalPath`
@@ -237,6 +237,29 @@ starts the stop and doesn't wait for it. See [starting and stopping](starting-an
 
 **Never checked.**
 
+### `ApplicationValues`
+
+`IDictionary<string, object?>`, get-only: change it in place, in `configure`, with its indexer, `Add`, `Remove` or
+`Clear()`. Defaults to empty.
+
+Values from the host for the application, which it finds in each of its AppDomains' data, with
+`AppDomain.CurrentDomain.GetData(name)`, from `Application_Start` on: the library publishes them as it creates each
+AppDomain, before any request, a warm-up's included. A `PreApplicationStartMethod`, or `AppInitialize` in `App_Code`,
+runs before then, and doesn't see them. A `null` value publishes nothing. Each AppDomain gets its own copies, as for
+[`RequestValues`](#requestvalues), but BinaryFormatter serializes a value once, at the mapping. The mapping copies the
+dictionary: what changes it later does nothing. Names are compared ordinally. See
+[values from the host](values.md#application-values).
+
+**Checked** at the mapping, with `ArgumentException`: an empty name; a name that ASP.NET or the .NET Framework uses for
+an AppDomain's data, which is `APPBASE`, `APP_CONFIG_FILE`, `APP_CONFIG_BLOB`, `APP_NAME`, `BINPATH_PROBE_ONLY`,
+`CACHE_BASE`, `CODE_DOWNLOAD_DISABLED`, `DEV_PATH`, `DISALLOW_APP`, `DISALLOW_APP_BASE_PROBING`,
+`DISALLOW_APP_REDIRECTS`, `DYNAMIC_BASE`, `FORCE_CACHE_INSTALL`, `LICENSE_FILE`, `PRIVATE_BINPATH`,
+`SHADOW_COPY_DIRS`, `TargetFrameworkName`, `IgnoreSystemPolicy`, `APP_CONTEXT_BASE_DIRECTORY`, `DataDirectory`,
+`ASPNET_TARGETFRAMEWORK`, `REGEX_DEFAULT_MATCH_TIMEOUT`, `ALLOW_LOCALDB_IN_PARTIAL_TRUST`, `ASP.NET Domain Trace`,
+`ConfigurationBuilders.IgnoreLoadFailure`, `System.Data.DataSetDefaultAllowedTypes`, or any that begins with `.` or
+`AppContext.`; and a value that can't cross, as for `RequestValues`. As each AppDomain is created: a value that it can't
+deserialize, or a name that the application's start-up code has given data of its own, fails the creation.
+
 ### `RequestValues`
 
 `IDictionary<string, Func<HttpContext, object?>>`, get-only: change it in place, in `configure`, with its indexer, `Add`,
@@ -321,16 +344,23 @@ The rest come from a mapping, or from the first mapping of a registered applicat
 14. **`ArgumentException`**, for `options`: `A request value for the classic ASP.NET application at {VirtualPath} has an
     empty name.`, or `The request value "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a
     function, which may return null for a request without the value.`
-15. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
-16. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
+15. **`ArgumentException`**, for `options`: `An application value for the classic ASP.NET application at {VirtualPath}
+    has an empty name.`, or `The application value "{name}" for the classic ASP.NET application at {VirtualPath} can't
+    be given: ASP.NET or the .NET Framework uses that name for an AppDomain's data.`, or `The application value "{name}"
+    for the classic ASP.NET application at {VirtualPath} can't cross into ASP.NET's AppDomain: BinaryFormatter can't
+    serialize its {type}.`, with BinaryFormatter's exception inside, or, on .NET 10 without BinaryFormatter, `The
+    application value "{name}" for the classic ASP.NET application at {VirtualPath} is a {type}, which crosses into
+    ASP.NET's AppDomain only through BinaryFormatter. …`: see [values from the host](values.md#when-a-value-cant-cross).
+16. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
+17. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
     is the folder's full path, ending in a backslash. A relative path is resolved against the process's current
     directory: see [`PhysicalPath`](#physicalpath).
-17. **`ArgumentOutOfRangeException`**, for `options`: `Not a way for an application to recycle.`
-18. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
+18. **`ArgumentOutOfRangeException`**, for `options`: `Not a way for an application to recycle.`
+19. **`ArgumentException`**, for `WarmUpUrls`, under `Overlapped` only: `The classic ASP.NET application at
     {VirtualPath} can't warm up with a URL that names a user: its requests carry no credentials.`, or `The classic
     ASP.NET application at {VirtualPath} can't warm up with {url}: that is neither a path, which starts with '/', nor
     an http or https URL of the application's, or is below one of its HiddenSegments.`
-19. **`InvalidOperationException`**, for an application with `ThreadPool` when the server is Kestrel and runs a
+20. **`InvalidOperationException`**, for an application with `ThreadPool` when the server is Kestrel and runs a
     request's code on the thread that read it. On .NET Framework, with `ApplicationSchedulingMode.Inline`: `The ASP.NET
     application for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's ApplicationSchedulingMode is
     Inline: its pages would run on Kestrel's I/O threads, and one that waits for its client to take what it writes would
@@ -341,27 +371,28 @@ The rest come from a mapping, or from the first mapping of a registered applicat
     threads that read their requests, and one that waits for more of its request's body would wait for the thread it
     holds. Leave UnsafePreferInlineScheduling off, or the application's Threads at Dedicated.` A server of another kind,
     or one that wraps Kestrel, isn't checked.
-20. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
+21. **`FileNotFoundException`**, at the first mapping of the process: `Alethic.AspNetCore.SystemWeb.Shim.dll is not in
     a systemweb folder beside the application; looked in {folders}. Building or publishing an application that
     references the Alethic.AspNetCore.SystemWeb package puts it there; an application deployed by hand needs its
     systemweb folder too.`
-21. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
+22. **`InvalidOperationException`**, at the same: `{file} is version {actual}, but this Alethic.AspNetCore.SystemWeb.dll
     is version {expected}. Both come from the same package; redeploy the application's systemweb folder.`
-22. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
+23. **`InvalidOperationException`**, on .NET 10: `This process runs with CET hardware shadow stacks, which the .NET
     Framework runtime that Alethic.AspNetCore.SystemWeb loads is not compatible with. Set <CetCompat>false</CetCompat>
     in the application's project file. The Alethic.AspNetCore.SystemWeb package does this by default; something has
     set it back.`
-23. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
+24. **`InvalidOperationException`**, on .NET 10: `{what} failed: 0x{hr}`, where `{what}` names the call that failed to
     load or start the .NET Framework runtime. The machine needs .NET Framework 4.8: see
     [getting started](getting-started.md#what-you-need).
-24. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
+25. **`InvalidOperationException`**: `Starting the System.Web bridge failed: 0x{hr}.` The .NET Framework side could not
     start. Its error, `Bootstrap failed.`, with the reason as the entry's exception, is in the log, or on standard error.
-25. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
-    {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason.
-26. **`NotSupportedException`**, with `StartImmediately`: `The ASP.NET application for {VirtualPath} at {PhysicalPath}
+26. **`InvalidOperationException`**, with `StartImmediately`: `Creating the ASP.NET AppDomain for {VirtualPath} at
+    {PhysicalPath} failed: 0x{hr}. The log has the details.` The log has the reason: an application value that the
+    AppDomain couldn't deserialize, say.
+27. **`NotSupportedException`**, with `StartImmediately`: `The ASP.NET application for {VirtualPath} at {PhysicalPath}
     is in partial trust, which isn't supported: its AppDomain refuses the library. Its trust level must be Full.` See
     [web.config settings](web-config.md#trust).
-27. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
+28. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
     {VirtualPath} at {PhysicalPath}. The log has the details.` The log has ASP.NET's own error: code in `App_Code` that
     doesn't compile, say, or a `web.config` that doesn't parse.
 

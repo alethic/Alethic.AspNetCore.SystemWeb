@@ -44,11 +44,20 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
    `The ASP.NET application for {VirtualPath} can't have its Threads at ThreadPool in a 32-bit process: .NET Framework
    commits all the stack of a .NET 10 thread that enters it, 1.5 MB, and some 550 of them take all the address space.
    Leave its Threads at Dedicated, whose threads have half a megabyte, or run the host as a 64-bit process.`
-9. **`RequestValues`.** An empty name, or a name without a function, an `ArgumentException`:
+9. **The host's values** ([Values from the host](values.md)), each with an `ArgumentException`:
+   - in `RequestValues`, an empty name, or a name without a function:
 
-   `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
-   "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null for
-   a request without the value.`
+     `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
+     "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null
+     for a request without the value.`
+   - in `ApplicationValues`, an empty name, or one that ASP.NET or the .NET Framework uses for an AppDomain's data:
+
+     `An application value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The
+     application value "{name}" for the classic ASP.NET application at {VirtualPath} can't be given: ASP.NET or the .NET
+     Framework uses that name for an AppDomain's data.`
+   - in `ApplicationValues`, a value that can't cross, which BinaryFormatter can't serialize, or needs it on a .NET 10
+     host that hasn't turned it on: `The application value "{name}" for the classic ASP.NET application at
+     {VirtualPath} …`, which says why ([When a value can't cross](values.md#when-a-value-cant-cross)).
 10. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
     `The application's folder {PhysicalPath} does not exist.`
 11. **`Recycling`:**

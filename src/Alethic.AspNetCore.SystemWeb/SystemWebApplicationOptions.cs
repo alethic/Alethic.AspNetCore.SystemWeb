@@ -143,6 +143,17 @@ public sealed class SystemWebApplicationOptions
     public TimeSpan ShutdownTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// Values for the application, which it finds with <c>AppDomain.CurrentDomain.GetData</c> under their names, in each of
+    /// its AppDomains, from <c>Application_Start</c> on; not in <c>PreApplicationStartMethod</c> or <c>AppInitialize</c>
+    /// code, which ASP.NET runs before they are published. A <c>null</c> value gives nothing. Each AppDomain gets its own
+    /// copy of each, made as for <see cref="RequestValues"/>, from the values as they were when the application was mapped:
+    /// the mapping copies the dictionary. It refuses with <see cref="ArgumentException"/> an empty name, a name that ASP.NET
+    /// or the .NET Framework uses for an AppDomain's data, and a value that can't cross. A name the new AppDomain has data
+    /// under already, which its start-up code may have set, fails its creation, as does a value whose type it can't load.
+    /// </summary>
+    public IDictionary<string, object?> ApplicationValues { get; } = new Dictionary<string, object?>();
+
+    /// <summary>
     /// Values for each request, which the application finds in <c>HttpContext.Current.Items</c> under their names: for
     /// each name, a function of the host's <see cref="HttpContext"/> that gives the request's value, or <c>null</c> for none.
     /// They run once a request, in the mapping's middleware, before the request's body is read; not for a request the

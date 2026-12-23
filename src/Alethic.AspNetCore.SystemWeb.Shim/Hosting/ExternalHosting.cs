@@ -56,6 +56,7 @@ sealed class ExternalHosting : ApplicationHosting
             yield return KeepLimitsOfThreads;
             yield return CreateAppDomain;
             yield return EnterAppDomain;
+            yield return PublishValues;
 
             // up to here a change has ASP.NET start over with another AppDomain, as one that came up half on the old
             // files and half on the new would otherwise stay that way
