@@ -406,10 +406,19 @@ pool).
 
 A dedicated thread is there at once. One with nothing to run waits 20 seconds for something, and the last to begin
 waiting goes first, so there are about as many as the last while has needed. They are the process's, for all its
-applications. What runs on one has the execution context of whoever asked for that: so a page runs as whom the host
-impersonates, though what that context has in an `AsyncLocal` or in the logical call context stays in the host's
-AppDomain. Only an application starts in no context, as it is not to start as the user whose request happens to be the
-first.
+applications. What runs on one has the execution context of whoever asked for that, and so impersonates whom the host
+impersonates. What that context holds stays on the host's side: an `AsyncLocal`, the logical call context, and the
+record of whom the thread impersonates, which is what an execution context flows. The call into the application's
+AppDomain keeps only the thread's token. So a page runs as whom the host impersonates on that thread, but a task it
+starts, or what it does after an `await` that goes on on another thread, runs as the host, unless .NET Framework's
+`alwaysFlowImpersonationPolicy` has the token itself flow. For an application with `<identity impersonate="true"/>`,
+ASP.NET impersonates the request's account in the host's place on each thread it enters (tested on the request's thread
+alone, and without middleware that impersonates). Only an application and an overlapped application's recycle start in
+no context: the application, as it is not to start as the user whose request happens to be the first, and the recycle,
+which warms the next AppDomain up, as under that policy it would otherwise do so as whom the page that unloaded the last
+impersonated. The recycle's thread starts in none, as every dedicated thread does
+(`ApplicationThreads.StartInNoContext`): tried under the policy without that, in both thread modes, the next AppDomain
+warmed up as that account.
 
 How many requests may hold a thread at once is counted for each AppDomain (`HostSlot.TakeThreadAsync`), up to
 `MaxConcurrentThreads`. The other requests wait without a thread, and if the AppDomain begins to unload before it is

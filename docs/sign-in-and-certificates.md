@@ -178,9 +178,9 @@ On .NET 10, put the same `options` block in `builder.WebHost.UseHttpSys(options 
 </configuration>
 ```
 
-With this `web.config`, everyone must sign in, and the application's code runs as the user who did. `Windows` is
-ASP.NET's default authentication mode, so the application has the account as its `User` without the `<authentication>`
-element too.
+With this `web.config`, everyone must sign in, and the application's code runs as the user who did, though not in a task
+that a page starts ([threads](threads.md#whose-context-a-page-runs-in)). `Windows` is ASP.NET's default authentication
+mode, so the application has the account as its `User` without the `<authentication>` element too.
 
 | What | Signed in | Nobody signed in |
 | --- | --- | --- |
@@ -188,7 +188,7 @@ element too.
 | `LOGON_USER`, `AUTH_USER`, `REMOTE_USER` | the account, as `DOMAIN\user` | empty |
 | `AUTH_TYPE` | `Negotiate` or `NTLM`, as the browser signed in; a Kerberos sign-in shows as `Negotiate`. On Kestrel, see below | empty |
 | `Request.LogonUserIdentity` | the account | the host process's account, not authenticated |
-| The thread's account, without impersonation | the host's account | the host's account |
+| The thread's account, without impersonation by the application or the host's middleware | the host's account | the host's account |
 | The thread's account, with `<identity impersonate="true"/>` | the account | the host's account |
 
 - **Under forms authentication,** `AUTH_TYPE` is `Forms`, and `AUTH_USER` and `REMOTE_USER` are the forms user's name.
@@ -219,7 +219,9 @@ element too.
   body.
 - **Impersonating a signed-in user** needs the host's account to hold the right "Impersonate a client after
   authentication". Services' accounts and administrators have it.
-- **Middleware that impersonates**, with `WindowsIdentity.RunImpersonatedAsync`, has the page run as that account: see
+- **Middleware that impersonates**, with `WindowsIdentity.RunImpersonatedAsync` on .NET 10 or
+  `WindowsIdentity.Impersonate` on .NET Framework, has the page run as that account on its request's thread, though by
+  default not in a task the page starts, nor after an `await` that goes on on another thread: see
   [threads](threads.md#whose-context-a-page-runs-in).
 
 To turn the file permission check off:
