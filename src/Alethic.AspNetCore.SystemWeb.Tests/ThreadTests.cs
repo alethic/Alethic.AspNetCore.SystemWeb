@@ -70,6 +70,82 @@ public sealed class ThreadTests
     }
 
     /// <summary>
+    /// ASP.NET puts back a culture that a page sets, but not one that the application's <c>Init</c> sets as ASP.NET makes it
+    /// an <c>HttpApplication</c> for a request. Under IIS the thread pool resets it; here the call puts it back, and the
+    /// thread's comparison before and after the call would see it otherwise, on .NET 10 by Windows' locale for the thread.
+    /// </summary>
+    [Fact]
+    public async Task CultureThatTheApplicationsInitSetsStaysWithItsRequest()
+    {
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            File.WriteAllText(Path.Combine(site, "Global.asax"), """
+                <%@ Application Language="C#" %>
+                <script runat="server">
+                    public override void Init()
+                    {
+                        base.Init();
+                        System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo("fo-FO");
+                        System.Threading.Thread.CurrentThread.CurrentUICulture = new System.Globalization.CultureInfo("fo-FO");
+                    }
+                </script>
+                """);
+            app.MapSystemWeb("/", site);
+        });
+
+        // the first makes the HttpApplication that the others, one after the other, have again
+        var first = await host.Client.GetStringAsync("/Thread.ashx");
+        Assert.EndsWith(", fo-FO", Lines.Get(first, "state"));
+        await CheckLaterRequestsAsync(host, first, text => Assert.DoesNotContain("fo-FO", Lines.Get(text, "state")));
+    }
+
+    /// <summary>
+    /// A thread with no culture of its own has its AppDomain's default, which an application may set as it starts. ASP.NET has
+    /// the thread that runs <c>Application_Start</c> keep the culture it had before, as it puts back the culture it read; the
+    /// call puts back none, so that the thread has the default again for the next request.
+    /// </summary>
+    [Fact]
+    public async Task DefaultCultureThatTheApplicationSetsIsTheNextRequestsOnEveryThread()
+    {
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            File.WriteAllText(Path.Combine(site, "Global.asax"), """
+                <%@ Application Language="C#" %>
+                <script runat="server">
+                    void Application_Start()
+                    {
+                        System.Globalization.CultureInfo.DefaultThreadCurrentCulture = new System.Globalization.CultureInfo("fo-FO");
+                    }
+                </script>
+                """);
+            app.MapSystemWeb("/", site);
+        });
+
+        var first = await host.Client.GetStringAsync("/Thread.ashx");
+        Assert.DoesNotContain("fo-FO", Lines.Get(first, "state"));
+        await CheckLaterRequestsAsync(host, first, text => Assert.EndsWith(", fo-FO", Lines.Get(text, "state")));
+    }
+
+    /// <summary>
+    /// Has <paramref name="check"/> look at the answers to requests for <c>/Thread.ashx</c> one after the other, five at least
+    /// and until one comes from the thread <paramref name="first"/> came from, as most do: what a request leaves of its thread
+    /// shows in the next one there.
+    /// </summary>
+    static async Task CheckLaterRequestsAsync(SiteHost host, string first, Action<string> check)
+    {
+        var thread = Lines.Get(first, "thread");
+        var same = false;
+        for (var i = 0; i < 100 && (i < 5 || !same); i++)
+        {
+            var text = await host.Client.GetStringAsync("/Thread.ashx");
+            check(text);
+            same |= Lines.Get(text, "thread") == thread;
+        }
+
+        Assert.True(same, "No later request ran on the first one's thread.");
+    }
+
+    /// <summary>
     /// Start-up code changes nothing for good either, on one of those threads or, as the pipeline is built, on the host's own.
     /// </summary>
     [Theory]

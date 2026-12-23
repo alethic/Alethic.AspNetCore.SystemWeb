@@ -432,7 +432,24 @@ hung, 12,000 clients that each sent 50 KB and gave up left more than a gigabyte 
 An application can change the thread it runs on, for whatever runs there next. Under IIS the thread is put back; here
 the entry points of the .NET Framework side do that (`ApplicationThread`). A thread's name, for one, can be set only
 once. And after a page that impersonates a user and forgets to undo it, the next request would run as that user. ASP.NET
-itself sees to the culture and the principal.
+itself puts back a principal and a culture that a page sets, though the culture as the one it read: so a thread with no
+culture of its own, which has its AppDomain's default (`CultureInfo.DefaultThreadCurrentCulture`, or else the user's),
+keeps the default of that moment from then on, whatever the default becomes. That happens to the thread that runs
+`Application_Start`, which may set the default. ASP.NET doesn't put back a culture that the application's `Init` sets,
+as ASP.NET makes it an `HttpApplication`; and where the thread had no `SynchronizationContext`, ASP.NET leaves a plain
+one for the rest of the call, which `AsyncOperationManager` puts there as ASP.NET saves the thread's: it lives in the
+call's `ExecutionContext`, which the runtime discards as a call into the application's AppDomain returns. So those are
+put back too: the thread's own cultures, none included, which the setter can't put back, Windows' locale for the thread,
+which setting a culture sets as well, and the `SynchronizationContext`.
+
+The tests compare the thread before and after every call that hands ASP.NET a request (`ThreadSnapshot`): what Windows
+keeps of it, and what the caller's runtime does, which on .NET Framework is ASP.NET's too. The host logs at Error what a
+call left changed, and the test whose host it is fails. A call that crosses into another AppDomain shows no change to
+what the `ExecutionContext` holds, as the runtime puts that back as it returns, so the comparison doesn't see the plain
+`SynchronizationContext`; and on a .NET 10 host it sees only .NET 10's view of the thread, though a culture that .NET
+Framework's code sets shows in Windows' locale for it. The call that starts an application isn't compared, as reading
+`Thread.CurrentPrincipal` there could change what its start-up code sees: a test checks the thread's name, priority and
+background flag after that code instead.
 
 Some applications even abort the thread, to end a response as ASP.NET's own `Response.End()` does. ASP.NET cancels only
 its own aborts. Any other goes on at the end of each `catch`, however much that catches: it would leave the entry point

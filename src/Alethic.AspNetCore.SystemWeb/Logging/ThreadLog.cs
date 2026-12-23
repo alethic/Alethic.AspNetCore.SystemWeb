@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 namespace Alethic.AspNetCore.SystemWeb.Logging;
 
 /// <summary>
-/// The host's messages about the threads that run applications. Event IDs 300 to 399. None throws.
+/// The host's messages about the threads that run applications. Event IDs 300 to 399, 399 for the tests alone. None throws.
 /// </summary>
 sealed partial class ThreadLog
 {
@@ -31,5 +31,12 @@ sealed partial class ThreadLog
 
     [LoggerMessage(304, LogLevel.Debug, "One of the threads that run ASP.NET's requests ended by {Cause}, which came after its last call into ASP.NET had returned; nothing it was given is lost.")]
     public partial void ThreadEnded(string cause);
+
+    /// <summary>
+    /// For the tests alone, which have every call that hands ASP.NET a request compared: see
+    /// <see cref="Interop.ThreadSnapshot.CompareEveryCall"/>.
+    /// </summary>
+    [LoggerMessage(399, LogLevel.Error, "The call into the ASP.NET application for {VirtualPath} with the request to {Path} left its thread changed: {Changes}.")]
+    public partial void ThreadChanged(string virtualPath, string path, string changes);
 
 }

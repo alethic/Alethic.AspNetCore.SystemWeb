@@ -257,6 +257,24 @@ public sealed class WarmUpTests : OverlappedTests
         Assert.StartsWith("It answered http://localhost/ with 500.", failure);
     }
 
+    /// <summary>
+    /// What the suite has compared of the thread before and after each call: a call that leaves it changed is an error, which
+    /// fails the test whose host it is. The thread's context comes back as the thread's work ends, and the context that the
+    /// work was given, from a task of the pool's here, has no synchronization context.
+    /// </summary>
+    [Fact]
+    public async Task CallThatLeavesItsThreadChangedIsAnError()
+    {
+        Assert.Null(await Task.Run(() => WarmUpAsync((_, id) =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+            End(id, 200);
+            return 1;
+        })));
+
+        Assert.Equal(1, CountLogged("Error Alethic.AspNetCore.SystemWeb.Threads: The call into the ASP.NET application for / with the request to / left its thread changed: synchronization context: none -> System.Threading.SynchronizationContext."));
+    }
+
 #if !NET
 
     /// <summary>
