@@ -21,9 +21,10 @@ namespace Alethic.AspNetCore.SystemWeb.Interop;
 /// many of them the headers have; each string as <c>int</c> length in chars then UTF-16 chars (method, path, query string,
 /// raw URL, protocol, local address, remote address, then header name and value pairs, then those of server variables);
 /// <c>int</c> local port, remote port and is-HTTPS; <c>long</c> handle to the access token of the Windows account that
-/// signed in, 0 if none did; <c>int</c> length of the client's certificate, -1 for none, then that; <c>int</c> length of
-/// the first part of the body, -1 for a request without one; <c>int</c> whether that is all of it; <c>long</c> length of it
-/// all, -1 if not known; then that first part.
+/// signed in, 0 if none did; <c>int</c> length of the client's certificate, -1 for none, then that; the request's values,
+/// a block in the layout <see cref="NativeValueKind"/> describes, its count 0 for none; <c>int</c> length of the first part
+/// of the body, -1 for a request without one; <c>int</c> whether that is all of it; <c>long</c> length of it all, -1 if not
+/// known; then that first part.
 /// </summary>
 /// <remarks>
 /// The handle is the host's own, which the .NET Framework side duplicates before the call returns that hands it the request.
@@ -54,7 +55,8 @@ static class RequestWriter
     /// The path the browser has the application at, canonical and escaped, for a request to give it as a proxy would, with
     /// <see cref="ForwardedHeaders"/> of the host's own; or <c>null</c> for one to give it with the headers it came with.
     /// </param>
-    public static (byte[] Buffer, int Length, SafeHandle? Token) Write(HttpContext context, string path, RequestBody? body, string? rawUrl = null, string? prefix = null)
+    /// <param name="values">The request's values, as <see cref="ValueWriter"/> wrote them, or <c>null</c> for none.</param>
+    public static (byte[] Buffer, int Length, SafeHandle? Token) Write(HttpContext context, string path, RequestBody? body, string? rawUrl = null, string? prefix = null, byte[]? values = null)
     {
         var user = GetUser(context);
         var token = user?.AccessToken;
@@ -62,7 +64,7 @@ static class RequestWriter
         token?.DangerousAddRef(ref held);
         try
         {
-            var (buffer, length) = LayOut(context, path, body, rawUrl, prefix, user, held ? token!.DangerousGetHandle().ToInt64() : 0);
+            var (buffer, length) = LayOut(context, path, body, rawUrl, prefix, values, user, held ? token!.DangerousGetHandle().ToInt64() : 0);
             return (buffer, length, held ? token : null);
         }
         catch
@@ -77,7 +79,7 @@ static class RequestWriter
     /// <summary>
     /// Writes the request as <see cref="Write"/> does, with <paramref name="token"/> as the handle to the account's token.
     /// </summary>
-    static (byte[] Buffer, int Length) LayOut(HttpContext context, string path, RequestBody? body, string? rawUrl, string? prefix, WindowsIdentity? user, long token)
+    static (byte[] Buffer, int Length) LayOut(HttpContext context, string path, RequestBody? body, string? rawUrl, string? prefix, byte[]? values, WindowsIdentity? user, long token)
     {
         var request = context.Request;
 
@@ -131,7 +133,7 @@ static class RequestWriter
         ServerVariables.AddTo(strings, context, user);
         var certificate = GetClientCertificate(context)?.RawData;
 
-        var length = 4 + 8 + strings.Sum(s => 4 + s.Length * 2) + 12 + 8 + 4 + (certificate?.Length ?? 0) + 16 + (body?.AheadLength ?? 0);
+        var length = 4 + 8 + strings.Sum(s => 4 + s.Length * 2) + 12 + 8 + 4 + (certificate?.Length ?? 0) + (values?.Length ?? 4) + 16 + (body?.AheadLength ?? 0);
         var buffer = ArrayPool<byte>.Shared.Rent(length);
         var span = buffer.AsSpan(0, length);
         var offset = 0;
@@ -166,6 +168,16 @@ static class RequestWriter
         WriteInt(span, certificate?.Length ?? -1);
         certificate?.CopyTo(span.Slice(offset));
         offset += certificate?.Length ?? 0;
+
+        if (values == null)
+        {
+            WriteInt(span, 0);
+        }
+        else
+        {
+            values.CopyTo(span.Slice(offset));
+            offset += values.Length;
+        }
 
         WriteInt(span, body?.AheadLength ?? -1);
         WriteInt(span, body?.IsAllAhead == false ? 0 : 1);

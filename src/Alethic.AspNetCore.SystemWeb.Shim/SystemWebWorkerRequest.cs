@@ -62,6 +62,10 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         this.request = request ?? throw new ArgumentNullException(nameof(request));
         this.host = host ?? throw new ArgumentNullException(nameof(host));
 
+        // here, where their types load from the application's bin, and before anything else is taken: one that doesn't
+        // fails the request before any of its code runs, and the log says which
+        NativeValueReader.Deserialize("request value", request.ValueNames, request.Values);
+
         var unknown = new List<string[]>();
         for (var i = 0; i < request.HeaderNames.Length; i++)
         {
@@ -756,10 +760,20 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         host.CloseConnection();
     }
 
+    /// <summary>
+    /// Keeps what ASP.NET is to be told the end of the request with, and puts the host's values for the request in its
+    /// <c>Items</c>. ASP.NET calls this with the request's new <see cref="HttpContext"/>, before any of the application's code
+    /// runs for it, <c>Application_Start</c> and the modules' <c>Init</c> included, and outside every exception clause of its
+    /// own, where a throw would leave the AppDomain's count of active requests up for good. Nothing here throws: the values
+    /// are ready, and <c>Items</c> a <see cref="System.Collections.Hashtable"/>.
+    /// </summary>
     public override void SetEndOfSendNotification(EndOfSendNotification callback, object extraData)
     {
         endOfSendCallback = callback;
         endOfSendExtraData = extraData;
+        if (request.ValueNames.Length > 0 && extraData is HttpContext context)
+            for (var i = 0; i < request.ValueNames.Length; i++)
+                context.Items[request.ValueNames[i]] = request.Values[i];
     }
 
     #endregion

@@ -73,6 +73,8 @@ the list.
   dedicated threads, which run nothing else and serve all the process's applications, or the host's thread pool.
 - **warm-up URLs**: what a new AppDomain is asked for under `Overlapped`, before it takes over: the option
   `WarmUpUrls`.
+- **request values**: values the host gives each request, which the application finds in `HttpContext.Items`: the
+  option `RequestValues`.
 - **`systemweb` folder**: the folder beside the host that holds the library's .NET Framework assembly.
 - **app ID**: ASP.NET's ID for the application. The library makes it from the application's folder and path, so it
   stays the same through every recycle and restart.
@@ -110,6 +112,8 @@ the list.
 - [Responses](responses.md): how a response reaches the client, with flushing, files and disconnects, and its limits.
 - [Threads and concurrency](threads.md): how many requests run at once, what waits, how to tune it, and choosing between
   `Dedicated` and `ThreadPool`.
+- [Values from the host](values.md): what the host knows of a request, such as the user it signed in, given to the
+  application's pages in `HttpContext.Items`.
 
 **Running it**
 

@@ -47,18 +47,22 @@ have passed. [Starting and stopping](starting-and-stopping.md#what-a-mapping-doe
    it, 1.5 MB, and some 550 of them take all the address space. Leave its Threads at Dedicated, whose threads have half
    a megabyte, or run the host as a 64-bit process.` (`InvalidOperationException`). See
    [threads](threads.md#a-32-bit-host-on-net-10).
-9. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
-   full path the folder was resolved to, ending in a backslash. A relative path is resolved against the process's
-   current directory, not the content root: pass an absolute path. See
-   [getting started](getting-started.md#the-applications-folder).
-10. `Not a way for an application to recycle.` (`ArgumentOutOfRangeException`), for a `Recycling` value that isn't one
+9. `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
+   "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null for
+   a request without the value.` (`ArgumentException`). Give each name in `RequestValues` a function; one that may have
+   no value returns `null`. See [values from the host](values.md#request-values).
+10. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
+    full path the folder was resolved to, ending in a backslash. A relative path is resolved against the process's
+    current directory, not the content root: pass an absolute path. See
+    [getting started](getting-started.md#the-applications-folder).
+11. `Not a way for an application to recycle.` (`ArgumentOutOfRangeException`), for a `Recycling` value that isn't one
     of the three.
-11. Under `Overlapped` only, a warm-up URL: `The classic ASP.NET application at {VirtualPath} can't warm up with a URL
+12. Under `Overlapped` only, a warm-up URL: `The classic ASP.NET application at {VirtualPath} can't warm up with a URL
     that names a user: its requests carry no credentials.`, or `The classic ASP.NET application at {VirtualPath} can't
     warm up with {url}: that is neither a path, which starts with '/', nor an http or https URL of the application's,
     or is below one of its HiddenSegments.` (`ArgumentException`, parameter `WarmUpUrls`). Under `OnChange` and `Never`
     the warm-up URLs are neither checked nor used. See [recycling](recycling.md#overlapped).
-12. With `Threads` at `ThreadPool` where Kestrel runs a request's code on the thread that read it
+13. With `Threads` at `ThreadPool` where Kestrel runs a request's code on the thread that read it
     (`InvalidOperationException`). On .NET Framework, with `ApplicationSchedulingMode` at `Inline`: `The ASP.NET
     application for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's ApplicationSchedulingMode is
     Inline: its pages would run on Kestrel's I/O threads, and one that waits for its client to take what it writes would
@@ -207,6 +211,14 @@ answered {Status}: {Count} since the last of these lines.` One with no body is t
   limits: a stream that middleware put in place of the body failed, say. ASP.NET never got the request. The log has the
   Error `Reading the body of the request to {Path} before ASP.NET got the request failed, so it is answered with 500.`,
   with the exception. See [request bodies](request-bodies.md#when-reading-fails).
+- **A request value's function threw, or gave a value that can't cross.** The exception came out of the mapping's
+  middleware, and the server, or the host's exception handler, answered and logged it. Kestrel's Error is `An unhandled
+  exception was thrown by the application.`, with the function's own exception, or with `InvalidOperationException`,
+  `The request value "{name}" for the classic ASP.NET application at {VirtualPath} …`, which says why. See
+  [values from the host](values.md#when-a-value-cant-cross).
+- **A request value couldn't be deserialized in the AppDomain**, as its type doesn't load there, say. The log has the
+  Error `Processing the request to {path} in ASP.NET AppDomain {id} (host {token}) failed.`, from the .NET Framework
+  side, with `The request value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}`.
 
 ## An endpoint gets ASP.NET's 404
 

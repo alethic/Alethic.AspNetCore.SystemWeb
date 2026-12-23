@@ -75,6 +75,18 @@ sealed class SystemWebRequest
     public byte[]? ClientCertificate;
 
     /// <summary>
+    /// The names of the host's values for the request, parallel to <see cref="Values"/>: what ASP.NET puts in the request's
+    /// <c>HttpContext.Items</c>.
+    /// </summary>
+    public string[] ValueNames = [];
+
+    /// <summary>
+    /// The host's values for the request, parallel to <see cref="ValueNames"/>. What came through BinaryFormatter is a
+    /// <c>NativeValueReader.Serialized</c> until <see cref="SystemWebWorkerRequest"/> deserializes it.
+    /// </summary>
+    public object[] Values = [];
+
+    /// <summary>
     /// The first part of the request's body, all of a small one, which the host has read; or <c>null</c> for a request
     /// without one.
     /// </summary>

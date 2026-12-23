@@ -307,7 +307,8 @@ requests. The pool starts as many threads at once as there are processors, then 
   whom the host's middleware impersonates. The policy is the whole process's, so the host's own code flows the account
   too. That was tried in a .NET Framework host, though the suite doesn't run it, and is untested in a .NET 10 host.
 - **What the host's middleware puts in an `AsyncLocal`,** such as `Activity.Current`, or in the logical call context,
-  doesn't reach a page: the page runs in the application's AppDomain, which has its own.
+  doesn't reach a page: the page runs in the application's AppDomain, which has its own. What a page needs of it, the
+  host gives it as a [request value](values.md#request-values), which the page finds in `Items`.
 - **The application's start-up runs in no request's context,** and so as the host's account, not as the user whose
   request happens to come first.
 

@@ -44,13 +44,18 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
    `The ASP.NET application for {VirtualPath} can't have its Threads at ThreadPool in a 32-bit process: .NET Framework
    commits all the stack of a .NET 10 thread that enters it, 1.5 MB, and some 550 of them take all the address space.
    Leave its Threads at Dedicated, whose threads have half a megabyte, or run the host as a 64-bit process.`
-9. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
-   `The application's folder {PhysicalPath} does not exist.`
-10. **`Recycling`:**
+9. **`RequestValues`.** An empty name, or a name without a function, an `ArgumentException`:
+
+   `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
+   "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null for
+   a request without the value.`
+10. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
+    `The application's folder {PhysicalPath} does not exist.`
+11. **`Recycling`:**
     - one that is none of the three, with an `ArgumentOutOfRangeException`:
       `Not a way for an application to recycle.`;
     - under `Overlapped`, the warm-up URLs ([Recycling](recycling.md#warm-up-urls)).
-11. **`Threads` and Kestrel's inline scheduling.** `ThreadPool` where Kestrel runs a request's code on the thread that
+12. **`Threads` and Kestrel's inline scheduling.** `ThreadPool` where Kestrel runs a request's code on the thread that
     read it, an `InvalidOperationException`. On .NET Framework, with `ApplicationSchedulingMode` at `Inline`:
 
     `The ASP.NET application for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's
@@ -67,7 +72,7 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
 
     A server of another kind, or one that wraps Kestrel, isn't checked
     ([Threads and concurrency](threads.md#inline-scheduling)).
-12. **The .NET Framework side starts,** once per process:
+13. **The .NET Framework side starts,** once per process:
     - The `systemweb` folder is found, or a `FileNotFoundException`:
 
       `Alethic.AspNetCore.SystemWeb.Shim.dll is not in a systemweb folder beside the application; looked in
@@ -88,16 +93,16 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
       `{what} failed: 0x{hr}`, where `{what}` names the step.
     - On both targets, the side itself starts, or an `InvalidOperationException`:
       `Starting the System.Web bridge failed: 0x{hr}.`
-13. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
+14. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
 
     `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.`
-14. **With `StartImmediately`,** the first AppDomain is created ([below](#startimmediately)).
+15. **With `StartImmediately`,** the first AppDomain is created ([below](#startimmediately)).
 
-- **A mapping refused before step 12 starts nothing.** From step 12 on, the .NET Framework side has started, and it
+- **A mapping refused before step 13 starts nothing.** From step 13 on, the .NET Framework side has started, and it
   stays for the life of the process, whatever fails after it. A `systemweb` folder that isn't found is looked for again
   by the next mapping.
 - **A registered application is checked in two places:** its name and path when it is registered
-  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 14 at its
+  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 15 at its
   first mapping. One that is never mapped is never started, and never checked further.
 - **Set options in `configure` only,** and leave them as they are after it: the library reads some of them again later,
   as an AppDomain is created or the host stops.
