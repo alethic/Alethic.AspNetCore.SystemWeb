@@ -11,8 +11,10 @@ namespace Alethic.AspNetCore.SystemWeb.Tests;
 
 /// <summary>
 /// An AppDomain that ASP.NET could stop, or begins to, while it is being created. Each test has its own copy, with
-/// App_Code that ASP.NET runs while it creates the AppDomain.
+/// App_Code that ASP.NET runs while it creates the AppDomain. Not beside other tests: AppDomains are created one at a
+/// time, and most of these wait for two or more in a row within the library's deadlines, while some hold a creation open.
 /// </summary>
+[Collection(typeof(SerialCollection))]
 public sealed class CreationTests
 {
 
@@ -194,8 +196,10 @@ public static class Leave
     /// thread creating the AppDomain, as start-up code that restarts the application once it has written its first-run
     /// settings might: in App_Code, as its <c>AppInitialize</c>, or in bin, named by a <c>PreApplicationStartMethod</c>.
     /// ASP.NET then takes the AppDomain out of ApplicationManager's table before it has put it there, and puts it there
-    /// once it is created, where it stays until it unloads. <c>App_Data\created</c> says which AppDomain that is, and under
-    /// which app ID; <c>App_Data\unloaded</c> follows when it unloads.
+    /// once it is created, where it stays until it unloads: unless it has unloaded by then, as on a busy machine it may,
+    /// when <c>CreateObject</c> throws instead, as <see cref="LingeringSelfUnloadingStartUp"/> has it do every time.
+    /// <c>App_Data\created</c> says which AppDomain that is, and under which app ID; <c>App_Data\unloaded</c> follows when
+    /// it unloads.
     /// </summary>
     const string SelfUnloadingStartUp = @"
 using System;
@@ -223,6 +227,57 @@ public static class Restart
         };
 
         HttpRuntime.UnloadAppDomain();
+    }
+}
+";
+
+    /// <summary>
+    /// Start-up code that does what <see cref="SelfUnloadingStartUp"/> does and then goes on, as start-up code with more to
+    /// do after asking for the restart might: here until the unload aborts it, for 20 seconds at most. ASP.NET unloads the
+    /// AppDomain a third of a second or so after it was asked, while <c>CreateObject</c> is still creating it and before
+    /// it has put it in ApplicationManager's table, and <c>CreateObject</c> throws, which ASP.NET also reports in the
+    /// Windows Application event log. On the thread creating the AppDomain, as only from there can the unload come while
+    /// start-up code runs: from any other, ASP.NET's shutdown waits for ApplicationManager's lock for the app ID, which
+    /// <c>CreateObject</c> holds until the start-up code has returned and it has put the AppDomain in its table. As the
+    /// AppDomain begins to unload, <c>App_Data\unloaded</c> says whether the start-up code had returned, and whether the
+    /// library's assembly was ever loaded into it.
+    /// </summary>
+    const string LingeringSelfUnloadingStartUp = @"
+using System;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Web;
+
+public static class Restart
+{
+    static volatile bool returned;
+
+    public static void AppInitialize()
+    {
+        string data = Path.Combine(HttpRuntime.AppDomainAppPath, ""App_Data"");
+        if (File.Exists(Path.Combine(data, ""created"")))
+            return;
+
+        File.WriteAllText(Path.Combine(data, ""created""), ""appDomain: "" + AppDomain.CurrentDomain.Id + "" "" + HttpRuntime.AppDomainId + ""\nappId: "" + HttpRuntime.AppDomainAppId + ""\n"");
+        AppDomain.CurrentDomain.DomainUnload += delegate
+        {
+            try
+            {
+                bool loaded = false;
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                    loaded |= assembly.GetName().Name == ""Alethic.AspNetCore.SystemWeb.Shim"";
+
+                File.WriteAllText(Path.Combine(data, ""unloaded""), (returned ? ""start-up returned"" : ""start-up running"") + "", "" + (loaded ? ""library loaded"" : ""library not loaded""));
+            }
+            catch
+            {
+            }
+        };
+
+        HttpRuntime.UnloadAppDomain();
+        Thread.Sleep(20000);
+        returned = true;
     }
 }
 ";
@@ -367,14 +422,26 @@ public static class Leave
 
     [Fact]
     public Task AppDomainThatAPreApplicationStartMethodUnloadsIsNeverHandedARequest() => SelfUnloadingAppDomainIsNeverHandedARequestAsync(site =>
-        CompileIntoBin(site, "Restart", SelfUnloadingStartUp.Replace("public static class Restart", "[assembly: PreApplicationStartMethod(typeof(Restart), \"AppInitialize\")]\r\n\r\npublic static class Restart")));
+        CompileIntoBin(site, "Restart", AsPreApplicationStartMethod(SelfUnloadingStartUp)));
+
+    [Fact]
+    public Task AppDomainThatUnloadsWhileAppInitializeRunsIsNeverHandedARequest() => SelfUnloadingAppDomainIsNeverHandedARequestAsync(site =>
+    {
+        Directory.CreateDirectory(Path.Combine(site, "App_Code"));
+        File.WriteAllText(Path.Combine(site, "App_Code", "Restart.cs"), LingeringSelfUnloadingStartUp);
+    }, unloadedSays: "start-up running, library not loaded");
+
+    [Fact]
+    public Task AppDomainThatUnloadsWhileAPreApplicationStartMethodRunsIsNeverHandedARequest() => SelfUnloadingAppDomainIsNeverHandedARequestAsync(site =>
+        CompileIntoBin(site, "Restart", AsPreApplicationStartMethod(LingeringSelfUnloadingStartUp)), unloadedSays: "start-up running, library not loaded");
 
     /// <summary>
     /// Serves a copy of the site whose first AppDomain, created for a burst of requests, shuts itself down as it is
-    /// created, by <see cref="SelfUnloadingStartUp"/>, which <paramref name="setUp"/> puts in the copy; and checks that
-    /// the next AppDomain serves every request, and that the first unloads at once.
+    /// created, by start-up code that <paramref name="setUp"/> puts in the copy; and checks that the library lets that
+    /// AppDomain go, once, that the next serves every request, and that the first unloads at once, with
+    /// <c>App_Data\unloaded</c> saying <paramref name="unloadedSays"/> if that is given.
     /// </summary>
-    static async Task SelfUnloadingAppDomainIsNeverHandedARequestAsync(Action<string> setUp)
+    static async Task SelfUnloadingAppDomainIsNeverHandedARequestAsync(Action<string> setUp, string? unloadedSays = null)
     {
         await using var host = await SiteHost.StartAsync(configure: options =>
         {
@@ -383,8 +450,9 @@ public static class Leave
             setUp(options.PhysicalPath);
         });
 
-        // ASP.NET keeps that AppDomain in its table until it unloads, and would answer what reached it with 503: the
-        // requests go to the next AppDomain, which serves them all, under the same app ID
+        // ASP.NET keeps that AppDomain in its table until it unloads, and would answer what reached it with 503; or it has
+        // unloaded before ASP.NET could put it there: either way the requests go to the next AppDomain, which serves them
+        // all, under the same app ID
         var responses = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => host.Client.GetAsync("/Echo.aspx")));
         var statuses = string.Join(", ", responses.Select(response => (int)response.StatusCode));
         Assert.True(responses.All(response => response.StatusCode == HttpStatusCode.OK), $"Statuses: {statuses}.");
@@ -397,10 +465,18 @@ public static class Leave
             Assert.Equal(Lines.Get(first, "appId"), Lines.Get(text, "appId"));
         }
 
+        // the library let it go, once, which is no failure; and released no ISAPIRuntime it never had, should CreateObject
+        // have thrown
+        Assert.Single(host.Log.Entries, entry => entry.StartsWith("Information Alethic.AspNetCore.SystemWeb.Shim: ", StringComparison.Ordinal) && entry.Contains(" began to unload while it was created, and was let go."));
+        Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("Unregistering the ISAPIRuntime"));
+
         // and it unloads at once, not after ASP.NET has waited out its shutdownTimeout for a NativeHost it never stopped,
         // nor with one ASP.NET stops only as the AppDomain unloads
         var unloaded = Path.Combine(host.SitePath, "App_Data", "unloaded");
         Assert.True(await WaitUntilAsync(() => File.Exists(unloaded), TimeSpan.FromSeconds(15)), "The AppDomain did not unload within 15 seconds.");
+        if (unloadedSays != null)
+            Assert.Equal(unloadedSays, File.ReadAllText(unloaded));
+
         Assert.DoesNotContain(LogCapture.EntriesFor(host.Log.AppId), entry => entry.Contains(", immediately"));
         Assert.DoesNotContain(host.Log.Entries, entry => entry.Contains("requests get 503"));
     }
@@ -440,8 +516,9 @@ public static class Leave
             File.WriteAllText(Path.Combine(options.PhysicalPath, "App_Code", "Restart.cs"), AlwaysSelfUnloadingAppInitialize);
         });
 
-        // each AppDomain stays in ASP.NET's table until it unloads, and is let go; the next is created once it has
-        // unloaded, a few in a row, and then the request gets 503, none of them having been handed a request
+        // each AppDomain stays in ASP.NET's table until it unloads, or has unloaded before CreateObject returns, on a busy
+        // machine say, and is let go; the next is created once it has unloaded, a few in a row, and then the request gets
+        // 503, none of them having been handed a request
         var created = Path.Combine(host.SitePath, "App_Data", "created");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Client.GetAsync("/static.html")).StatusCode);
         Assert.Equal(3, File.ReadAllLines(created).Length);
@@ -452,6 +529,11 @@ public static class Leave
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Client.GetAsync("/static.html")).StatusCode);
         Assert.Equal(3, File.ReadAllLines(created).Length);
     }
+
+    /// <summary>
+    /// <paramref name="source"/>, whose <c>Restart.AppInitialize</c> a <c>PreApplicationStartMethod</c> then names.
+    /// </summary>
+    static string AsPreApplicationStartMethod(string source) => source.Replace("public static class Restart", "[assembly: PreApplicationStartMethod(typeof(Restart), \"AppInitialize\")]\r\n\r\npublic static class Restart");
 
     /// <summary>
     /// Compiles <paramref name="source"/> into <c>bin\</c><paramref name="name"/><c>.dll</c> in a copy of the test site,
