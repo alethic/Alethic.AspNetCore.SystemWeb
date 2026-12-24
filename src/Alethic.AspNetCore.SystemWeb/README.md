@@ -97,6 +97,7 @@ The manual describes the latest version of the library.
 - [Request bodies](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/request-bodies.md)
 - [Responses](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/responses.md)
 - [Threads and concurrency](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/threads.md)
+- [Values from the host](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/values.md)
 - [Deployment](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/deployment.md)
 - [Logging](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/logging.md)
 - [Troubleshooting](https://github.com/alethic/Alethic.AspNetCore.SystemWeb/blob/main/docs/troubleshooting.md)

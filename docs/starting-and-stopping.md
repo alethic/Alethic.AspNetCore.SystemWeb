@@ -50,11 +50,13 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
      `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
      "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null
      for a request without the value.`
-   - in `ApplicationValues`, an empty name, or one that ASP.NET or the .NET Framework uses for an AppDomain's data:
+   - in `ApplicationValues`, an empty name, one under which ASP.NET or the .NET Framework keeps an AppDomain's own data
+     or settings, or one that begins with `.`, since those are kept for ASP.NET's own:
 
-     `An application value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The
-     application value "{name}" for the classic ASP.NET application at {VirtualPath} can't be given: ASP.NET or the .NET
-     Framework uses that name for an AppDomain's data.`
+     `An application value for the classic ASP.NET application at {VirtualPath} has an empty name.`, `The application
+     value "{name}" for the classic ASP.NET application at {VirtualPath} can't be given: ASP.NET or the .NET Framework
+     keeps an AppDomain's own data or settings under that name.`, or `The application value "{name}" for the classic
+     ASP.NET application at {VirtualPath} can't be given: names that begin with "." are kept for ASP.NET's own.`
    - in `ApplicationValues`, a value that can't cross, which BinaryFormatter can't serialize, or needs it on a .NET 10
      host that hasn't turned it on: `The application value "{name}" for the classic ASP.NET application at
      {VirtualPath} …`, which says why ([When a value can't cross](values.md#when-a-value-cant-cross)).

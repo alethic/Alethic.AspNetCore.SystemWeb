@@ -72,9 +72,9 @@ var reportsUrl = (string)AppDomain.CurrentDomain.GetData("Legacy.ReportsUrl");
   a warm-up's included.
 - **A `null` value puts nothing there:** `GetData(name)` is `null` as for a name never given.
 - **Names are compared ordinally,** as `GetData` compares them. An empty name fails the mapping, and so does a name that
-  ASP.NET or the .NET Framework keeps an AppDomain's own data under: `APPBASE`, `DataDirectory`, any that begins with
-  `.` or `AppContext.`, and the others that [the API reference](api.md#applicationvalues) lists. Give them a prefix of
-  the host's own, as `Legacy.` above.
+  ASP.NET or the .NET Framework keeps an AppDomain's own data or settings under: `APPBASE`, `DataDirectory` and the
+  others that [the API reference](api.md#applicationvalues) lists. So does any name that begins with `.`, since those
+  are kept for ASP.NET's own. Give the host's names a prefix of its own, as `Legacy.` above.
 - **Each AppDomain gets its own copies,** made from the values as they were at the mapping. What the application does to
   one in an AppDomain stays in that AppDomain: the next, after a recycle, gets the host's values again.
 - **The application needs nothing new.** It reads its AppDomain's data with the framework alone.
@@ -103,7 +103,7 @@ host's `HttpContext`, its services and its `ClaimsPrincipal` stay on the host's 
 | `bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong` | the same type and value |
 | `float`, `double` | the same bits, a NaN's included |
 | `decimal` | the same value, with its scale |
-| `DateTime` | the same ticks and `Kind` |
+| `DateTime` | the same ticks and `Kind`, and for a local time in the hour that a fall back repeats, the same pass through it |
 | `DateTimeOffset` | the same clock time and offset |
 | `TimeSpan`, `Guid` | the same value |
 | `byte[]` | a copy |
@@ -170,7 +170,7 @@ An application value:
 
 | What | When | What happens |
 | --- | --- | --- |
-| An empty name, or one that ASP.NET or the .NET Framework uses | at the mapping | `ArgumentException`, out of the mapping |
+| An empty name, one that ASP.NET or the .NET Framework keeps an AppDomain's own data or settings under, or one that begins with `.`, since those are kept for ASP.NET's own | at the mapping | `ArgumentException`, out of the mapping |
 | A value that BinaryFormatter can't serialize | same | `ArgumentException`: `The application value "{name}" for the classic ASP.NET application at {VirtualPath} can't cross into ASP.NET's AppDomain: BinaryFormatter can't serialize its {type}.`, with BinaryFormatter's exception inside |
 | A value that needs BinaryFormatter, on a .NET 10 host that hasn't turned it on | same | `ArgumentException`: `The application value "{name}" for the classic ASP.NET application at {VirtualPath} is a {type}, which crosses into ASP.NET's AppDomain only through BinaryFormatter. .NET 10 runs BinaryFormatter only in an application that references the System.Runtime.Serialization.Formatters package and sets EnableUnsafeBinaryFormatterSerialization.` |
 | A value whose type the application's AppDomain can't load, or whose deserialization throws | as each AppDomain is created | the AppDomain isn't created, and nothing of the application's after its start-up code runs in it. The log has the .NET Framework side's Error `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`, with `The application value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}` |

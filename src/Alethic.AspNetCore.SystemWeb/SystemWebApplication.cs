@@ -87,7 +87,9 @@ abstract class SystemWebApplication
             if (value.Key.Length == 0)
                 throw new ArgumentException($"An application value for the classic ASP.NET application at {virtualPath} has an empty name.", nameof(options));
             if (ApplicationValueNames.IsReserved(value.Key))
-                throw new ArgumentException($"The application value \"{value.Key}\" for the classic ASP.NET application at {virtualPath} can't be given: ASP.NET or the .NET Framework uses that name for an AppDomain's data.", nameof(options));
+                throw new ArgumentException($"The application value \"{value.Key}\" for the classic ASP.NET application at {virtualPath} can't be given: ASP.NET or the .NET Framework keeps an AppDomain's own data or settings under that name.", nameof(options));
+            if (ApplicationValueNames.IsKeptForAspNet(value.Key))
+                throw new ArgumentException($"The application value \"{value.Key}\" for the classic ASP.NET application at {virtualPath} can't be given: names that begin with \".\" are kept for ASP.NET's own.", nameof(options));
         }
 
         var block = ValueWriter.Write(applicationValues, (name, reason, inner) => new ArgumentException($"The application value \"{name}\" for the classic ASP.NET application at {virtualPath} {reason}", nameof(options), inner));

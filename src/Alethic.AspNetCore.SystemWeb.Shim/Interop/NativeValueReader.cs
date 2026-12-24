@@ -53,6 +53,7 @@ static unsafe class NativeValueReader
                 NativeValueKind.TimeSpan => new TimeSpan(ReadLong(p, ref offset, length)),
                 NativeValueKind.Guid => new Guid(ReadBytes(p, ref offset, length, 16)),
                 NativeValueKind.Bytes => ReadBytes(p, ref offset, length, ReadInt(p, ref offset, length)),
+                NativeValueKind.AmbiguousDaylightTime => new DateTime(ReadLong(p, ref offset, length), DateTimeKind.Utc).ToLocalTime(),
                 _ => throw new InvalidOperationException($"The value \"{names[i]}\" is of kind {(int)kind}, which there isn't."),
             };
         }

@@ -36,6 +36,7 @@ static class ValueKinds
         ("decimal", 1.50m, "System.Decimal: 1.50"),
         ("utc", new DateTime(638_700_000_000_000_001, DateTimeKind.Utc), "System.DateTime: 638700000000000001 Utc"),
         ("local", new DateTime(638_700_000_000_000_002, DateTimeKind.Local), "System.DateTime: 638700000000000002 Local"),
+        ("unspecified", new DateTime(638_700_000_000_000_004, DateTimeKind.Unspecified), "System.DateTime: 638700000000000004 Unspecified"),
         ("dateTimeOffset", new DateTimeOffset(638_700_000_000_000_003, TimeSpan.FromMinutes(-330)), "System.DateTimeOffset: 638700000000000003 -330"),
         ("timeSpan", TimeSpan.FromTicks(-1), "System.TimeSpan: -1"),
         ("guid", new Guid("0f8fad5b-d9cb-469f-a165-70867728950e"), "System.Guid: 0f8fad5b-d9cb-469f-a165-70867728950e"),
@@ -55,5 +56,41 @@ static class ValueKinds
         ("list", new List<string> { "a", "b" }, "System.Collections.Generic.List`1[System.String]: [\"a\",\"b\"]"),
         ("dictionary", new Dictionary<string, int> { ["a"] = 1 }, "System.Collections.Generic.Dictionary`2[System.String,System.Int32]: [[a, 1]]"),
     ];
+
+    /// <summary>
+    /// Local times about the machine's changes of clock for daylight saving time, and what <c>Values.ashx</c> writes of each;
+    /// <c>null</c> if its time zone has none this year or next. A time in the hour that a fall back repeats, on its first
+    /// pass, in daylight saving time, as <c>ToLocalTime</c> gives it; the same clock time on the second pass, in standard
+    /// time, with the same ticks and kind, which <c>DateTime</c> tells apart by a bit that neither shows; and a time in the
+    /// hour that a spring forward skips, which no clock shows, but a <c>DateTime</c> can hold.
+    /// </summary>
+    public static (string Name, object Value, string Written)[]? AroundDaylightSaving()
+    {
+        var zone = TimeZoneInfo.Local;
+        var start = new DateTime(DateTime.UtcNow.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        DateTime? daylight = null;
+        for (var utc = start; daylight == null && utc < start.AddYears(2); utc = utc.AddMinutes(15))
+        {
+            var local = utc.ToLocalTime();
+            if (zone.IsAmbiguousTime(local) && local.IsDaylightSavingTime())
+                daylight = local;
+        }
+
+        DateTime? skipped = null;
+        for (var clock = new DateTime(start.Ticks, DateTimeKind.Local); skipped == null && clock < start.AddYears(2); clock = clock.AddMinutes(15))
+            if (zone.IsInvalidTime(clock))
+                skipped = clock;
+
+        if (daylight is not { } first || skipped is not { } gap)
+            return null;
+
+        var second = new DateTime(first.Ticks, DateTimeKind.Local);
+        return
+        [
+            ("daylight", first, $"System.DateTime: {first.Ticks} Local, daylight saving time"),
+            ("standard", second, $"System.DateTime: {second.Ticks} Local, standard time"),
+            ("skipped", gap, $"System.DateTime: {gap.Ticks} Local"),
+        ];
+    }
 
 }
