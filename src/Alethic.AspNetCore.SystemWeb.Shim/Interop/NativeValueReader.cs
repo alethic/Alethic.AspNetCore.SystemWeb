@@ -60,9 +60,9 @@ static unsafe class NativeValueReader
     }
 
     /// <summary>
-    /// Deserializes what <see cref="Read"/> left as a <see cref="Serialized"/>, in the AppDomain that calls, where the type
-    /// must load. One that fails throws an exception that names it, as the <paramref name="what"/> it is, with
-    /// BinaryFormatter's exception inside.
+    /// Deserializes what <see cref="Read"/> left as a <see cref="Serialized"/>, in the AppDomain that calls, where its type,
+    /// and that of everything in it, must load: see <see cref="ValueBinder"/>. One that fails throws an exception that names
+    /// it, as the <paramref name="what"/> it is, and has the text of the exception it failed with.
     /// </summary>
     public static void Deserialize(string what, string[] names, object[] values)
     {
@@ -74,11 +74,13 @@ static unsafe class NativeValueReader
             try
             {
                 using var stream = new MemoryStream(serialized.Bytes, false);
-                values[i] = new BinaryFormatter().Deserialize(stream);
+                values[i] = new BinaryFormatter { Binder = new ValueBinder() }.Deserialize(stream);
             }
             catch (Exception e)
             {
-                throw new InvalidOperationException($"The {what} \"{names[i]}\" couldn't be deserialized in ASP.NET's AppDomain: {e.Message}", e);
+                // the text alone: an application value's failure goes to the default AppDomain, and if that can't be given the
+                // exception inside, one of the application's own types say, remoting throws one there that names no value
+                throw new InvalidOperationException($"The {what} \"{names[i]}\" couldn't be deserialized in ASP.NET's AppDomain: {e}");
             }
         }
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -172,7 +173,29 @@ public sealed class RequestValuesTests
         await using var host = await SiteHost.StartAsync(configure: options => options.RequestValues["host"] = _ => new HostOnly(), log: log);
 
         Assert.Equal(HttpStatusCode.InternalServerError, (await host.Client.GetAsync(Items("host"))).StatusCode);
-        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Processing the request to /Values.ashx in ASP.NET AppDomain ") && entry.Contains("The request value \"host\" couldn't be deserialized in ASP.NET's AppDomain: Unable to find assembly 'Alethic.AspNetCore.SystemWeb.Tests, "));
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Processing the request to /Values.ashx in ASP.NET AppDomain ") && entry.Contains("The request value \"host\" couldn't be deserialized in ASP.NET's AppDomain: System.IO.FileNotFoundException: Could not load file or assembly 'Alethic.AspNetCore.SystemWeb.Tests, "));
+    }
+
+    /// <summary>
+    /// The same for a value inside another, of a type that the assembly the application has lacks, as an older build of a library
+    /// they share may. In these collections BinaryFormatter by itself puts an object of its own in the value's place, and
+    /// throws nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(Hashtable))]
+    [InlineData(typeof(Dictionary<string, object>))]
+    public async Task NestedValueOfATypeTheApplicationCantLoadFailsItsRequest(Type collection)
+    {
+        var log = new LogCapture().Expect("couldn't be deserialized in ASP.NET's AppDomain");
+        await using var host = await SiteHost.StartAsync(configure: options => options.RequestValues["settings"] = _ =>
+        {
+            var settings = (IDictionary)Activator.CreateInstance(collection);
+            settings["order"] = new StandIn("Shop.Order", typeof(object).Assembly.FullName);
+            return settings;
+        }, log: log);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await host.Client.GetAsync(Items("settings"))).StatusCode);
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Processing the request to /Values.ashx in ASP.NET AppDomain ") && entry.Contains("The request value \"settings\" couldn't be deserialized in ASP.NET's AppDomain: System.TypeLoadException: Could not load type 'Shop.Order' from assembly 'mscorlib, "));
     }
 
     [Serializable]
