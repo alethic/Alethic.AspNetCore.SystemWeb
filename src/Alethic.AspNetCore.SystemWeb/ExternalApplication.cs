@@ -64,9 +64,10 @@ class ExternalApplication : SystemWebApplication
     /// requests queued behind the one that waited get 503 at once, rather than each waiting as long again, until it has
     /// left. The application never moves to another app ID, which would cost it its compiled output. A new AppDomain that
     /// begins to unload as it is created is let go, and another created at once, up to <see cref="MaxAbandoned"/> in a
-    /// row. Once the application has stopped, no other attempt follows the one under way, which is all Stop waits for.
+    /// row; after those, a start fails, as nothing says that the next would last. Once the application has stopped, no other
+    /// attempt follows the one under way, which is all Stop waits for.
     /// </summary>
-    protected override HostSlot? CreateHost()
+    protected override HostSlot? CreateHost(bool starting)
     {
         var waited = false;
         var abandoned = 0;
@@ -90,6 +91,9 @@ class ExternalApplication : SystemWebApplication
             {
                 if (++abandoned < MaxAbandoned)
                     continue;
+
+                if (starting)
+                    throw new InvalidOperationException($"The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was created {abandoned} times in a row. Does the application's start-up change its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?");
 
                 // not an error ASP.NET reported, but the next attempt would most likely cost another AppDomain for nothing
                 BackOff(RetryDelay);

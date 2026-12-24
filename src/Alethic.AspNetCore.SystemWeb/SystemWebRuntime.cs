@@ -28,9 +28,9 @@ namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
 /// The classic ASP.NET applications of one host. Registered by <c>AddSystemWeb</c>; stops its applications once the
-/// host has stopped taking requests.
+/// host has stopped taking requests, or as the host is disposed of, if it never stopped.
 /// </summary>
-sealed class SystemWebRuntime
+sealed class SystemWebRuntime : IDisposable
 {
 
     readonly SystemWebLogs logs;
@@ -117,6 +117,13 @@ sealed class SystemWebRuntime
     }
 
 #endif
+
+    /// <summary>
+    /// Stops the applications of a host that is disposed of without having stopped, most often as it failed to start once they
+    /// had. <c>ApplicationStopped</c> doesn't tell of that: .NET 10's host never signals it then, nor does .NET Framework's if
+    /// it failed to build its pipeline. After a stop this does nothing, as an application stops only once.
+    /// </summary>
+    public void Dispose() => Stop();
 
     void Stop()
     {

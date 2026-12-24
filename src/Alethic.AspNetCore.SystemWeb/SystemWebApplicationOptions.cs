@@ -68,9 +68,11 @@ public sealed class SystemWebApplicationOptions
 
     /// <summary>
     /// Whether to create the application's first AppDomain when the pipeline is built, rather than on the first
-    /// request; an application ASP.NET cannot initialize then fails the mapping. What creates the next, after
-    /// ASP.NET unloads one (a <c>web.config</c> or <c>bin</c> change, say), is <see cref="Recycling"/>'s to say, whatever
-    /// this is set to. Creating an AppDomain runs the application's <c>PreApplicationStartMethod</c> and
+    /// request; an application ASP.NET cannot initialize then fails the mapping, as does one whose new AppDomains begin to
+    /// unload as they are created, three in a row. One whose last AppDomain, an earlier host's in the process say, is
+    /// still registered with ASP.NET after 10 seconds starts without one. What creates the next, after ASP.NET unloads
+    /// one (a <c>web.config</c> or <c>bin</c> change, say), is <see cref="Recycling"/>'s to say, whatever this is set
+    /// to. Creating an AppDomain runs the application's <c>PreApplicationStartMethod</c> and
     /// <c>AppInitialize</c> code; ASP.NET raises <c>Application_Start</c> on an AppDomain's first request either way.
     /// Defaults to <c>true</c>.
     /// </summary>
@@ -156,7 +158,8 @@ public sealed class SystemWebApplicationOptions
 
     /// <summary>
     /// How long to wait, when the host stops, for the application's requests to finish and its AppDomains to unload,
-    /// one still being created included. Defaults to 30 seconds.
+    /// one still being created included. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>, or anything over
+    /// <see cref="int.MaxValue"/> milliseconds, some 24.8 days, waits as long as that takes. Defaults to 30 seconds.
     /// </summary>
     public TimeSpan ShutdownTimeout { get; set; } = TimeSpan.FromSeconds(30);
 

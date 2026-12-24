@@ -766,7 +766,9 @@ decided to unload it at all, and returns. The host looks again every 20 ms, with
 applications go on creating theirs under it; the application never moves to another ID. If the old one is still
 registered 10 seconds after the first attempt that found it, the request that waited gets 503, as a refused one does,
 and so does each request after it, at once, until the old one has gone, for which the host looks once a second at most.
-If the application stops meanwhile, it stops waiting.
+A mapping with `StartImmediately` waits as long, and then goes on without an AppDomain rather than fail: nothing is
+wrong with the application, and a request creates one once the old one has gone. If the application stops meanwhile, it
+stops waiting.
 
 A new AppDomain may also begin to leave the table as it is created, before its `NativeHost` is put in it: a change made
 while it was being created, a deployment's to `bin` say, or start-up code that unloads it, has ASP.NET unload it at
@@ -774,7 +776,8 @@ once. It is let go, and another created straight away, or, if the first is still
 it has unloaded; it is never handed a request. Start-up code that changes what ASP.NET watches, `bin`, `App_Code`,
 `App_Browsers` or `web.config`, or that always unloads the AppDomain, would have every new AppDomain go that way, so
 after three in a row the request gets 503, and for the next 5 seconds so do the application's other requests, rather
-than each costing more AppDomains; the warning in the log names the likely cause.
+than each costing more AppDomains; the warning in the log names the likely cause. At startup, with `StartImmediately`,
+`MapSystemWeb` fails instead: after three, nothing says that the next would last.
 
 Creating an AppDomain can still fail:
 
@@ -801,6 +804,14 @@ When the host stops, after the server has stopped taking requests, each applicat
 AppDomain still being created included; that AppDomain is unloaded as soon as it exists, and if it was let go as it was
 created, no other is created after it. An AppDomain whose change ASP.NET is still waiting out goes only once that wait
 is over, which may be after the timeout.
+
+A host may also be disposed of without having stopped, most often as it failed to start once its applications had. Its
+`ApplicationStopped` doesn't tell of that. .NET 10's host doesn't stop as it is disposed of, and so never signals it;
+.NET Framework's web host does stop, but signals it only if it had built its pipeline, which a mapping that throws
+prevents. So the applications also stop as the host's service provider disposes of `SystemWebRuntime`, unless they have
+stopped already. On .NET 10 the server still runs then: the provider disposes of services in the reverse of the order
+it made them in, and it made the server before the first mapping. So requests that run in ASP.NET finish, and new ones
+that reach a mapping get 503.
 
 ## Overlapped recycling
 

@@ -181,7 +181,8 @@ abstract class SystemWebApplication
 
     /// <summary>
     /// Takes the application's app ID and, if asked, starts the application in an AppDomain, failing if ASP.NET cannot
-    /// initialize it.
+    /// initialize it, or if none of those created for it lasts. One that has to wait too long for its last AppDomain to go
+    /// starts without one, as its requests get one once that has.
     /// </summary>
     public void Start()
     {
@@ -313,7 +314,7 @@ abstract class SystemWebApplication
             var started = DateTime.UtcNow;
             try
             {
-                slot = CreateHost();
+                slot = CreateHost(starting);
             }
             catch (Exception e)
             {
@@ -551,10 +552,11 @@ abstract class SystemWebApplication
     }
 
     /// <summary>
-    /// Starts the application in an AppDomain, or returns <c>null</c> if there is none to call, having logged why unless the
-    /// application has stopped; nothing has failed then. Throws if it fails. One call at a time.
+    /// Starts the application in an AppDomain, for a request or, if <paramref name="starting"/>, for <see cref="Start"/>, or
+    /// returns <c>null</c> if there is none to call, having logged why unless the application has stopped; nothing has failed
+    /// then. Throws if it fails. One call at a time.
     /// </summary>
-    protected abstract HostSlot? CreateHost();
+    protected abstract HostSlot? CreateHost(bool starting);
 
     /// <summary>
     /// <see cref="CreateHost"/> threw, for a request or, if <paramref name="starting"/>, for <see cref="Start"/>, which fails
@@ -642,15 +644,17 @@ abstract class SystemWebApplication
     }
 
     /// <summary>
-    /// What is left of <see cref="SystemWebApplicationOptions.ShutdownTimeout"/>, counted from the start of stopping.
+    /// What is left of <see cref="SystemWebApplicationOptions.ShutdownTimeout"/>, counted from the start of stopping. One over
+    /// <see cref="int.MaxValue"/> milliseconds, longer than .NET can be asked to wait, is no limit.
     /// </summary>
     TimeSpan Remaining(Stopwatch stopwatch)
     {
-        if (Options.ShutdownTimeout == Timeout.InfiniteTimeSpan)
+        var timeout = Options.ShutdownTimeout;
+        if (timeout == Timeout.InfiniteTimeSpan || timeout.TotalMilliseconds > int.MaxValue)
             return Timeout.InfiniteTimeSpan;
 
-        var remaining = Options.ShutdownTimeout - stopwatch.Elapsed;
-        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        var elapsed = stopwatch.Elapsed;
+        return timeout > elapsed ? timeout - elapsed : TimeSpan.Zero;
     }
 
 }

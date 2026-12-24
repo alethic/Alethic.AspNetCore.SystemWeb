@@ -58,6 +58,43 @@ public sealed class StillRegisteredTimeoutTests
     }
 
     /// <summary>
+    /// With <c>StartImmediately</c>, the default, a host waits as long as a request does, and then starts without an AppDomain:
+    /// nothing is wrong with the application, which gets one once the last has gone.
+    /// </summary>
+    [Fact]
+    public async Task HostWaitsTenSecondsForTheLastAppDomainAndThenStartsWithoutOne()
+    {
+        var site = SiteHost.CopySite();
+        try
+        {
+            // long enough that the AppDomain is still registered well after the host has stopped waiting for it
+            SiteHost.WaitOutChanges(site, 17);
+            var sinceChange = new Stopwatch();
+            var before = await StillRegisteredTests.LeaveRegisteredAsync(site, sinceChange);
+
+            var stopwatch = Stopwatch.StartNew();
+            await using var host = await SiteHost.StartAsync((app, _) => app.MapSystemWeb("/", site));
+            Assert.True(stopwatch.Elapsed >= TimeSpan.FromSeconds(9), $"The host waited only {stopwatch.Elapsed}.");
+
+            // the wait is over, so a request gets 503 at once
+            stopwatch.Restart();
+            var first = await host.Client.GetAsync("/Echo.aspx");
+            Assert.True(first.StatusCode == HttpStatusCode.ServiceUnavailable, $"The first request got {(int)first.StatusCode}, {sinceChange.Elapsed} since the change.");
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"The first request took {stopwatch.Elapsed}.");
+            Assert.Single(host.Log.Entries, entry => entry.StartsWith("Warning", StringComparison.Ordinal) && entry.Contains("was still registered under app ID"));
+
+            // and once the AppDomain has left, a new one serves under the same app ID
+            var after = await WaitForOkAsync(host, TimeSpan.FromSeconds(30));
+            Assert.NotEqual(Lines.Get(before, "appDomain"), Lines.Get(after, "appDomain"));
+            Assert.Equal(Lines.Get(before, "appId"), Lines.Get(after, "appId"));
+        }
+        finally
+        {
+            SiteHost.Delete(site);
+        }
+    }
+
+    /// <summary>
     /// Requests <c>Echo.aspx</c> until it is answered with 200, failing the test if anything but 503 comes first, or
     /// nothing within <paramref name="timeout"/>.
     /// </summary>

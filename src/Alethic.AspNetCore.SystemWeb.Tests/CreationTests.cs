@@ -5,6 +5,11 @@ using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
 
+using Alethic.AspNetCore.SystemWeb.Logging;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Logging;
+
 using Xunit;
 
 namespace Alethic.AspNetCore.SystemWeb.Tests;
@@ -503,6 +508,35 @@ public static class Leave
         // nothing
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Client.GetAsync("/static.html")).StatusCode);
         Assert.Equal(3, File.ReadAllLines(created).Length);
+    }
+
+    /// <summary>
+    /// With <c>StartImmediately</c>, the default, they fail the host's start instead: one that has started is to have its
+    /// application's AppDomain.
+    /// </summary>
+    [Fact]
+    public async Task AppDomainsThatEachLeaveAspNetsTableWhileCreatedFailTheStart()
+    {
+        // of its own, as a failed start deletes the host's
+        var site = SiteHost.CopySite();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(site, "App_Code"));
+            File.WriteAllText(Path.Combine(site, "App_Code", "Leave.cs"), AlwaysLeavingAppInitialize);
+
+            var log = new LogCapture();
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SiteHost.StartAsync((app, _) => app.MapSystemWeb("/", site), log: log));
+            Assert.Contains("began to unload as it was created 3 times in a row", error.Message);
+            Assert.Equal(3, File.ReadAllLines(Path.Combine(site, "App_Data", "created")).Length);
+
+            // the log has it as an error, and says nothing of what becomes of requests: none ever reaches the application
+            Assert.Single(log.Records, record => record.Level == LogLevel.Error && record.Exception == error);
+            Assert.DoesNotContain(log.Records, record => record.Category == ApplicationLog.Category && record.Message.Contains("requests"));
+        }
+        finally
+        {
+            SiteHost.Delete(site);
+        }
     }
 
     [Fact]

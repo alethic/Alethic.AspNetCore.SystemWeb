@@ -32,8 +32,9 @@ Adds what the mappings need, and returns `services`. Call it before mapping. Cal
 - **On .NET 10** it also widens Kestrel's HTTP/2 connection window, unless the host sets a size other than Kestrel's
   default. See [servers](servers.md#the-http2-connection-window).
 - **The applications log** through the host's logging. See [logging](logging.md).
-- **They stop with the host**, once its server has stopped taking requests: all of them together, each within its
-  [`ShutdownTimeout`](#shutdowntimeout). See [starting and stopping](starting-and-stopping.md#stopping-the-host).
+- **They stop with the host**, once its server has stopped taking requests, or as the host is disposed of, if it never
+  stopped: all of them together, each within its [`ShutdownTimeout`](#shutdowntimeout). See
+  [starting and stopping](starting-and-stopping.md#stopping-the-host).
 
 ### `AddSystemWebApplication`
 
@@ -162,7 +163,9 @@ place of IIS's request filtering, without which the classic pipeline would serve
 `bool`. Defaults to `true`.
 
 Whether to create the application's first AppDomain as the mapping runs, rather than at the first request. An
-application that ASP.NET can't initialize then fails the mapping. Creating an AppDomain runs the application's
+application that ASP.NET can't initialize then fails the mapping, as does one whose new AppDomains begin to unload as
+they are created, three in a row. One whose last AppDomain, an earlier host's in the process say, is still registered
+with ASP.NET after 10 seconds starts without one. Creating an AppDomain runs the application's
 `PreApplicationStartMethod` and `AppInitialize` code; `Application_Start` runs at its first request either way. What
 creates the next AppDomain, after a recycle, is up to [`Recycling`](#recycling). See
 [starting and stopping](starting-and-stopping.md#startimmediately).
@@ -250,8 +253,9 @@ memory. The server's `MaxRequestBodySize` applies either way. See [request bodie
 `TimeSpan`. Defaults to 30 seconds.
 
 How long to wait, when the host stops, for the application's requests to finish and its AppDomains to unload, one still
-being created included. `Timeout.InfiniteTimeSpan` waits as long as that takes. Zero, or another negative value,
-starts the stop and doesn't wait for it. See [starting and stopping](starting-and-stopping.md#stopping-the-host).
+being created included. `Timeout.InfiniteTimeSpan` waits as long as that takes, and so does anything over `int.MaxValue`
+milliseconds, some 24.8 days: `TimeSpan.MaxValue`, say. Zero, or another negative value, starts the stop and doesn't
+wait for it. See [starting and stopping](starting-and-stopping.md#stopping-the-host).
 
 **Never checked.**
 
@@ -419,7 +423,10 @@ The rest come from a mapping, or from the first mapping of a registered applicat
 28. **`NotSupportedException`**, with `StartImmediately`: `The ASP.NET application for {VirtualPath} at {PhysicalPath}
     is in partial trust, which isn't supported: its AppDomain refuses the library. Its trust level must be Full.` See
     [web.config settings](web-config.md#trust).
-29. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
+29. **`InvalidOperationException`**, with `StartImmediately`: `The new ASP.NET AppDomain for {VirtualPath} at
+    {PhysicalPath} began to unload as it was created {Count} times in a row. Does the application's start-up change its
+    bin, App_Code, App_Browsers or web.config, or unload its AppDomain?` Or a deployment was still changing them.
+30. **`InvalidOperationException`**, with `StartImmediately`: `ASP.NET could not initialize the application for
     {VirtualPath} at {PhysicalPath}. The log has the details.` The log has ASP.NET's own error: code in `App_Code` that
     doesn't compile, say, or a `web.config` that doesn't parse.
 
@@ -479,9 +486,9 @@ These are built in. No option changes them.
 - **1 second**: how long requests get 503 when there is no AppDomain to call yet, though nothing has failed, before
   the next request looks again.
 - **10 seconds**: how long a new AppDomain waits for the last one to leave ASP.NET's table under the same app ID. After
-  that, requests get 503 until it has.
+  that, requests get 503 until it has, and a mapping with `StartImmediately` goes on without one.
 - **3**: how many new AppDomains in a row may begin to unload as they are created, before requests get 503 for 5
-  seconds.
+  seconds, or a mapping with `StartImmediately` fails.
 - **1 second**, under `Overlapped`: how long the host waits, once ASP.NET has decided to recycle, before it creates the
   new AppDomain; and again when a change makes the new one unload as it is created.
 - **5 seconds**, under `Overlapped`: from a failed attempt to the next, twice as long after each failure, up to

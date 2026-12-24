@@ -141,6 +141,10 @@ On both targets:
   failed.`, with the reason as its exception. An application value can be the reason: one whose type the AppDomain
   can't load, or a name that the application's start-up code has set already. See
   [values from the host](values.md#when-a-value-cant-cross).
+- `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was created {Count} times in a
+  row. Does the application's start-up change its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?`
+  (`InvalidOperationException`). Stop the application's start-up from changing what ASP.NET watches, or from unloading
+  its AppDomain. If a deployment was still writing to the application's folder, start the host again once it is done.
 
 ## Requests get 503
 
@@ -169,7 +173,8 @@ before the mapping can replace them is untested.
   Warning `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered under app ID {AppId}
   after {Seconds} s, so no new one was created; requests get 503 until it goes.` It is rare: an AppDomain left by an
   earlier host in the same process, say, which ASP.NET keeps while it waits out changes to its files, for as long as
-  `waitChangeNotification` and `maxWaitChangeNotification` say.
+  `waitChangeNotification` and `maxWaitChangeNotification` say. With `StartImmediately`, the host's start waits those 10
+  seconds, and then goes on: nothing is wrong with the application.
 - **The wait queue is full.** The log has the Warning `Requests to the ASP.NET application for {VirtualPath} at
   {PhysicalPath} get 503, as {Count} wait for a thread already, as many as its appRequestQueueLimit lets wait. Do its
   pages wait for something that doesn't come?`, at most once a minute. Find what the pages wait for, or raise
