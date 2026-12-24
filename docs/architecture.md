@@ -190,8 +190,12 @@ over before the last goes.
   that a fall back repeats goes as its UTC instant, which the other side turns back with `ToLocalTime`: a bit of
   `DateTime`'s own, which neither ticks nor kind show, tells it from the same clock time on the second pass, and only
   that conversion sets it. The .NET Framework side deserializes the streams as it makes the worker request, so that a
-  type the AppDomain can't load fails the request before any of the application's code runs, and puts the values in
-  `Items` in `SetEndOfSendNotification`. ASP.NET calls that with the request's new `HttpContext` before anything of the
+  type the AppDomain can't load fails the request before any of the application's code runs. BinaryFormatter by itself
+  doesn't fail for every such type: for a value inside a `Hashtable` or a `Dictionary<string, object>`, it puts an
+  object of its own in the value's place and goes on. So it is given a binder, `ValueBinder`, which looks for a type
+  where BinaryFormatter would, and throws if there is none. It also reads the name of .NET 10's core library, which .NET
+  10 writes for the `TimeSpan` of a `List<TimeSpan>`, as that of .NET Framework's. The values go in `Items` in
+  `SetEndOfSendNotification`. ASP.NET calls that with the request's new `HttpContext` before anything of the
   application's, the first `Application_Start` and the modules' `Init` included, and outside any `try`, so it does
   nothing there that can throw.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a

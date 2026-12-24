@@ -114,8 +114,10 @@ A value matches by its exact type: an enum, or an array of another kind, is not 
 it. A request value does both for each request. An application value is serialized once, at the mapping, and
 deserialized once in each AppDomain.
 
-- **Its type must load in the application's AppDomain,** from the application's `bin` or the GAC. A type of the host's
-  own assembly loads only if the application's `bin` has that assembly too.
+- **Its type must load in the application's AppDomain,** from the application's `bin` or the GAC, and so must the types
+  of what is in it: the items of a collection, or what a field holds, even a field that the application's older build of
+  a shared type doesn't have. A type of the host's own assembly loads only if the application's `bin` has that assembly
+  too.
 - **On a .NET Framework host,** that is any serializable type that the application can load: an enum, an array, a
   collection, a `[Serializable]` type of a library they share.
 - **On a .NET 10 host,** BinaryFormatter is gone from .NET, and the host turns it back on. It references Microsoft's
@@ -133,10 +135,12 @@ deserialized once in each AppDomain.
   The switch is the whole process's: it turns BinaryFormatter on for everything else in the host too. The library never
   sets it. Even then, .NET Framework must find the type by the assembly name that .NET 10 writes:
   - **a type of .NET's core library,** such as an array, `List<T>`, `Dictionary<TKey, TValue>`, `Hashtable`, `Version`
-    or an enum such as `DayOfWeek`, goes with no assembly name, and .NET Framework looks for it in its own core library,
-    `mscorlib`, which has all of these;
+    or an enum such as `DayOfWeek`, goes with no assembly name or, like the `TimeSpan` of a `List<TimeSpan>`, with that
+    of .NET 10's own core library. Either way it is looked for in .NET Framework's, `mscorlib`, which has all of these;
   - **a type of another framework assembly** goes with the name of the .NET Framework assembly it came from, where .NET
-    10 records one, as it does for `HashSet<T>` (`System.Core`) and `Uri` (`System`);
+    10 records one, as it does for `HashSet<T>` (`System.Core`) and `Uri` (`System`), and otherwise with that of .NET
+    10's own, which .NET Framework has too for `HttpStatusCode` (`System.Net.Primitives`), say, but not for `UriKind`
+    (`System.Private.Uri`);
   - **a type from a library that the application also has** needs that library built for `netstandard2.0`, or for
     `net48` and `net10.0` under one name.
 
@@ -160,7 +164,7 @@ A request value:
 | A function that throws | each request, in the middleware | its exception comes out of the middleware, before anything of the request crosses |
 | A value that BinaryFormatter can't serialize | same | `InvalidOperationException`: `The request value "{name}" for the classic ASP.NET application at {VirtualPath} can't cross into ASP.NET's AppDomain: BinaryFormatter can't serialize its {type}.`, with BinaryFormatter's exception inside |
 | A value that needs BinaryFormatter, on a .NET 10 host that hasn't turned it on | same | `InvalidOperationException`: `The request value "{name}" for the classic ASP.NET application at {VirtualPath} is a {type}, which crosses into ASP.NET's AppDomain only through BinaryFormatter. .NET 10 runs BinaryFormatter only in an application that references the System.Runtime.Serialization.Formatters package and sets EnableUnsafeBinaryFormatterSerialization.` |
-| A value whose type the application's AppDomain can't load, or whose deserialization throws | each request, in the AppDomain | 500, with no body, before any of the application's code for the request runs. The log has the Error `Processing the request to {path} in ASP.NET AppDomain {id} (host {token}) failed.`, from the .NET Framework side, with `The request value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}` |
+| A value whose type, or that of something in it, the application's AppDomain can't load, or whose deserialization throws | each request, in the AppDomain | 500, with no body, before any of the application's code for the request runs. The log has the Error `Processing the request to {path} in ASP.NET AppDomain {id} (host {token}) failed.`, from the .NET Framework side, with `The request value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}` |
 
 What comes out of the middleware is the host's to handle, as for any middleware that throws: ASP.NET Core answers 500,
 or the host's exception handler does, and logs it. A host that wants a request without the value to go on returns
@@ -173,7 +177,7 @@ An application value:
 | An empty name, one that ASP.NET or the .NET Framework keeps an AppDomain's own data or settings under, or one that begins with `.`, since those are kept for ASP.NET's own | at the mapping | `ArgumentException`, out of the mapping |
 | A value that BinaryFormatter can't serialize | same | `ArgumentException`: `The application value "{name}" for the classic ASP.NET application at {VirtualPath} can't cross into ASP.NET's AppDomain: BinaryFormatter can't serialize its {type}.`, with BinaryFormatter's exception inside |
 | A value that needs BinaryFormatter, on a .NET 10 host that hasn't turned it on | same | `ArgumentException`: `The application value "{name}" for the classic ASP.NET application at {VirtualPath} is a {type}, which crosses into ASP.NET's AppDomain only through BinaryFormatter. .NET 10 runs BinaryFormatter only in an application that references the System.Runtime.Serialization.Formatters package and sets EnableUnsafeBinaryFormatterSerialization.` |
-| A value whose type the application's AppDomain can't load, or whose deserialization throws | as each AppDomain is created | the AppDomain isn't created, and nothing of the application's after its start-up code runs in it. The log has the .NET Framework side's Error `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`, with `The application value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}` |
+| A value whose type, or that of something in it, the application's AppDomain can't load, or whose deserialization throws | as each AppDomain is created | the AppDomain isn't created, and nothing of the application's after its start-up code runs in it. The log has the .NET Framework side's Error `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`, with `The application value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}` |
 | A name that the application's start-up code has given data of its own | same | the same, with `The application value "{name}" can't be given: the AppDomain has data of that name already, which the application's start-up code may have set.` |
 
 An AppDomain that isn't created fails as any other does: the host's start, with `StartImmediately`; later, the request

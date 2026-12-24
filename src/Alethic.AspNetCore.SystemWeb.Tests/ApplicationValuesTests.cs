@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -81,6 +82,40 @@ public sealed class ApplicationValuesTests
             }
         }
         """;
+
+#if !NET
+    /// <summary>
+    /// An assembly for bin with a type that throws an exception of the assembly's own as it is deserialized.
+    /// </summary>
+    const string ClosedShop = """
+        using System;
+        using System.Runtime.Serialization;
+
+        namespace Shop
+        {
+            [Serializable]
+            public class Order : ISerializable
+            {
+                protected Order(SerializationInfo info, StreamingContext context)
+                {
+                    throw new ClosedException();
+                }
+
+                public void GetObjectData(SerializationInfo info, StreamingContext context)
+                {
+                }
+            }
+
+            public class ClosedException : Exception
+            {
+                public ClosedException()
+                    : base("The shop is closed.")
+                {
+                }
+            }
+        }
+        """;
+#endif
 
     /// <summary>
     /// <c>Values.ashx</c>, asked for the AppDomain's data of <paramref name="names"/>.
@@ -259,7 +294,51 @@ public sealed class ApplicationValuesTests
         });
 
         Assert.StartsWith("Creating the ASP.NET AppDomain for / at ", thrown.Message);
-        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain for / at ") && entry.Contains("The application value \"Shop.Host\" couldn't be deserialized in ASP.NET's AppDomain: Unable to find assembly 'Alethic.AspNetCore.SystemWeb.Tests, "));
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain for / at ") && entry.Contains("The application value \"Shop.Host\" couldn't be deserialized in ASP.NET's AppDomain: System.IO.FileNotFoundException: Could not load file or assembly 'Alethic.AspNetCore.SystemWeb.Tests, "));
+    }
+
+    /// <summary>
+    /// The same for a value inside another, of a type that the assembly the application has lacks, as an older build of a library
+    /// they share may. In these collections BinaryFormatter by itself puts an object of its own in the value's place, and
+    /// throws nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(Hashtable))]
+    [InlineData(typeof(Dictionary<string, object>))]
+    public async Task NestedValueOfATypeTheApplicationCantLoadFailsTheCreation(Type collection)
+    {
+        var settings = (IDictionary)Activator.CreateInstance(collection);
+        settings["order"] = new StandIn("Shop.Order", typeof(object).Assembly.FullName);
+        var log = new LogCapture().Expect("Creating the ASP.NET AppDomain for / at ");
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var host = await SiteHost.StartAsync(configure: options => options.ApplicationValues["Shop.Settings"] = settings, log: log);
+        });
+
+        Assert.StartsWith("Creating the ASP.NET AppDomain for / at ", thrown.Message);
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain for / at ") && entry.Contains("The application value \"Shop.Settings\" couldn't be deserialized in ASP.NET's AppDomain: System.TypeLoadException: Could not load type 'Shop.Order' from assembly 'mscorlib, "));
+    }
+
+    /// <summary>
+    /// The failure is logged in the default AppDomain, which can't be given an exception of the application's own, as it can't
+    /// load its type, and as this one can't be serialized either. The log names the value even so, and has what the exception
+    /// says.
+    /// </summary>
+    [Fact]
+    public async Task ValueWhoseTypeThrowsFailsTheCreation()
+    {
+        var log = new LogCapture().Expect("Creating the ASP.NET AppDomain for / at ");
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var host = await SiteHost.StartAsync(configure: options =>
+            {
+                Compiler.Compile(options.PhysicalPath, "bin", "Shop", ClosedShop);
+                options.ApplicationValues["Shop.Order"] = new StandIn("Shop.Order", "Shop");
+            }, log: log);
+        });
+
+        Assert.StartsWith("Creating the ASP.NET AppDomain for / at ", thrown.Message);
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain for / at ") && entry.Contains("The application value \"Shop.Order\" couldn't be deserialized in ASP.NET's AppDomain: ") && entry.Contains("Shop.ClosedException: The shop is closed."));
     }
 
     [Serializable]

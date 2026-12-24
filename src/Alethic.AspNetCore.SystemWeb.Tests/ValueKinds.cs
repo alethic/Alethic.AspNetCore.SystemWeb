@@ -55,6 +55,14 @@ static class ValueKinds
         ("sbytes", new sbyte[] { -1, 2 }, "System.SByte[]: [-1,2]"),
         ("list", new List<string> { "a", "b" }, "System.Collections.Generic.List`1[System.String]: [\"a\",\"b\"]"),
         ("dictionary", new Dictionary<string, int> { ["a"] = 1 }, "System.Collections.Generic.Dictionary`2[System.String,System.Int32]: [[a, 1]]"),
+#if !NET
+
+        // from a .NET 10 host: generic types over what .NET 10 has in System.Private.CoreLib, and an enum that it has in an
+        // assembly of which .NET Framework has another version
+        ("timeSpans", StandIn.ListFromNet10(TimeSpan.FromTicks(1), TimeSpan.FromTicks(-1)), "System.Collections.Generic.List`1[System.TimeSpan]: [1,-1]"),
+        ("days", StandIn.ListFromNet10(DayOfWeek.Monday, DayOfWeek.Friday), "System.Collections.Generic.List`1[System.DayOfWeek]: [Monday,Friday]"),
+        ("status", new StandIn("System.Net.HttpStatusCode", "System.Net.Primitives, Version=10.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a", ("value__", 404)), "System.Net.HttpStatusCode: NotFound"),
+#endif
     ];
 
     /// <summary>
