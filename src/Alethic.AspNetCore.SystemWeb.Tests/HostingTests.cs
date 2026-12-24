@@ -1,11 +1,17 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Logging;
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
 
 using Xunit;
 
@@ -175,8 +181,42 @@ public static class Leave
         Assert.Equal("/extra", Lines.Get(text, "pathInfo"));
     }
 
-    [Fact]
-    public async Task StoppingUnloadsPromptly()
+    /// <summary>
+    /// With the default <c>ShutdownTimeout</c>, and with one longer than the 24.8 days that .NET can wait at most: 25 days, and
+    /// <see cref="TimeSpan.MaxValue"/>.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(25 * TimeSpan.TicksPerDay)]
+    [InlineData(long.MaxValue)]
+    public async Task StoppingUnloadsPromptly(long? shutdownTimeout)
+    {
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            // before the application starts, so its first AppDomain has it
+            File.WriteAllText(Path.Combine(options.PhysicalPath, "Global.asax"), EndingGlobalAsax);
+            if (shutdownTimeout is { } ticks)
+                options.ShutdownTimeout = new TimeSpan(ticks);
+        });
+
+        var appDomain = Lines.Get(await host.Client.GetStringAsync("/Echo.aspx"), "appDomain")?.Split(' ')[1];
+        Assert.NotNull(appDomain);
+
+        var stopwatch = Stopwatch.StartNew();
+        await host.StopAsync();
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"Stopping took {stopwatch.Elapsed}.");
+        AssertEnded(host.SitePath, appDomain);
+    }
+
+    /// <summary>
+    /// As when a program only disposes of its host, or its host's start fails.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+#if NET
+    [InlineData(false)]
+#endif
+    public async Task DisposingWithoutStoppingStopsTheApplication(bool synchronously)
     {
         await using var host = await SiteHost.StartAsync(configure: options =>
         {
@@ -187,14 +227,87 @@ public static class Leave
         var appDomain = Lines.Get(await host.Client.GetStringAsync("/Echo.aspx"), "appDomain")?.Split(' ')[1];
         Assert.NotNull(appDomain);
 
-        var stopwatch = Stopwatch.StartNew();
-        await host.StopAsync();
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"Stopping took {stopwatch.Elapsed}.");
+        await host.DisposeHostAsync(synchronously);
+        AssertEnded(host.SitePath, appDomain);
+        await AssertStoppedAsync(host.Log, host.SitePath, "/");
+    }
 
-        // Application_End runs just before the AppDomain unloads: its line is there now only if stopping waited
-        var ended = Path.Combine(host.SitePath, "App_Data", "ended.txt");
-        Assert.True(File.Exists(ended), "Application_End had not run when stopping returned.");
-        Assert.Contains(appDomain, File.ReadAllLines(ended));
+    /// <summary>
+    /// With a page that outlives the stop, which says so: a disposal that stopped the application again would wait for the page
+    /// again, and say so again.
+    /// </summary>
+    [Fact]
+    public async Task DisposingAfterStoppingDoesNothingMore()
+    {
+        const string NotUnloaded = " did not unload within ";
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync(configure: options => options.ShutdownTimeout = TimeSpan.FromSeconds(1), shutdownTimeout: TimeSpan.FromSeconds(1));
+
+        var request = host.Client.GetAsync(pages.Url);
+        try
+        {
+            Assert.True(await WaitUntilAsync(() => pages.Count > 0 || request.IsCompleted, TimeSpan.FromSeconds(60)), "The page did not run within 60 seconds.");
+            Assert.False(request.IsCompleted, "The request ended before the host stopped.");
+
+            await host.StopAsync();
+            Assert.Single(host.Log.Entries, entry => entry.Contains(NotUnloaded));
+
+            await host.DisposeHostAsync();
+            Assert.Single(host.Log.Entries, entry => entry.Contains(NotUnloaded));
+        }
+        finally
+        {
+            await pages.GoAsync(request);
+        }
+
+        // nothing in the folder may change before the AppDomain has gone, and disposing deletes it
+        Assert.True(await WaitUntilAsync(() => host.Log.Entries.Any(entry => entry.Contains(" has unloaded, ")), TimeSpan.FromSeconds(30)), "The AppDomain did not unload within 30 seconds of the page's end.");
+    }
+
+    [Fact]
+    public async Task StartThatFailsForATakenPortStopsTheApplication()
+    {
+        // which the server finds once the application has started
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            await FailedStartStopsTheApplicationAsync<IOException>(addServices: services => services.Configure<KestrelServerOptions>(options => options.Listen((IPEndPoint)listener.LocalEndpoint)));
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public Task StartThatFailsForALaterApplicationStopsTheFirst() => FailedStartStopsTheApplicationAsync<DirectoryNotFoundException>(mapLater: (app, site) => app.MapSystemWeb("/", Path.Combine(site, "missing")));
+
+    /// <summary>
+    /// Has a host whose application has started fail to start with a <typeparamref name="TException"/>, for what
+    /// <paramref name="mapLater"/>, given the site's path, maps after it, or what <paramref name="addServices"/> adds; and checks
+    /// that the application has stopped once the host has been disposed of, as <c>Run</c> does then.
+    /// </summary>
+    static async Task FailedStartStopsTheApplicationAsync<TException>(Action<IApplicationBuilder, string>? mapLater = null, Action<IServiceCollection>? addServices = null) where TException : Exception
+    {
+        // of its own, as a failed start deletes the host's
+        var site = SiteHost.CopySite();
+        try
+        {
+            var log = new LogCapture();
+            await Assert.ThrowsAsync<TException>(() => SiteHost.StartAsync((app, _) =>
+            {
+                app.MapSystemWeb("/legacy", site);
+                mapLater?.Invoke(app, site);
+            }, log: log, addServices: addServices));
+
+            Assert.Single(log.Entries, entry => entry.Contains(" created in "));
+            await AssertStoppedAsync(log, site, "/legacy");
+        }
+        finally
+        {
+            SiteHost.Delete(site);
+        }
     }
 
     [Fact]
@@ -385,6 +498,30 @@ public static class Leave
         var file = Path.Combine(site, "web.config");
         var config = File.ReadAllText(file);
         File.WriteAllText(file, config.Insert(config.IndexOf("<system.web>", StringComparison.Ordinal) + "<system.web>".Length, trust));
+    }
+
+    /// <summary>
+    /// Checks that <see cref="EndingGlobalAsax"/> has run <c>Application_End</c> in the AppDomain with the ID
+    /// <paramref name="appDomain"/>. It runs just before the AppDomain unloads: its line is there only if what stopped the host
+    /// waited for that.
+    /// </summary>
+    static void AssertEnded(string site, string appDomain)
+    {
+        var ended = Path.Combine(site, "App_Data", "ended.txt");
+        Assert.True(File.Exists(ended), "Application_End has not run.");
+        Assert.Contains(appDomain, File.ReadAllLines(ended));
+    }
+
+    /// <summary>
+    /// Checks that the application of a host that has gone, on <paramref name="site"/> at <paramref name="virtualPath"/>, has
+    /// stopped, once, and given back its app ID: the next host's application on that folder and path gets the same.
+    /// </summary>
+    static async Task AssertStoppedAsync(LogCapture log, string site, string virtualPath)
+    {
+        Assert.Single(log.Entries, entry => entry.Contains($"ASP.NET for {virtualPath} at ") && entry.Contains(" stopped in "));
+
+        await using var next = await SiteHost.StartAsync((app, _) => app.MapSystemWeb(virtualPath, site, options => options.StartImmediately = false));
+        Assert.Equal(log.AppId, next.Log.AppId);
     }
 
     /// <summary>

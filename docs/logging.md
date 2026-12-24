@@ -223,7 +223,8 @@ backslash. A message that can come again and again says how often it is logged a
   requests with the error until it unloads the AppDomain.`
 - **Warning**, host side (108): `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was
   created {Count} times in a row, so requests get 503 for the next {Seconds} s. Does the application's start-up change
-  its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?`
+  its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?` As the host starts, it is the Error 104
+  instead, whose exception says so.
 - **Information**, .NET Framework side (415): `The ASP.NET AppDomain for {vp} at {pp} began to unload while it was
   created, and was let go.` It began to unload as it came up, after a change to the application's files, say, or as
   its start-up code asked. Another attempt follows. If it unloaded before ASP.NET had initialized it, ASP.NET also
@@ -232,7 +233,8 @@ backslash. A message that can come again and again says how often it is logged a
 - **Information**, host side (109): `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} is still
   registered under app ID {AppId}; waiting up to {Seconds} s for it to go.`
 - **Warning**, host side (110): `The last ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} was still registered
-  under app ID {AppId} after {Seconds} s, so no new one was created; requests get 503 until it goes.`
+  under app ID {AppId} after {Seconds} s, so no new one was created; requests get 503 until it goes.` A host that is
+  starting then goes on without one.
 - **Warning**, .NET Framework side (416): `Unregistering the ISAPIRuntime of the ASP.NET AppDomain for {vp} at {pp}
   (host {token}) failed.` Not for an AppDomain that has unloaded meanwhile, which is nothing to report.
 - **Error**, .NET Framework side (417): `The ASP.NET AppDomain for {vp} at {pp} (host {token}) failed to start, and
@@ -436,6 +438,8 @@ backslash. A message that can come again and again says how often it is logged a
   it unloads.`
 
 ### When the host stops
+
+The same lines come as the host is disposed of, if it never stopped: when it fails to start, say.
 
 - **Information**, host side (127): `Stopping the ASP.NET application for {VirtualPath} at {PhysicalPath} with {Count}
   call(s) into ASP.NET still running; waiting up to {Timeout} for its AppDomains to unload.` Only if any are running.

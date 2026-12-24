@@ -40,7 +40,7 @@ public sealed class SystemWebApplicationTests
 
         public void BackOffLong() => BackOff(RetryDelay);
 
-        protected override HostSlot? CreateHost()
+        protected override HostSlot? CreateHost(bool starting)
         {
             Attempts++;
             return createHost(this);

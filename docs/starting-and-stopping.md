@@ -194,20 +194,31 @@ With it on:
   The .NET Framework side's Error in the log has the reason as its exception:
 
   `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`
+- **So do new AppDomains that begin to unload as they are created,** three in a row, with an
+  `InvalidOperationException`:
+
+  `The new ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} began to unload as it was created {Count} times in a
+  row. Does the application's start-up change its bin, App_Code, App_Browsers or web.config, or unload its AppDomain?`
+
+  A deployment that is still writing to any of these as the host starts can cause it too.
+- **An application whose last AppDomain is still registered with ASP.NET** after 10 s starts without one. That is rare:
+  an earlier host in the same process left it, say, for an application on the same folder and virtual path. Requests get
+  503 until it has gone, and the next one then creates the AppDomain. The table
+  [below](#a-broken-application-after-start) has what the log says.
 - **Several applications start one after another,** as a process creates one AppDomain at a time
   ([Mapping an application](mapping.md#several-applications-and-their-order)): the host's start takes as long as all
   of their creations, and one application's slow start-up code delays the next.
 
 Choosing:
 
-- **On:** the server listens only once each application has its first AppDomain, on both targets, and a broken
-  application fails the host's start, where it is seen at once.
+- **On:** the server listens only once each application has its first AppDomain, except in the rare case above, on both
+  targets, and a broken application fails the host's start, where it is seen at once.
 - **Off** starts the host sooner, and the first request to each application waits for its AppDomain. A broken
   application then shows only in its answers ([below](#a-broken-application-after-start)).
 
 Nothing requests a page as the host starts, under `Overlapped` either: the warm-up URLs are for recycles. So a host that
-listens has its applications' AppDomains, but `Application_Start` runs only at each application's first request. There
-is no API to ask whether an application is up, for a health check say.
+listens has its applications' AppDomains, except in that rare case, but `Application_Start` runs only at each
+application's first request. There is no API to ask whether an application is up, for a health check say.
 
 ## A broken application after start
 
@@ -267,6 +278,11 @@ Framework ones go in the `Main` of [A .NET Framework 4.8 host](getting-started.m
 have `System`, for `TimeSpan`, and `Microsoft.AspNetCore.Hosting`, for `UseShutdownTimeout`.
 
 - **When.** The library stops its applications once the server has stopped taking requests, all of them at once.
+- **A host that is disposed of without having stopped** stops them then, in the same way. That goes for one that fails
+  to start once its applications have, for a port that is taken say: `Run` disposes of it before it throws. A mapping on
+  a .NET 10 `WebApplication` throws before `Run`, though ([above](#where-its-exceptions-come-out)), so the applications
+  mapped before it stop only if the program disposes of the `WebApplication` itself, as `await using` does. Disposing of
+  a host that has stopped does nothing more to them.
 - **In order.** For each application, its requests finish, its registered objects stop, `Application_End` runs, and its
   AppDomains unload.
 - **The two timeouts add up.** The host's own comes first: `HostOptions.ShutdownTimeout` on .NET 10, which is 30 s by
@@ -274,8 +290,9 @@ have `System`, for `TimeSpan`, and `Microsoft.AspNetCore.Hosting`, for `UseShutd
   each application's `ShutdownTimeout`, 30 s by default, bounds its stop, an AppDomain still being created included.
   With the defaults, the two come to 60 s on .NET 10, and 35 s on .NET Framework. A service has only so long to stop:
   [Running as a Windows service](deployment.md#running-as-a-windows-service) says what that means.
-- **`Timeout.InfiniteTimeSpan`** as `ShutdownTimeout` waits as long as the application takes. Zero, or a negative
-  value other than that, starts the application's stop and doesn't wait for it.
+- **`Timeout.InfiniteTimeSpan`** as `ShutdownTimeout` waits as long as the application takes, and so does anything over
+  `int.MaxValue` milliseconds, some 24.8 days: `TimeSpan.MaxValue`, say. Zero, or a negative value other than the first,
+  starts the application's stop and doesn't wait for it.
 - **The log**, for each application, says first, at Information, how many calls into ASP.NET were still running, if
   any were, and how long it waits for them:
 

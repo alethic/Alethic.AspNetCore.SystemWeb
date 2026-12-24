@@ -109,17 +109,18 @@ public sealed class SiteHost : IAsyncDisposable
         try
         {
             map(app, site);
+            await app.StartAsync();
         }
         catch
         {
+            // as Run does with a host that fails to start: it only disposes of it
             await app.DisposeAsync();
             Delete(site);
             throw;
         }
 
-        await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-        return new SiteHost(site, new Uri(address), log, () => app.StopAsync(), () => app.DisposeAsync());
+        return new SiteHost(site, new Uri(address), log, app, () => app.StopAsync());
 #else
         var builder = new WebHostBuilder()
             .ConfigureLogging(logging => AddLogging(logging, log))
@@ -157,7 +158,7 @@ public sealed class SiteHost : IAsyncDisposable
         }
 
         var address = host.ServerFeatures.Get<IServerAddressesFeature>()!.Addresses.First();
-        return new SiteHost(site, new Uri(address), log, () => host.StopAsync(), () => { host.Dispose(); return default; });
+        return new SiteHost(site, new Uri(address), log, host, () => host.StopAsync());
 #endif
     }
 
@@ -227,16 +228,17 @@ public sealed class SiteHost : IAsyncDisposable
             Copy(directory, Path.Combine(target, Path.GetFileName(directory)));
     }
 
+    readonly IDisposable host;
     readonly Func<Task> stop;
-    readonly Func<ValueTask> dispose;
+    bool disposed;
 
-    SiteHost(string sitePath, Uri address, LogCapture log, Func<Task> stop, Func<ValueTask> dispose)
+    SiteHost(string sitePath, Uri address, LogCapture log, IDisposable host, Func<Task> stop)
     {
         SitePath = sitePath;
         Address = address;
         Log = log;
+        this.host = host;
         this.stop = stop;
-        this.dispose = dispose;
         Client = CreateClient();
     }
 
@@ -278,16 +280,35 @@ public sealed class SiteHost : IAsyncDisposable
     public Task StopAsync() => stop();
 
     /// <summary>
-    /// Stops the host, and has the test fail, once it has ended, if the host logged an error that the test did not
-    /// <see cref="LogCapture.Expect"/>. What the host logged goes to the test's output, which a failed test shows.
+    /// Disposes of the host as it is, running if the test hasn't stopped it, and has <see cref="DisposeAsync"/> leave it alone:
+    /// as <c>await using</c> does, or, <paramref name="synchronously"/>, as <c>using</c> does, the only way a web host on
+    /// .NET Framework has.
+    /// </summary>
+    public ValueTask DisposeHostAsync(bool synchronously = false)
+    {
+        disposed = true;
+        if (!synchronously && host is IAsyncDisposable asynchronous)
+            return asynchronous.DisposeAsync();
+
+        host.Dispose();
+        return default;
+    }
+
+    /// <summary>
+    /// Stops the host and disposes of it, unless the test has disposed of it, and has the test fail, once it has ended, if the
+    /// host logged an error that the test did not <see cref="LogCapture.Expect"/>. What the host logged goes to the test's
+    /// output, which a failed test shows.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
         Client.Dispose();
         try
         {
-            await stop();
-            await dispose();
+            if (!disposed)
+            {
+                await stop();
+                await DisposeHostAsync();
+            }
         }
         finally
         {
