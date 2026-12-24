@@ -74,7 +74,9 @@ unsafe struct NativeFlush
 
     /// <summary>
     /// A manual-reset event the host is to set once there is room again, if it answers with
-    /// <see cref="NativeBridgeTable.Wait"/>; or null, if ASP.NET won't wait. The host keeps a duplicate.
+    /// <see cref="NativeBridgeTable.Wait"/>; or null, if ASP.NET won't wait, as the request ends with this part, or as another
+    /// part of the same flush follows it. So the host knows that one follows a part with neither this nor <see cref="End"/>. The
+    /// host keeps a duplicate.
     /// </summary>
     public IntPtr Room;
 

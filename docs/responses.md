@@ -56,7 +56,9 @@ it is flushed, and when the client goes, the page stops at its next row.
 ## A client that has gone
 
 - **The next flush throws** an `HttpException`: `The remote host closed the connection. The error code is
-  0x800704CD.`, as under IIS. So does a flush that was waiting for that client.
+  0x800704CD.`, as under IIS. So does a flush that was waiting for that client, unless the last of a response with a
+  `Content-Length` was on its way by then: the client may have left because it has all of it, so the code after the
+  flush still runs.
 - **`Response.IsClientConnected` is false** once the client has gone, once the host has given up on the request
   ([below](#when-the-host-gives-up-on-a-request)), or once the response has failed. Check it in a loop that writes, as
   the page above does.

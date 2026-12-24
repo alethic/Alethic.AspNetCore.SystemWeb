@@ -6,9 +6,10 @@ using System.Threading.Tasks;
 namespace Alethic.AspNetCore.SystemWeb.Tests;
 
 /// <summary>
-/// What middleware may put in the place of a response's body: passes on at once whatever is written to it.
+/// What middleware may put in the place of a response's body: passes on at once whatever is written to it. A write then
+/// returns, or, given <paramref name="passed"/>, once that has, which is told how many bytes have been passed on.
 /// </summary>
-sealed class PassingStream(Stream inner) : Stream
+sealed class PassingStream(Stream inner, Func<int, Task>? passed = null) : Stream
 {
 
     public override bool CanRead => false;
@@ -33,6 +34,11 @@ sealed class PassingStream(Stream inner) : Stream
 
     public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
 
-    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => inner.WriteAsync(buffer, offset, count, cancellationToken);
+    public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        await inner.WriteAsync(buffer, offset, count, cancellationToken);
+        if (passed != null)
+            await passed(count);
+    }
 
 }

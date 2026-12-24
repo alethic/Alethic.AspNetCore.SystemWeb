@@ -258,6 +258,18 @@ static unsafe class HostBridge
         }
     }
 
+    static int OnFinishFlush(long request)
+    {
+        try
+        {
+            return RequestState.FromId(request).FinishFlush();
+        }
+        catch
+        {
+            return NativeBridgeTable.ClientGone;
+        }
+    }
+
     static int OnIsClientConnected(long request)
     {
         try
@@ -441,6 +453,9 @@ static unsafe class HostBridge
     static int Flush(long request, NativeFlush* flush) => OnFlush(request, flush);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int FinishFlush(long request) => OnFinishFlush(request);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     static int IsClientConnected(long request) => OnIsClientConnected(request);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
@@ -471,6 +486,7 @@ static unsafe class HostBridge
     {
         t->ReadBody = (IntPtr)(delegate* unmanaged[Stdcall]<long, byte*, int, IntPtr, int>)&ReadBody;
         t->Flush = (IntPtr)(delegate* unmanaged[Stdcall]<long, NativeFlush*, int>)&Flush;
+        t->FinishFlush = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&FinishFlush;
         t->IsClientConnected = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&IsClientConnected;
         t->CloseConnection = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&CloseConnection;
         t->HostCreating = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostCreating;
@@ -508,6 +524,7 @@ static unsafe class HostBridge
     // the delegates behind the published pointers live as long as the process
     static readonly ReadBodyCallback readBody = OnReadBody;
     static readonly FlushCallback flush = OnFlush;
+    static readonly LongCallback finishFlush = OnFinishFlush;
     static readonly LongCallback isClientConnected = OnIsClientConnected;
     static readonly LongCallback closeConnection = OnCloseConnection;
     static readonly TokenCallback hostCreating = OnHostCreating;
@@ -522,6 +539,7 @@ static unsafe class HostBridge
     {
         t->ReadBody = Marshal.GetFunctionPointerForDelegate(readBody);
         t->Flush = Marshal.GetFunctionPointerForDelegate(flush);
+        t->FinishFlush = Marshal.GetFunctionPointerForDelegate(finishFlush);
         t->IsClientConnected = Marshal.GetFunctionPointerForDelegate(isClientConnected);
         t->CloseConnection = Marshal.GetFunctionPointerForDelegate(closeConnection);
         t->HostCreating = Marshal.GetFunctionPointerForDelegate(hostCreating);

@@ -8,7 +8,7 @@ using System.Web;
 /// <summary>
 /// Writes 64 KB, or the file in App_Data that its query names, and flushes, count times, asynchronously with how=async. How
 /// many have been flushed, and what ended it if not their number, a request is told that names this one's token as outcome.
-/// With cache=1 anyone may keep the response.
+/// With cache=1 anyone may keep the response, and with a length its head says that it is so long.
 /// With how=watch it sends one whole answer, and then goes on until the client has gone, for up to 20 seconds.
 /// </summary>
 public class FloodHandler : HttpTaskAsyncHandler
@@ -34,7 +34,16 @@ public class FloodHandler : HttpTaskAsyncHandler
         {
             response.AppendHeader("Content-Length", "8");
             response.Write("answered");
-            response.Flush();
+            try
+            {
+                response.Flush();
+            }
+            catch (HttpException e)
+            {
+                outcomes[token] = "ended by 0x" + e.ErrorCode.ToString("X8");
+                throw;
+            }
+
             outcomes[token] = "answered";
             for (int i = 0; i < 1000 && response.IsClientConnected; i++)
                 await Task.Delay(20);
@@ -48,6 +57,9 @@ public class FloodHandler : HttpTaskAsyncHandler
             response.Cache.SetCacheability(HttpCacheability.Public);
             response.Cache.SetMaxAge(TimeSpan.FromMinutes(1));
         }
+
+        if (context.Request.QueryString["length"] != null)
+            response.AppendHeader("Content-Length", context.Request.QueryString["length"]);
 
         int count = int.Parse(context.Request.QueryString["count"]);
         char[] piece = new string('x', 64 * 1024).ToCharArray();

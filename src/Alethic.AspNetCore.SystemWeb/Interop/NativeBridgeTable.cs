@@ -99,11 +99,21 @@ struct NativeBridgeTable
 
     /// <summary>
     /// Host: <c>int (long request, NativeFlush* flush)</c>. Takes the next part of the response, to write it to the client in
-    /// its own time. Returns <see cref="GoOn"/>, <see cref="ClientGone"/>, or <see cref="Wait"/> if so much waits to be
-    /// written that ASP.NET should too, which it answers only if given <see cref="NativeFlush.Room"/>; it has the part all
-    /// the same.
+    /// its own time. Returns <see cref="GoOn"/>; <see cref="ClientGone"/>, if the client had gone before the first part of the
+    /// same flush came, or that flush has failed since, as <see cref="FinishFlush"/> has it; or <see cref="Wait"/>, if so much
+    /// waits to be written that ASP.NET should too, which it answers only if given <see cref="NativeFlush.Room"/>. It has the
+    /// part all the same.
     /// </summary>
     public IntPtr Flush;
+
+    /// <summary>
+    /// Host: <c>int (long request)</c>. What became of a flush that was answered with <see cref="Wait"/>, once the host has set
+    /// its event. Returns <see cref="ClientGone"/> if writing the response has failed, ASP.NET has closed the connection, or the
+    /// client has gone before it could have the whole response; otherwise <see cref="GoOn"/>. That is not whether
+    /// <see cref="IsClientConnected"/>: a client may well leave once it has all of it, and the flush that brought it the last
+    /// has not failed for that.
+    /// </summary>
+    public IntPtr FinishFlush;
 
     /// <summary>
     /// Host: <c>int (long request)</c>.

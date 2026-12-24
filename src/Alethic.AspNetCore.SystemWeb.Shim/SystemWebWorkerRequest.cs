@@ -502,14 +502,15 @@ class SystemWebWorkerRequest : HttpWorkerRequest
     /// Hands over what there is of the response, or, called <paramref name="again"/> once the host has had room, finishes
     /// that. Returns <see cref="NativeBridgeTable.Wait"/> if there is none yet. Throws what IIS does, with the same error
     /// code, once the client has gone: an application that sends for as long as there is someone to send to ends by it. So does
-    /// one whose response can't be whole any more.
+    /// one whose response can't be whole any more. A client that leaves with the whole response fails only the next flush, not
+    /// the one that brought it.
     /// </summary>
     int TryFlush(bool again)
     {
         if (sendError != null)
             throw new HttpException("The response can't go on, as part of it could not be sent: " + sendError.Message, sendError);
 
-        var outcome = again ? (host.IsClientConnected() ? NativeBridgeTable.GoOn : NativeBridgeTable.ClientGone) : Send(false);
+        var outcome = again ? host.FinishFlush() : Send(false);
         if (outcome == NativeBridgeTable.ClientGone)
             throw new HttpException("The remote host closed the connection. The error code is 0x800704CD.", unchecked((int)0x800704CD));
 

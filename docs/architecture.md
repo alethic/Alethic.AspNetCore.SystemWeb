@@ -244,8 +244,15 @@ transport has it, `IConnectionTransportFeature`, not through its lifetime, which
 sets `_ioCompleted` before it drops what is written of its own accord, as it does once the client has closed its side.
 Over another transport only `_ioCompleted` and the tokens tell; with another server, or a version of Kestrel without
 those fields, only the tokens. Where Kestrel 2.3 serves without one of the two, the host logs that the first time. The
-host does not ask once a response is as long as its `Content-Length` says: its client may well leave then. The last
-flush of a request never waits: what is left is the host's, and a slow client holds no thread for it.
+last flush of a request never waits: what is left is the host's, and a slow client holds no thread for it.
+
+None of this may fail the flush that brings a client the last of a response with a `Content-Length`: the client may well
+leave once it has that, and the application's code after the flush would never run. So the host looks whether the client
+is there before it queues the first part of a flush, not after, when the part may have gone out already. With each later
+part, and once a flush that waited has room (`FinishFlush`), the question is instead whether the response was cut short.
+A client that goes cuts it short only until the host writes the last piece, which the host notes just before. From then
+on it doesn't ask after the piece either, and a client that goes fails only the next flush. The tokens don't tell the
+two apart: the connection's is cancelled whenever the client goes, and with HTTP.sys so is `RequestAborted`.
 
 Over HTTP/2 the requests of a connection share a window, which is how much the client may send before anybody has read
 it: 1 MB by default with Kestrel, of which each request may take 768 KB. ASP.NET runs the requests of a session one at a

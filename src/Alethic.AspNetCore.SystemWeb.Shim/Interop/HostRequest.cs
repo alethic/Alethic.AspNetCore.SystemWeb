@@ -138,6 +138,16 @@ sealed unsafe class HostRequest
     }
 
     /// <summary>
+    /// What became of a flush that had to wait for <see cref="Room"/>, once it has it: see
+    /// <see cref="NativeBridgeTable.FinishFlush"/>.
+    /// </summary>
+    public int FinishFlush()
+    {
+        lock (callLock)
+            return ended ? NativeBridgeTable.ClientGone : HostCallbacks.FinishFlush(id);
+    }
+
+    /// <summary>
     /// Ends the request, if it has not ended yet, by telling the host that the response could not be handed over, whatever of it
     /// was by then. Throws nothing in a <c>catch</c>, where nothing aborts the thread.
     /// </summary>

@@ -28,6 +28,7 @@ static unsafe class HostCallbacks
 
     static IntPtr readBody;
     static IntPtr flush;
+    static IntPtr finishFlush;
     static IntPtr isClientConnected;
     static IntPtr closeConnection;
     static IntPtr hostCreating;
@@ -54,6 +55,7 @@ static unsafe class HostCallbacks
         Token = token;
         readBody = bridge->ReadBody;
         flush = bridge->Flush;
+        finishFlush = bridge->FinishFlush;
         isClientConnected = bridge->IsClientConnected;
         closeConnection = bridge->CloseConnection;
         hostCreating = bridge->HostCreating;
@@ -99,6 +101,8 @@ static unsafe class HostCallbacks
 
         return result;
     }
+
+    public static int FinishFlush(long request) => Call(finishFlush, request);
 
     public static bool IsClientConnected(long request) => Call(isClientConnected, request) != 0;
 

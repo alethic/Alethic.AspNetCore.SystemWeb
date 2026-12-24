@@ -263,6 +263,85 @@ public sealed unsafe class RequestStateTests : IDisposable
     }
 
     [Fact]
+    public void ClientMayLeaveWithWhatAFlushHandsOver()
+    {
+        // it may have that as soon as the part is queued, and be gone before the flush that hands it over goes on, whose thread
+        // may be held up there: here whoever waits for the part runs at once as it is queued, on the flush's own thread
+        ResponseChunk? taken = null;
+        var context = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new InlineContext());
+        try
+        {
+            state.Chunks.Reader.WaitToReadAsync().GetAwaiter().OnCompleted(() =>
+            {
+                taken = Take();
+                lifetime.Leave();
+            });
+            Assert.Equal(NativeBridgeTable.GoOn, Flush(10));
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
+
+        Assert.NotNull(taken);
+        state.OnTaken(taken);
+
+        // of which the next flush hears
+        Assert.Equal(NativeBridgeTable.ClientGone, Flush(10));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClientMayLeaveBetweenThePartsOfAFlush(bool whole)
+    {
+        // a large file in a flush comes in a part of its own, and what follows it in the next: by then the client may have the file
+        // and have left, which is no failure of the flush only if that was the whole response
+        Assert.Equal(NativeBridgeTable.GoOn, Flush(10, wait: false));
+        if (whole)
+            state.OnLastWrite();
+
+        state.OnTaken(Take());
+        lifetime.Leave();
+        Assert.Equal(whole ? NativeBridgeTable.GoOn : NativeBridgeTable.ClientGone, Flush(0));
+
+        // and the next flush hears of it all the same
+        Assert.Equal(NativeBridgeTable.ClientGone, Flush(0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FlushThatWaitedFailsUnlessTheClientHasTheWholeResponse(bool whole)
+    {
+        Assert.Equal(NativeBridgeTable.Wait, Flush(Large));
+        if (whole)
+            state.OnLastWrite();
+
+        state.OnTaken(Take());
+        Assert.True(room.WaitOne(0));
+        Assert.Equal(NativeBridgeTable.GoOn, state.FinishFlush());
+
+        lifetime.Leave();
+        Assert.False(state.IsClientConnected);
+        Assert.Equal(whole ? NativeBridgeTable.GoOn : NativeBridgeTable.ClientGone, state.FinishFlush());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FlushFailsOnceWritingHas(bool waits)
+    {
+        // whether that is while the flush waits, or before the last of its parts comes; and though the server says nothing of the
+        // client yet
+        Assert.Equal(waits ? NativeBridgeTable.Wait : NativeBridgeTable.GoOn, Flush(Large, wait: waits));
+        state.OnWriteFailed();
+        state.OnTaken(Take());
+        Assert.Equal(NativeBridgeTable.ClientGone, waits ? state.FinishFlush() : Flush(0));
+    }
+
+    [Fact]
     public void ClientHasGoneOnceItsConnectionHas()
     {
         // Kestrel says no more of the request itself once the last of a response of known length is written
@@ -318,6 +397,16 @@ public sealed unsafe class RequestStateTests : IDisposable
         type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(instance, value);
 
 #endif
+
+    /// <summary>
+    /// Runs what is posted to it at once, on the thread that posts it.
+    /// </summary>
+    sealed class InlineContext : SynchronizationContext
+    {
+
+        public override void Post(SendOrPostCallback callback, object? state) => callback(state);
+
+    }
 
     sealed class Connection : IConnectionLifetimeFeature
     {
