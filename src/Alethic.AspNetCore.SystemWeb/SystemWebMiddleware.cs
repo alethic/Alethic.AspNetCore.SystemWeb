@@ -119,6 +119,10 @@ sealed class SystemWebMiddleware
 
         var path = Combine(application.VirtualPath, ApplyDefaultDocument(relative));
         var log = application.Logs.Requests;
+
+        // the host's values for the request, before anything of it is held, so that what a function throws comes out of
+        // here with nothing to undo. The host's own requests, with which an AppDomain warms up, carry none
+        var values = warming == null ? application.WriteRequestValues(context) : null;
         RequestBody? body;
         var waited = false;
         try
@@ -138,7 +142,7 @@ sealed class SystemWebMiddleware
         SafeHandle? token = null;
         try
         {
-            (var buffer, var length, token) = RequestWriter.Write(context, path, body, rawUrl, prefix);
+            (var buffer, var length, token) = RequestWriter.Write(context, path, body, rawUrl, prefix, values);
             var state = new RequestState(context, log, body);
             var response = new ResponseWriter(state);
             var writing = response.WriteAsync();

@@ -188,6 +188,51 @@ public sealed class RequestWriterTests
         Assert.Empty(Headers(strings, "X-Forwarded-Prefix"));
     }
 
+    /// <summary>
+    /// Between the certificate and the body, which still reads as it was.
+    /// </summary>
+    [Fact]
+    public async Task ValuesGoBetweenTheCertificateAndTheBody()
+    {
+        var context = Create("POST");
+        context.Request.Body = new MemoryStream(Encoding.ASCII.GetBytes("a=1"));
+        context.Request.ContentLength = 3;
+        var values = ValueWriter.Write([new("user", "u1")], (name, reason, inner) => new InvalidOperationException(reason, inner));
+
+        var (_, body) = await WriteAsync(context, values: values);
+
+        Assert.Equal("a=1", Encoding.ASCII.GetString(body!));
+    }
+
+    /// <summary>
+    /// Each with its name and kind, in the order given, and one that is <c>null</c> left out.
+    /// </summary>
+    [Fact]
+    public void ValuesAreLaidOutAsTheFrameworkSideReadsThem()
+    {
+        var block = ValueWriter.Write([new("a", 5), new("b", null), new("c", "xy"), new("d", (byte)7)], (name, reason, inner) => new InvalidOperationException(reason, inner));
+
+        var expected = new MemoryStream();
+        var writer = new BinaryWriter(expected, Encoding.Unicode);
+        writer.Write(3);
+        writer.Write(1);
+        writer.Write("a".ToCharArray());
+        writer.Write((int)NativeValueKind.Int32);
+        writer.Write(5);
+        writer.Write(1);
+        writer.Write("c".ToCharArray());
+        writer.Write((int)NativeValueKind.String);
+        writer.Write(2);
+        writer.Write("xy".ToCharArray());
+        writer.Write(1);
+        writer.Write("d".ToCharArray());
+        writer.Write((int)NativeValueKind.Byte);
+        writer.Write((byte)7);
+        writer.Flush();
+
+        Assert.Equal(expected.ToArray(), block);
+    }
+
     static DefaultHttpContext Create(string method = "GET", string protocol = "HTTP/1.1")
     {
         var context = new DefaultHttpContext();
@@ -197,13 +242,13 @@ public sealed class RequestWriterTests
     }
 
     /// <summary>
-    /// Writes the request, forwarded from <paramref name="prefix"/> if there is one, and reads back its strings and what it has
-    /// of its body (<c>null</c> for none).
+    /// Writes the request, forwarded from <paramref name="prefix"/> if there is one, with <paramref name="values"/> if it has
+    /// any, and reads back its strings and what it has of its body (<c>null</c> for none).
     /// </summary>
-    static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context, int readAhead = 1000, bool whole = true, long? bodyLength = null, string? prefix = null)
+    static async Task<(string[] Strings, byte[]? Body)> WriteAsync(HttpContext context, int readAhead = 1000, bool whole = true, long? bodyLength = null, string? prefix = null, byte[]? values = null)
     {
         var requestBody = await RequestBody.StartAsync(context, readAhead, new RequestLog(NullLogger.Instance));
-        var (buffer, length, token) = RequestWriter.Write(context, "/Echo.aspx", requestBody, prefix: prefix);
+        var (buffer, length, token) = RequestWriter.Write(context, "/Echo.aspx", requestBody, prefix: prefix, values: values);
         Assert.Null(token);
         try
         {
@@ -241,6 +286,11 @@ public sealed class RequestWriterTests
             // no account and no certificate
             Assert.Equal(0, ReadLong());
             Assert.Equal(-1, ReadInt());
+
+            // the values as they were written, or a count of none
+            var block = values ?? new byte[4];
+            Assert.Equal(block, buffer.AsSpan(offset, block.Length).ToArray());
+            offset += block.Length;
 
             var ahead = ReadInt();
             Assert.Equal(whole ? 1 : 0, ReadInt());

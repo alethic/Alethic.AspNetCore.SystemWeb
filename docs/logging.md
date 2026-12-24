@@ -291,7 +291,9 @@ backslash. A message that can come again and again says how often it is logged a
   [threads](threads.md#threadabort-responseend-and-executiontimeout).
 - **Error**, .NET Framework side (425): `Processing the request to {path} in ASP.NET AppDomain {id} (host {token})
   failed.`, or, for a request that could not even be read, `Processing a request in ASP.NET AppDomain {id} (host
-  {token}) failed before it was read.` A fault of the library's.
+  {token}) failed before it was read.` A fault of the library's, or a request value that the AppDomain couldn't
+  deserialize, whose exception says `The request value "{name}" couldn't be deserialized in ASP.NET's AppDomain:
+  {reason}`. See [values from the host](values.md#when-a-value-cant-cross).
 - **Error**, .NET Framework side (426): `The response of ASP.NET AppDomain {id} (host {token}) to {path} is not whole,
   as part of it could not be sent.` See [responses](responses.md#a-response-that-cant-go-out-whole). Not for a thread
   abort that comes while the response is being sent: the Warning about the abort reports that, and this line comes at

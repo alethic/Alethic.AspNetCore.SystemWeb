@@ -187,6 +187,9 @@ starts, and what it does after an `await` that goes on on another thread, run as
 host request's `AsyncLocal` values, such as `Activity.Current`. The application's start-up runs in no request's context.
 [Threads](threads.md#whose-context-a-page-runs-in) has the details.
 
+What the host knows of a request and a page needs, such as the user its own authentication signed in, it gives the
+page as a request value, in `HttpContext.Items`: see [values from the host](values.md).
+
 ## Application state, session and cache
 
 - **Per AppDomain:** in-process session state, `HttpRuntime.Cache`, `Application` and static fields belong to the

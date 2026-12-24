@@ -1,6 +1,8 @@
 using System;
 using System.Runtime.InteropServices;
 
+using Alethic.AspNetCore.SystemWeb.Interop;
+
 namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
 /// <summary>
@@ -9,8 +11,9 @@ namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 /// UTF-16 chars (method, path, query string, raw URL, protocol, local address, remote address, then header name and value
 /// pairs, then those of server variables); <c>int</c> local port, remote port and is-HTTPS; <c>long</c> handle to the access
 /// token of the Windows account that signed in, 0 if none did; <c>int</c> length of the client's certificate, -1 for none,
-/// then that; <c>int</c> length of the first part of the body, -1 for a request without one; <c>int</c> whether that is all
-/// of it; <c>long</c> length of it all, -1 if not known; then that first part. The host's <c>RequestWriter</c> writes it.
+/// then that; the request's values, a block in the layout <see cref="NativeValueKind"/> describes, its count 0 for none;
+/// <c>int</c> length of the first part of the body, -1 for a request without one; <c>int</c> whether that is all of it;
+/// <c>long</c> length of it all, -1 if not known; then that first part. The host's <c>RequestWriter</c> writes it.
 /// </summary>
 static unsafe class NativeRequestReader
 {
@@ -94,6 +97,7 @@ static unsafe class NativeRequestReader
             ClientCertificate = ReadBytes(ReadInt()),
         };
 
+        NativeValueReader.Read(p, ref offset, length, out request.ValueNames, out request.Values);
         var bodyLength = ReadInt();
         request.IsBodyWhole = ReadInt() != 0;
         request.BodyLength = ReadLong();

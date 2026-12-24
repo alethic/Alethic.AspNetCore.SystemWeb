@@ -171,6 +171,15 @@ over before the last goes.
   of it. So does one with the length of another: ASP.NET Core's request decompression leaves the compressed body's.
   ASP.NET reads no further than a `Content-Length` says, so the host goes by the end of the body itself, and passes on
   no length that has proved wrong.
+- **Values from the host.** Before it starts on the body, so that one that throws leaves nothing to undo, the
+  middleware runs the application's `RequestValues` functions, and the request carries what they give, after the
+  certificate: the simple kinds in an encoding of the library's own, whose kinds `NativeValueKind` numbers on both
+  sides, and anything else as a BinaryFormatter stream, which .NET 10 writes only where the host has turned
+  BinaryFormatter back on. The .NET Framework side deserializes the streams as it makes the worker request, so that a
+  type the AppDomain can't load fails the request before any of the application's code runs, and puts the values in
+  `Items` in `SetEndOfSendNotification`. ASP.NET calls that with the request's new `HttpContext` before anything of the
+  application's, the first `Application_Start` and the modules' `Init` included, and outside any `try`, so it does
+  nothing there that can throw.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
   `SystemWebWorkerRequest`, on the thread the host calls on: a dedicated thread, or a thread of the host's thread pool
   if the application's `Threads` says `ThreadPool` (see Threads). The worker request buffers the response and calls the

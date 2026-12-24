@@ -70,6 +70,24 @@ public sealed class WarmUpTests : OverlappedTests
         Assert.Contains(Log.Entries, entry => entry.StartsWith("Warning Alethic.AspNetCore.SystemWeb.Applications: The new ASP.NET AppDomain for / at ", StringComparison.Ordinal) && entry.Contains(" answered http://www.example.com:8080/nowhere.aspx with 404 in ") && entry.EndsWith("Is the URL in WarmUpUrls mistyped?", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// The host's request values are for its clients' requests: no function runs for those a new AppDomain warms up with,
+    /// which carry none.
+    /// </summary>
+    [Fact]
+    public async Task WarmUpsRunNoRequestFunctions()
+    {
+        var runs = 0;
+        await using var host = await StartAsync(options => options.RequestValues["runs"] = _ => Interlocked.Increment(ref runs));
+        Assert.Equal(1, Volatile.Read(ref runs));
+
+        Greet("hello from web.config", "edited");
+        await WaitForAsync(() => CountLogged(TookOver) == 1, "the new AppDomain taking over");
+
+        Assert.NotEmpty(Read("warmed"));
+        Assert.Equal(1, Volatile.Read(ref runs));
+    }
+
     [Fact]
     public async Task ApplicationBelowTheRootWarmsUpWithItsOwnRoot()
     {

@@ -32,6 +32,7 @@
         <Compile Include="..\Alethic.AspNetCore.SystemWeb\Interop\NativeBridgeTable.cs" Link="Interop\NativeBridgeTable.cs" />
         <Compile Include="..\Alethic.AspNetCore.SystemWeb\Interop\NativeFlush.cs" Link="Interop\NativeFlush.cs" />
         <Compile Include="..\Alethic.AspNetCore.SystemWeb\Interop\NativeHostTable.cs" Link="Interop\NativeHostTable.cs" />
+        <Compile Include="..\Alethic.AspNetCore.SystemWeb\Interop\NativeValueKind.cs" Link="Interop\NativeValueKind.cs" />
     </ItemGroup>
 
 </Project>

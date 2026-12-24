@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 
+using Microsoft.AspNetCore.Http;
+
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
@@ -139,5 +141,19 @@ public sealed class SystemWebApplicationOptions
     /// one still being created included. Defaults to 30 seconds.
     /// </summary>
     public TimeSpan ShutdownTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Values for each request, which the application finds in <c>HttpContext.Current.Items</c> under their names: for
+    /// each name, a function of the host's <see cref="HttpContext"/> that gives the request's value, or <c>null</c> for none.
+    /// They run once a request, in the mapping's middleware, before the request's body is read; not for a request the
+    /// middleware answers itself, a redirect say, nor for those a new AppDomain warms up with. The application gets a copy,
+    /// which the library makes of a string, a number, a <c>bool</c>, a <c>char</c>, a <c>DateTime</c>, a
+    /// <c>DateTimeOffset</c>, a <c>TimeSpan</c>, a <c>Guid</c> or a <c>byte[]</c>, and BinaryFormatter of anything else,
+    /// whose type must then load in the application's AppDomain. What a function throws comes out of the middleware, and
+    /// so does <see cref="InvalidOperationException"/> for a value BinaryFormatter can't serialize, or one that needs it on a
+    /// .NET 10 host that hasn't turned it on. The mapping copies the dictionary, and refuses an empty name or a name without
+    /// a function.
+    /// </summary>
+    public IDictionary<string, Func<HttpContext, object?>> RequestValues { get; } = new Dictionary<string, Func<HttpContext, object?>>();
 
 }

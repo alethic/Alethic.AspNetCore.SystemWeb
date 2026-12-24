@@ -9,6 +9,8 @@ using System.Threading.Tasks;
 using Alethic.AspNetCore.SystemWeb.Interop;
 using Alethic.AspNetCore.SystemWeb.Logging;
 
+using Microsoft.AspNetCore.Http;
+
 namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
@@ -54,6 +56,9 @@ abstract class SystemWebApplication
     // whether the log says which threads run the application's requests, as it does once; guarded by CreateLock
     bool threadsLogged;
 
+    // the functions that give each request's values, as they were when the application was mapped
+    readonly KeyValuePair<string, Func<HttpContext, object?>>[] requestValues;
+
     protected SystemWebApplication(string virtualPath, SystemWebApplicationOptions options, SystemWebLogs logs)
     {
         if (string.IsNullOrEmpty(options.PhysicalPath))
@@ -64,6 +69,16 @@ abstract class SystemWebApplication
         if (options.Threads == SystemWebThreads.ThreadPool && IntPtr.Size == 4)
             throw new InvalidOperationException($"The ASP.NET application for {virtualPath} can't have its Threads at ThreadPool in a 32-bit process: .NET Framework commits all the stack of a .NET 10 thread that enters it, 1.5 MB, and some 550 of them take all the address space. Leave its Threads at Dedicated, whose threads have half a megabyte, or run the host as a 64-bit process.");
 #endif
+
+        // what was checked is what runs, whatever becomes of the dictionary
+        requestValues = options.RequestValues.ToArray();
+        foreach (var value in requestValues)
+        {
+            if (value.Key.Length == 0)
+                throw new ArgumentException($"A request value for the classic ASP.NET application at {virtualPath} has an empty name.", nameof(options));
+            if (value.Value == null)
+                throw new ArgumentException($"The request value \"{value.Key}\" for the classic ASP.NET application at {virtualPath} is null: give it a function, which may return null for a request without the value.", nameof(options));
+        }
 
         VirtualPath = virtualPath;
         Options = options;
@@ -110,6 +125,23 @@ abstract class SystemWebApplication
     public SystemWebLogs Logs { get; }
 
     protected ApplicationLog Log => Logs.Applications;
+
+    /// <summary>
+    /// Runs the application's request functions for <paramref name="context"/>, and writes what they give as a block of
+    /// values for the request to carry; <c>null</c> if the application has none. What a function throws comes out of this,
+    /// and so does <see cref="InvalidOperationException"/> for a value that can't cross.
+    /// </summary>
+    public byte[]? WriteRequestValues(HttpContext context)
+    {
+        if (requestValues.Length == 0)
+            return null;
+
+        var values = new KeyValuePair<string, object?>[requestValues.Length];
+        for (var i = 0; i < values.Length; i++)
+            values[i] = new KeyValuePair<string, object?>(requestValues[i].Key, requestValues[i].Value(context));
+
+        return ValueWriter.Write(values, (name, reason, inner) => new InvalidOperationException($"The request value \"{name}\" for the classic ASP.NET application at {VirtualPath} {reason}", inner));
+    }
 
     /// <summary>
     /// Held across each creation of an AppDomain, and what follows before that serves: one at a time, for which a request
