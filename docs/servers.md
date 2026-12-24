@@ -125,8 +125,8 @@ the same.
   5 seconds, as when applications start. Setting `Limits.MinResponseDataRate` to `null` stops that, and leaves the host
   with no protection from clients that read slowly. See
   [Troubleshooting](troubleshooting.md#connections-are-reset-while-the-host-is-busy). With `ThreadPool`, pages that
-  block may keep the pool that busy too, which is untested: if they do, raise its
-  [minimum](threads.md#the-thread-pools-minimum).
+  block may keep the pool that busy too, which is untested: if they do, raise
+  [`MinPoolThreads`](threads.md#the-thread-pools-minimum).
 - **`ApplicationSchedulingMode.Inline`** fails the mapping of an application with `ThreadPool`, as the host starts, with
   an `InvalidOperationException`: `The ASP.NET application for {VirtualPath} can't have its Threads at ThreadPool, as
   Kestrel's ApplicationSchedulingMode is Inline: its pages would run on Kestrel's I/O threads, and one that waits for

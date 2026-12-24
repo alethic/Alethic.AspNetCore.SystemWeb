@@ -79,8 +79,9 @@ Copy the publish folder, whole, to the machine, and run `Host.exe` there.
 - **Several applications in one host** share its process: one .NET Framework runtime, one thread pool
   ([threads](threads.md#the-net-framework-thread-pool)), and one AppDomain created at a time, so that one application's
   slow start delays the next ([mapping](mapping.md#several-applications-and-their-order)). Those with `ThreadPool` run
-  their requests on the host's thread pool, the same one on .NET Framework, and .NET 10's on .NET 10: the minimum the
-  host gives it is for the pages that block in all of them ([threads](threads.md#the-thread-pools-minimum)).
+  their requests on the host's thread pool, the same one on .NET Framework, and .NET 10's on .NET 10: the most
+  `MinPoolThreads` that one of them asks for is the pool's minimum, for the pages that block in all of them
+  ([threads](threads.md#the-thread-pools-minimum)).
 
 ## How `systemweb` gets there
 

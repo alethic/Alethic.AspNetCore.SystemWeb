@@ -4,9 +4,10 @@ using System.Threading;
 namespace Alethic.AspNetCore.SystemWeb.Tests;
 
 /// <summary>
-/// Gives the host's thread pool a minimum of threads for a test, as a host does whose applications run on the thread pool and
-/// whose pages block, and puts back what the pool had once no test needs one. On .NET 10 that is .NET 10's pool, the server's;
-/// a .NET Framework process has only the one. The pages of tests that run at once add up.
+/// Gives the host's thread pool a minimum of threads for a test, as MinPoolThreads does for an application whose pages block,
+/// but from the host's code, which a host may do too, and puts back what the pool had once no test needs one, as the option,
+/// which holds for the life of the process, doesn't. On .NET 10 that is .NET 10's pool, the server's; a .NET Framework process
+/// has only the one. The pages of tests that run at once add up.
 /// </summary>
 sealed class PoolMinimum : IDisposable
 {

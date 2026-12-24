@@ -9,10 +9,11 @@ namespace Alethic.AspNetCore.SystemWeb.Shim;
 
 /// <summary>
 /// Watches whether .NET Framework's thread pool runs what is queued to it without delay, and logs when it doesn't. Once all
-/// its threads are held, by pages that block on tasks say, what runs on it waits for it to add threads, one or two a second:
-/// what follows an <c>await</c> in ASP.NET, the tasks pages start and, on a .NET Framework host, the server's own work.
-/// Nothing else would say so: on a .NET Framework host the server's own warning comes from a timer on this pool, which waits
-/// like the rest, and on .NET 10 the server watches its own pool, not this one.
+/// its threads are held, by pages that block on tasks say, what runs on it waits for it to add threads, one or two a second
+/// at best: what follows an <c>await</c> in ASP.NET, the tasks pages start and, on a .NET Framework host, the server's own
+/// work, and the pages of the applications on the thread pool. Nothing else would say so: on a .NET Framework host the
+/// server's own warning comes from a timer on this pool, which waits like the rest, and on a .NET 10 host the host watches
+/// .NET 10's pool, not this one.
 /// </summary>
 /// <remarks>
 /// A thread of its own, in the default AppDomain, queues nothing to the pool once a second, and times how long that waits
@@ -90,11 +91,39 @@ static class ThreadPoolProbe
 
         var told = starved.IsDue(out var skipped);
         if (told)
-            Log(HostCallbacks.Warning, LogEvents.ThreadPoolWaits, "What is queued to the .NET Framework thread pool has waited over a second for a thread: all of its threads are busy, and it adds one or two a second. What runs on it waits meanwhile: what follows an await in ASP.NET, the tasks pages start and, on a .NET Framework host, the server's own work. Do pages block, on a task's Result say? Raising how many threads the pool starts without delay, with ThreadPool.SetMinThreads in Application_Start, lets more of them run at once." + OncePerMinute.Since(skipped));
+            LogStarved(skipped);
 
         ran.WaitOne();
         if (told)
             Log(HostCallbacks.Information, LogEvents.ThreadPoolRan, string.Format(CultureInfo.InvariantCulture, "What was queued to the .NET Framework thread pool ran after {0:0.0} s.", (Stopwatch.GetTimestamp() - queued) / (double)Stopwatch.Frequency));
+    }
+
+    /// <summary>
+    /// Logs that what is queued waits: how the pool stands, how many calls into ASP.NET run, and what raises how many threads
+    /// it starts without delay, which with an application's requests on the pool is that application's option. Throws nothing.
+    /// </summary>
+    static void LogStarved(int skipped)
+    {
+        try
+        {
+            ThreadPool.GetMinThreads(out var minimum, out _);
+            ThreadPool.GetMaxThreads(out var maximum, out _);
+            ThreadPool.GetAvailableThreads(out var available, out _);
+            var calls = HostCallbacks.CallsInside();
+            var onPool = ThreadPoolLimits.RunsRequests;
+            var text = string.Format(CultureInfo.InvariantCulture, "What is queued to the .NET Framework thread pool has waited over a second for a thread: {0} of its threads are busy, of the {1} it may have, and beyond the {2} it starts without delay it adds one or two a second at best. What runs on it waits meanwhile: what follows an await in ASP.NET, the tasks pages start{3} and, on a .NET Framework host, the server's own work.", maximum - available, maximum, minimum, onPool ? ", the pages of the applications on the thread pool" : "");
+            if (calls >= 0)
+                text += string.Format(CultureInfo.InvariantCulture, " {0} calls into ASP.NET run now, whichever application's.", calls);
+
+            text += onPool
+                ? " Do pages block, on a task's Result say, or wait for something slow? Raise MinPoolThreads, in the options of an application on the thread pool, above the most pages that block at once; a busy processor slows the pool too."
+                : " Do pages block, on a task's Result say? Raising how many threads the pool starts without delay, with ThreadPool.SetMinThreads in Application_Start, lets more of them run at once; a busy processor slows the pool too.";
+            HostCallbacks.Log(HostCallbacks.Warning, LogEvents.ThreadPoolWaits, 0, text + OncePerMinute.Since(skipped));
+        }
+        catch
+        {
+
+        }
     }
 
     static void Log(int level, int eventId, string message)

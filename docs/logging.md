@@ -8,7 +8,7 @@ a log provider first.
 | --- | --- | --- |
 | `Alethic.AspNetCore.SystemWeb.Applications` | applications and their AppDomains: starting, recycling, unloading and stopping | 101 to 136 |
 | `Alethic.AspNetCore.SystemWeb.Requests` | single requests: handing them to ASP.NET, reading their bodies, writing ASP.NET's responses, and the errors ASP.NET answers them with | 201 to 221 |
-| `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests | 301 to 306 |
+| `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests, and the host's thread pool | 301 to 310 |
 | `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 450 |
 
 The first three are the host side's.
@@ -170,12 +170,22 @@ backslash. A message that can come again and again says how often it is logged a
   [threads](threads.md#where-application-code-runs).
 - **Information**, host side (306): `The ASP.NET application for {VirtualPath} at {PhysicalPath} runs its requests on
   {Pool}, {Count} at most at once in an AppDomain. The pool starts {MinThreads} worker threads without delay and has
-  {MaxThreads} at most, with {Processors} processors to run them on; a page that blocks holds one.` In place of the line
-  above, with `ThreadPool`. `{Pool}` is `.NET 10's thread pool` on .NET 10, and `the .NET Framework thread pool` on .NET
-  Framework; `{MinThreads}` and `{MaxThreads}` are that pool's, as they stand then: on a .NET Framework host, ASP.NET's
-  of the moment, one and 100 per processor, should another AppDomain be coming up just then. `{Processors}` is how many
-  processors the process may run on, as `MaxConcurrentThreads`' default counts them. See
-  [threads](threads.md#threadpool).
+  {MaxThreads} at most, with {Processors} processors to run them on; a page that blocks holds one. The application asks
+  for {MinPoolThreads} with MinPoolThreads, and the most that an application of the process asks for is
+  {MostMinPoolThreads}.` In place of the line above, with `ThreadPool`. `{Pool}` is `.NET 10's thread pool` on .NET 10,
+  and `the .NET Framework thread pool` on .NET Framework; `{MinThreads}` and `{MaxThreads}` are that pool's, as they
+  stand then: on a .NET Framework host, ASP.NET's of the moment, one and 100 per processor, should another AppDomain be
+  coming up just then. `{Processors}` is how many processors the process may run on, as `MaxConcurrentThreads`' default
+  counts them. See [threads](threads.md#threadpool).
+- **Warning**, host side (307): `.NET 10's thread pool starts {Kept} worker threads without delay, not the {Asked} that
+  the ASP.NET application for {VirtualPath} at {PhysicalPath} asks for with MinPoolThreads, and has {MaxThreads} at
+  most: {Reason}. Should more pages block than that, what is queued to the pool waits, and the server's own work with
+  it: for the pool to add threads, one or two a second at best, or, once it has as many as it may have, for one of them
+  to come free.` On a .NET 10 host, as such an application is mapped. `{Reason}` says why, as far as what the pool has
+  tells: the process runs on the Windows thread pool, which has no minimum; the pool starts as many threads as it may
+  have, and refuses a minimum above its maximum, which the library leaves as the host has it; or a minimum forced on the
+  pool keeps it lower, whatever the maximum. On a .NET Framework host, 422 says the same. See
+  [threads](threads.md#the-thread-pools-minimum).
 - **Warning**, .NET Framework side (406): `The application in AppDomain {id} recycles as with OnChange, not Overlapped:
   its web.config turns on compilation's optimizeCompilations, with which a new AppDomain would get the code of the one
   still serving.` See [recycling](recycling.md#overlapped).
@@ -244,18 +254,30 @@ backslash. A message that can come again and again says how often it is logged a
   with. Not for an error the application cleared with `Server.ClearError()`. One that says the request was at fault, a
   page that isn't there say, and one whose client had gone come at [Debug](#debug) instead. ASP.NET's own error pages
   and health monitoring report the error too, as under IIS.
+- **Warning**, host side (308): `What is queued to .NET 10's thread pool has waited over a second for a thread: it has
+  {Threads} threads, which are busy, and {Pending} work items wait. ...`, which goes on to give the pool's limits, how
+  many calls into ASP.NET run now, `{Calls}`, whichever application's, and what to do: raise `MinPoolThreads`. On a
+  .NET 10 host, once an application with `ThreadPool` has been mapped, in the log of the host that started last; at most
+  once a minute, ending `It waited so {Untold} more times since the last of these lines.` Then, at Information (309):
+  `What was queued to .NET 10's thread pool ran after {Seconds} s.` See [threads](threads.md#the-thread-pools-minimum).
+- **Warning**, host side (310): `Nothing watches whether .NET 10's thread pool runs what is queued to it without
+  delay.` Once per process: the Warning above can't come.
 - **Warning**, .NET Framework side (418): `What is queued to the .NET Framework thread pool has waited over a second for
-  a thread: ...`, which goes on to say what waits meanwhile and what to do. At most once a minute, ending `{n} more
-  since the last line like this.` when there were more. Then, at Information (419): `What was queued to the .NET
-  Framework thread pool ran after {seconds} s.` See [threads](threads.md#the-net-framework-thread-pool).
+  a thread: ...`, which goes on to say how many of its threads are busy, its limits, how many calls into ASP.NET run
+  now, what waits meanwhile and what to do: once an application's requests run on the pool, on a .NET Framework host,
+  raise `MinPoolThreads`. At most once a minute, ending `{n} more since the last line like this.` when there were more.
+  Then, at Information (419): `What was queued to the .NET Framework thread pool ran after {seconds} s.` See
+  [threads](threads.md#the-net-framework-thread-pool).
 - **Warning**, .NET Framework side (420): `Nothing watches whether the .NET Framework thread pool runs what is queued to
   it without delay.` Once per process: the Warning above can't come.
 - **Warning**, .NET Framework side (421): `{waiting} of the .NET Framework thread pool's threads wait for their clients
   at once, more than the {most} the pool is given room for: ... Are many clients slow, or gone without closing?` At most
   once a minute. See [threads](threads.md#the-net-framework-thread-pool).
 - **Warning**, .NET Framework side (422): `The .NET Framework thread pool keeps its minimum at {kept} worker threads,
-  though the library asked for {wanted}, its maximum being {max}: ...` Once per process: the pool's configuration keeps
-  the library from making room for threads that wait for their clients. See
+  not the {wanted} that it is to have, its maximum being {max}. It is to have its own minimum, or on a .NET Framework
+  host the applications' MinPoolThreads if that is more, and the threads that wait for their clients. ...` Once per
+  process: the pool's configuration keeps the library from making room for threads that wait for their clients, or from
+  starting the threads that an application's `MinPoolThreads` asks for. See
   [threads](threads.md#the-net-framework-thread-pool).
 - **Error**, .NET Framework side (423): `Changing the .NET Framework thread pool's limits for a thread that waits for
   its client failed.` At most once a minute, saying how many more there were.
@@ -441,8 +463,9 @@ The .NET Framework side adds:
 ### What to alert on
 
 - Every Error and Critical.
-- The Warnings about threads: requests that wait (301), requests that get 503 (302), and, from the .NET Framework
-  side, a thread pool that keeps what is queued to it waiting.
+- The Warnings about threads: requests that wait (301), requests that get 503 (302), a thread pool that keeps a lower
+  minimum than `MinPoolThreads` asks for (307, and 422 from the .NET Framework side), and a thread pool that keeps what
+  is queued to it waiting (308, and from the .NET Framework side 418).
 - An AppDomain that is still loaded a minute after ASP.NET began to unload it (136): each one keeps its memory.
 - Under `Overlapped`, `could not take over` (118, 119): the old AppDomain then goes on serving, and nothing else shows
   that the application's new files aren't in use. And a warm-up URL answered with 404 (126).

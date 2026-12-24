@@ -72,6 +72,11 @@ sealed class SystemWebRuntime
         RefuseInline(application);
 
         HostBridge.EnsureStarted(logs);
+
+        // after every check that may refuse the application, and before its first AppDomain, which then has it
+        if (application.Threads == SystemWebThreads.ThreadPool)
+            ThreadPoolMinimum.Add(application);
+
         application.Start();
 
         lock (applications)

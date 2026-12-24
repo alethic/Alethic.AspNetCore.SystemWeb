@@ -3,8 +3,8 @@
 An application's requests run on dedicated threads by default: each gets one as soon as it comes, up to
 `MaxConcurrentThreads` at once in each AppDomain, 100 per processor by default. Further requests wait without a thread,
 as many as the application's `appRequestQueueLimit` lets wait, and the rest get 503. An application may run its requests
-on the host's thread pool instead, as under IIS; the host then gives the pool enough threads for the pages that block:
-see [Choosing](#choosing).
+on the host's thread pool instead, as under IIS; `MinPoolThreads` then gives the pool enough threads for the pages that
+block: see [Choosing](#choosing).
 
 ## Where application code runs
 
@@ -16,7 +16,7 @@ dedicated threads, `Dedicated`, the default, or the host's thread pool, [`Thread
 | --- | --- | --- |
 | A request runs on | a dedicated thread, which it gets at once | a thread of the host's thread pool: the server's thread that brings it, or another if it waited first |
 | A page that blocks | holds up nothing else | holds a thread that the server and other requests need too |
-| The host | has nothing to tune | gives its thread pool a minimum above the most pages that block at once |
+| The thread pool | needs no tuning | needs a minimum above the most pages that block at once: `MinPoolThreads` |
 | Each thread's stack | 512 KB, on .NET 10 all of it committed | the host's default: on .NET 10, 1.5 MB, all of it committed |
 
 With `Dedicated`, each request gets a dedicated thread at once: one that the library keeps for calls into ASP.NET and
@@ -62,7 +62,7 @@ At most `MaxConcurrentThreads` of an application's requests hold a thread at onc
   least.` Set the option in `configure`, the mapping's last argument, and only there.
 - **Under IIS**, the integrated pipeline allows 5,000 requests per processor, a limit its thread pool reaches only
   slowly. Here dedicated threads come at once, so the limit counts: each takes memory ([below](#memory)).
-- **With `ThreadPool`** the threads it counts are the host's thread pool's: raise that pool's minimum along with it
+- **With `ThreadPool`** the threads it counts are the host's thread pool's: raise `MinPoolThreads` along with it
   ([below](#the-thread-pools-minimum)).
 
 ## The wait queue
@@ -89,25 +89,27 @@ as many as its appRequestQueueLimit lets wait. Do its pages wait for something t
 ## `ThreadPool`
 
 ```csharp
-using System.Threading;
 using Alethic.AspNetCore.SystemWeb;
 // ...
-// more threads without delay than the pages that block at once, and room for the rest
-ThreadPool.GetMinThreads(out _, out var ports);
-ThreadPool.SetMinThreads(600, ports);
-app.MapSystemWeb("/", @"C:\sites\legacy", options => options.Threads = SystemWebThreads.ThreadPool);
+app.MapSystemWeb("/", @"C:\sites\legacy", options =>
+{
+    options.Threads = SystemWebThreads.ThreadPool;
+
+    // more threads without delay than the pages that block at once, and room for the rest
+    options.MinPoolThreads = 600;
+});
 ```
 
 `SystemWebThreads` is in the namespace `Alethic.AspNetCore.SystemWeb`. The lines are the same on both targets. On
-.NET 10 they go after `builder.Build()`; on .NET Framework, in `Configure`, before the mapping.
+.NET 10 the mapping goes after `builder.Build()`; on .NET Framework, in `Configure`.
 
 The application's requests run on the host's thread pool, as under IIS. Each runs on the server's thread that brings it,
 with nothing handed over, unless it has waited for something first ([below](#what-runs-where)). On .NET 10 that pool is
 .NET 10's, not the one that the application's own code calls `ThreadPool`, and a page finds
 `Thread.CurrentThread.IsThreadPoolThread` `false`; on .NET Framework it is the process's one pool, where a page finds
 that property `true`, as under IIS. A page that blocks holds one of the pool's threads, which the server needs too, to
-take requests and to send responses. So the host gives the pool more threads without delay than the most pages that
-block at once.
+take requests and to send responses. So the pool has to start more threads without delay than the most pages that block
+at once, which the application asks for with `MinPoolThreads` ([below](#the-thread-pools-minimum)).
 
 ### What runs where
 
@@ -131,26 +133,53 @@ server waits with them: it neither takes another request nor sends the responses
 has added more, one or two a second at best. Either host's pool adds them that fast only while the machine as a whole,
 or on .NET Framework the processors that the process may run on, is less than 80% busy; busier, with its threads all
 held, it adds one only once nothing has been taken from its queue for as many seconds as it has threads: with 16, one
-every 16 seconds at most. So raise the minimum in the host's code before the application starts, as above.
+every 16 seconds at most. So have the pool start more without delay, with `MinPoolThreads`, as above.
 
 - **A sizing rule, not a measurement:** count the most pages that block at once, and on .NET 10 those that wait for
   their clients, however fast ([below](#waits-for-the-client-on-net-10)). Then add room for the server and for the
   requests that don't block: some 100 threads, say.
+- **The minimum is the process's,** as the pool is: the most that an application of the process asks for holds for all
+  of them, until the process ends, after the application that asked for it has stopped too. A higher minimum that the
+  pool has already, from the host's own code say, stays. The line that says which threads run an application's requests
+  says what it asks for, and the most: `... The application asks for {MinPoolThreads} with MinPoolThreads, and the most
+  that an application of the process asks for is {MostMinPoolThreads}.`
+- **On .NET 10** the pool is .NET 10's, which has the minimum as the application is mapped, before its first AppDomain.
+  Nothing of ASP.NET's touches that pool.
+- **On .NET Framework** it is the process's one pool, whose minimum ASP.NET sets to one thread per processor as it comes
+  up in an AppDomain, for any application of the process, recycles included. Once ASP.NET has come up for an application
+  on the thread pool, and each time after that, the library puts the minimum back, to no less than `MinPoolThreads`
+  ([below](#the-net-framework-thread-pool)): meanwhile, which may be seconds, the pool has only ASP.NET's minimum. An
+  application's own `SetMinThreads` with less holds only until the library next sets the pool's limits.
+- **The library raises no maximum for it.** With a maximum below the minimum asked for, either host's pool starts as
+  many threads as it may have. A pool that keeps a lower minimum is logged. On .NET 10 the host logs a Warning as the
+  application is mapped, `.NET 10's thread pool starts {Kept} worker threads without delay, not the {Asked} that the
+  ASP.NET application for {VirtualPath} at {PhysicalPath} asks for with MinPoolThreads, ...`, which says why: the
+  process runs on the Windows thread pool, which has no minimum; the pool starts as many as it may have, its maximum,
+  which the host has set lower; or a minimum forced on it, by `System.Threading.ThreadPool.MinThreads` in the host's
+  `runtimeconfig.json` or `DOTNET_ThreadPool_ForceMinWorkerThreads`, keeps it lower, whatever the maximum. On .NET
+  Framework the .NET Framework side says so once ([below](#the-net-framework-thread-pool)).
+- **With `Dedicated`** the option fails the mapping as the host starts, with an `InvalidOperationException`: `The
+  ASP.NET application for {VirtualPath} can't have a MinPoolThreads of {MinPoolThreads} with its Threads at Dedicated:
+  ...`. The application's pages hold no thread of the pool's. Set its `Threads` to `ThreadPool`, or leave
+  `MinPoolThreads` at 0.
+- **The host's own `SetMinThreads`** works too, before the application is mapped, with the I/O threads the pool has: on
+  .NET 10, `SetMinThreads` refuses more than 1,000 of them. On .NET Framework the library takes what it finds then for
+  the host's own, and puts it back as it puts back `MinPoolThreads`.
 - **A page that blocks on a task it starts,** as with `client.GetStringAsync(url).Result`, counts twice on a .NET
   Framework host, as what the task runs needs a thread of the same pool. On .NET 10 it counts once: the task runs on
-  .NET Framework's pool, which the host's `SetMinThreads` doesn't reach, and of which the pages hold no thread. Should
-  that pool be short of threads all the same, the .NET Framework side logs a Warning, and the application raises its
-  minimum in `Application_Start` ([below](#the-net-framework-thread-pool)).
-- **Pass the I/O threads the pool has,** as above: on .NET 10, `SetMinThreads` refuses more than 1,000 of them.
-- **On .NET Framework** the minimum is the process's, which ASP.NET sets to one thread per processor as it comes up in
-  an AppDomain, for any application of the process, recycles included. The library puts back what the host set once
-  ASP.NET has come up ([below](#the-net-framework-thread-pool)): meanwhile, which may be seconds, the pool has only
-  ASP.NET's minimum.
+  .NET Framework's pool, which `MinPoolThreads` doesn't reach, and of which the pages hold no thread. Should that pool
+  be short of threads all the same, the .NET Framework side logs a Warning, and the application raises its minimum in
+  `Application_Start` ([below](#the-net-framework-thread-pool)).
 - **More than 100 pages per processor that block at once** need [`MaxConcurrentThreads`](#maxconcurrentthreads) raised
   too, or the rest wait for their turn.
-- **A pool that is short of threads** is logged on .NET Framework, where pages run on .NET Framework's pool: the Warning
-  `What is queued to the .NET Framework thread pool has waited over a second for a thread: ...`
-  ([below](#the-net-framework-thread-pool)).
+- **A pool that is short of threads** is logged. On .NET 10 the host watches .NET 10's pool once an application on the
+  thread pool is mapped: it queues nothing to it once a second, from a thread of its own, and if that waits over a
+  second for a thread, logs a Warning, at most once a minute, with the pool's limits and how many calls into ASP.NET
+  run: `What is queued to .NET 10's thread pool has waited over a second for a thread: it has {Threads} threads, which
+  are busy, and {Pending} work items wait. ...`. Then, at Information, how long it waited in the end: `What was queued
+  to .NET 10's thread pool ran after {Seconds} s.` On .NET Framework, where pages run on .NET Framework's pool, the
+  .NET Framework side's Warning `What is queued to the .NET Framework thread pool has waited over a second for a thread:
+  ...` names `MinPoolThreads` ([below](#the-net-framework-thread-pool)).
 
 ### The thread pool's maximum, on .NET Framework
 
@@ -174,8 +203,8 @@ It waits, however fast its client, whenever it reads past what the host has read
 more than 256 KB of its response or a file over 64 KB still on the way ([responses](responses.md#flushing)): for the
 host to read on or to send, which runs on the server's pool too. On .NET Framework the pool has room for another thread
 for each such page ([below](#the-net-framework-thread-pool)). On .NET 10 nothing makes up for it, as the thread is
-.NET 10's: count such pages in the minimum. With more of them at once than the pool has threads, they wait for threads
-that they hold themselves, and so does everything else on the pool, until it has added more.
+.NET 10's: count such pages in `MinPoolThreads`. With more of them at once than the pool has threads, they wait for
+threads that they hold themselves, and so does everything else on the pool, until it has added more.
 
 ### Inline scheduling
 
@@ -247,28 +276,33 @@ requests. The pool starts as many threads at once as there are processors, then 
   raise the minimum in `Application_Start`, as above.
 - **On .NET 10, call `SetMinThreads` from the application's code,** such as its `Global.asax` or `bin`. In the host's
   code, `ThreadPool` is .NET 10's pool, not .NET Framework's: the one that runs the requests of an application with
-  `SystemWebThreads.ThreadPool`.
+  `SystemWebThreads.ThreadPool`, and that its `MinPoolThreads` sets.
 - **The pool is the process's,** one for all its AppDomains. So a `SetMinThreads` in one application's
   `Application_Start` holds for the whole process: for every application in it, whichever start after it. Their starts
   don't undo it: ASP.NET sets the minimum itself while it creates an AppDomain, and the library then puts back what was
   there.
-- **A pool that keeps a lower minimum than the library asks for,** as one does whose minimum is forced on it by
-  `ThreadPool_ForceMinWorkerThreads`, or whose maximum can't be raised, leaves the library no room to make: the .NET
-  Framework side says so once, as a Warning that begins `The .NET Framework thread pool keeps its minimum at {kept}
-  worker threads, though the library asked for {wanted}`.
+- **A pool that keeps a lower minimum than the library would give it,** as one does whose minimum is forced on it by
+  `ThreadPool_ForceMinWorkerThreads`, or whose maximum can't be raised, leaves the library no room to make, nor the
+  threads started that the option asks for: the .NET Framework side says so once, as a Warning that begins `The .NET
+  Framework thread pool keeps its minimum at {kept} worker threads, not the {wanted} that it is to have`. A maximum
+  below an application's `MinPoolThreads`, for which the library raises no maximum, has the same Warning, with as many
+  threads started as the pool may have.
 - **If changing the pool's limits fails,** the .NET Framework side logs the Error `Changing the .NET Framework thread
   pool's limits for a thread that waits for its client failed.`, with the reason as its exception, at most once a
   minute.
 - **The log has the pool's limits** as ASP.NET first comes up in the process, at Information: `The .NET Framework thread
   pool starts {min} worker threads and {minIo} for I/O without delay, and has at most {max} and {maxIo}, ...`. And
-  whenever the library has put back a minimum that ASP.NET lowered: `ASP.NET lowered how many threads the .NET
-  Framework thread pool starts without delay to {to} as it came up for {vp} at {pp}; it is back at ...`.
+  whenever the library has put back a minimum that the host's or an application's own code had set, and ASP.NET lowered,
+  though not one that only `MinPoolThreads` asks for: `ASP.NET lowered how many threads the .NET Framework thread pool
+  starts without delay to {to} as it came up for {vp} at {pp}; it is back at ...`.
 - **A pool that keeps what is queued to it waiting** is logged too. The .NET Framework side queues nothing to it once a
-  second, from a thread of its own, and if that waits over a second for a thread, logs a Warning, at most once a minute:
-  `What is queued to the .NET Framework thread pool has waited over a second for a thread: ...`. Then, at Information,
-  how long it waited in the end. Pages that block on tasks, on a task's `Result` say, do that: raise the minimum, as
-  above, or have them await. On a .NET Framework host, with `SystemWebThreads.ThreadPool`, so do pages that block at
-  all: raise the minimum in the host ([above](#the-thread-pools-minimum)).
+  second, from a thread of its own, and if that waits over a second for a thread, logs a Warning, at most once a minute,
+  with how many calls into ASP.NET run: `What is queued to the .NET Framework thread pool has waited over a second for a
+  thread: {busy} of its threads are busy, of the {max} it may have, and beyond the {min} it starts without delay it adds
+  one or two a second at best. ...`. Then, at Information, how long it waited in the end. Pages that block on tasks, on
+  a task's `Result` say, do that: raise the minimum, as above, or have them await. On a .NET Framework host, with
+  `SystemWebThreads.ThreadPool`, so do pages that block at all: raise `MinPoolThreads`
+  ([above](#the-thread-pools-minimum)), which the Warning then names.
 - **Not covered:** `HttpContext.Current` and the culture in tasks that pages start, on .NET 10. What the next section
   describes is for the threads that requests run on, not for the tasks.
 
@@ -340,7 +374,7 @@ requests. The pool starts as many threads at once as there are processors, then 
 | --- | --- |
 | Pages block, for long or often, on databases, services or tasks they start | `Dedicated` |
 | How many pages block at once is not known | `Dedicated` |
-| Pages are quick and rarely block, and the host gives its pool a minimum above the most that do at once | `ThreadPool` |
+| Pages are quick and rarely block, and `MinPoolThreads` is above the most that do at once | `ThreadPool` |
 | Kestrel runs applications inline: 2.3's `Inline`, or its sockets' `UnsafePreferInlineScheduling` | `Dedicated` |
 | The host is a 32-bit .NET 10 process | `Dedicated` |
 

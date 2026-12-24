@@ -35,38 +35,48 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
    the application's is looked at: `System.Web runs only on Windows.`
 6. **`configure` runs.** A `MaxConcurrentThreads` below 1 throws as `configure` sets it, with an
    `ArgumentOutOfRangeException`: `An application needs one thread at least.` So does a `Threads` that is neither
-   `Dedicated` nor `ThreadPool`: `Not a way to run an application's requests.` Then a `PhysicalPath` that is empty, or
-   only white space, is refused, with an `ArgumentException`: `The application's physical path is required.`
+   `Dedicated` nor `ThreadPool`: `Not a way to run an application's requests.` And a `MinPoolThreads` below 0 or above
+   32767: `A thread pool's minimum can't be negative.`, or `A thread pool has 32767 threads at most.` Then a
+   `PhysicalPath` that is empty, or only white space, is refused, with an `ArgumentException`: `The application's
+   physical path is required.`
 7. **`UploadReadAheadSize`.** A negative one, an `ArgumentOutOfRangeException`:
    `The application's UploadReadAheadSize can't be negative.`
-8. **`Threads`, on .NET 10.** `ThreadPool` in a 32-bit process, an `InvalidOperationException`:
+8. **`MinPoolThreads` with `Dedicated`.** A `MinPoolThreads` other than 0, with `Threads` at `Dedicated`, an
+   `InvalidOperationException`:
+
+   `The ASP.NET application for {VirtualPath} can't have a MinPoolThreads of {MinPoolThreads} with its Threads at
+   Dedicated: the option has the thread pool start threads for pages that run on it, and the application's run on
+   dedicated threads. Set its Threads to ThreadPool, or leave MinPoolThreads at 0.`
+
+   ([Threads and concurrency](threads.md#the-thread-pools-minimum))
+9. **`Threads`, on .NET 10.** `ThreadPool` in a 32-bit process, an `InvalidOperationException`:
 
    `The ASP.NET application for {VirtualPath} can't have its Threads at ThreadPool in a 32-bit process: .NET Framework
    commits all the stack of a .NET 10 thread that enters it, 1.5 MB, and some 550 of them take all the address space.
    Leave its Threads at Dedicated, whose threads have half a megabyte, or run the host as a 64-bit process.`
-9. **The host's values** ([Values from the host](values.md)), each with an `ArgumentException`:
-   - in `RequestValues`, an empty name, or a name without a function:
+10. **The host's values** ([Values from the host](values.md)), each with an `ArgumentException`:
+    - in `RequestValues`, an empty name, or a name without a function:
 
-     `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
-     "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null
-     for a request without the value.`
-   - in `ApplicationValues`, an empty name, one under which ASP.NET or the .NET Framework keeps an AppDomain's own data
-     or settings, or one that begins with `.`, since those are kept for ASP.NET's own:
+      `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
+      "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null
+      for a request without the value.`
+    - in `ApplicationValues`, an empty name, one under which ASP.NET or the .NET Framework keeps an AppDomain's own data
+      or settings, or one that begins with `.`, since those are kept for ASP.NET's own:
 
-     `An application value for the classic ASP.NET application at {VirtualPath} has an empty name.`, `The application
-     value "{name}" for the classic ASP.NET application at {VirtualPath} can't be given: ASP.NET or the .NET Framework
-     keeps an AppDomain's own data or settings under that name.`, or `The application value "{name}" for the classic
-     ASP.NET application at {VirtualPath} can't be given: names that begin with "." are kept for ASP.NET's own.`
-   - in `ApplicationValues`, a value that can't cross, which BinaryFormatter can't serialize, or needs it on a .NET 10
-     host that hasn't turned it on: `The application value "{name}" for the classic ASP.NET application at
-     {VirtualPath} …`, which says why ([When a value can't cross](values.md#when-a-value-cant-cross)).
-10. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
+      `An application value for the classic ASP.NET application at {VirtualPath} has an empty name.`, `The application
+      value "{name}" for the classic ASP.NET application at {VirtualPath} can't be given: ASP.NET or the .NET Framework
+      keeps an AppDomain's own data or settings under that name.`, or `The application value "{name}" for the classic
+      ASP.NET application at {VirtualPath} can't be given: names that begin with "." are kept for ASP.NET's own.`
+    - in `ApplicationValues`, a value that can't cross, which BinaryFormatter can't serialize, or needs it on a .NET 10
+      host that hasn't turned it on: `The application value "{name}" for the classic ASP.NET application at
+      {VirtualPath} …`, which says why ([When a value can't cross](values.md#when-a-value-cant-cross)).
+11. **The folder.** One that doesn't exist, a `DirectoryNotFoundException`:
     `The application's folder {PhysicalPath} does not exist.`
-11. **`Recycling`:**
+12. **`Recycling`:**
     - one that is none of the three, with an `ArgumentOutOfRangeException`:
       `Not a way for an application to recycle.`;
     - under `Overlapped`, the warm-up URLs ([Recycling](recycling.md#warm-up-urls)).
-12. **`Threads` and Kestrel's inline scheduling.** `ThreadPool` where Kestrel runs a request's code on the thread that
+13. **`Threads` and Kestrel's inline scheduling.** `ThreadPool` where Kestrel runs a request's code on the thread that
     read it, an `InvalidOperationException`. On .NET Framework, with `ApplicationSchedulingMode` at `Inline`:
 
     `The ASP.NET application for {VirtualPath} can't have its Threads at ThreadPool, as Kestrel's
@@ -83,7 +93,7 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
 
     A server of another kind, or one that wraps Kestrel, isn't checked
     ([Threads and concurrency](threads.md#inline-scheduling)).
-13. **The .NET Framework side starts,** once per process:
+14. **The .NET Framework side starts,** once per process:
     - The `systemweb` folder is found, or a `FileNotFoundException`:
 
       `Alethic.AspNetCore.SystemWeb.Shim.dll is not in a systemweb folder beside the application; looked in
@@ -104,16 +114,21 @@ A mapping checks, and starts, in this order. Each step throws as it says, and th
       `{what} failed: 0x{hr}`, where `{what}` names the step.
     - On both targets, the side itself starts, or an `InvalidOperationException`:
       `Starting the System.Web bridge failed: 0x{hr}.`
-14. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
+15. **`MinPoolThreads`, on .NET 10,** with `ThreadPool`: .NET 10's thread pool gets the minimum, unless it has a higher
+    one, as far as its maximum lets it, and the host begins to watch whether the pool keeps what is queued to it
+    waiting. A pool that keeps a lower minimum is logged, as a Warning, and the mapping goes on. On .NET Framework the
+    pool gets it once ASP.NET has come up for the application
+    ([Threads and concurrency](threads.md#the-thread-pools-minimum)).
+16. **The app ID** is taken, and logged at Information ([App IDs](#app-ids)):
 
     `{VirtualPath} at {PhysicalPath} is ASP.NET application {AppId}.`
-15. **With `StartImmediately`,** the first AppDomain is created ([below](#startimmediately)).
+17. **With `StartImmediately`,** the first AppDomain is created ([below](#startimmediately)).
 
-- **A mapping refused before step 13 starts nothing.** From step 13 on, the .NET Framework side has started, and it
+- **A mapping refused before step 14 starts nothing.** From step 14 on, the .NET Framework side has started, and it
   stays for the life of the process, whatever fails after it. A `systemweb` folder that isn't found is looked for again
   by the next mapping.
 - **A registered application is checked in two places:** its name and path when it is registered
-  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 15 at its
+  ([One application at several paths](registered-applications.md#register-it-then-map-it)), and steps 5 to 17 at its
   first mapping. One that is never mapped is never started, and never checked further.
 - **Set options in `configure` only,** and leave them as they are after it: the library reads some of them again later,
   as an AppDomain is created or the host stops.

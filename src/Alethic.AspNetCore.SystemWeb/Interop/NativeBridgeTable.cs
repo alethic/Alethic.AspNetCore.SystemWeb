@@ -150,6 +150,22 @@ struct NativeBridgeTable
     public IntPtr Log;
 
     /// <summary>
+    /// Host: <c>int ()</c>. How many calls into ASP.NET run now, in every AppDomain of every application of the process, as the
+    /// host counts them: requests', warm-ups' and the like; -1 if it can't tell.
+    /// </summary>
+    public IntPtr CallsInside;
+
+    /// <summary>
+    /// Host: <c>int ()</c>. How many worker threads .NET Framework's thread pool is to start without delay, at least, once an
+    /// application's requests run on it: the most that the process's applications ask for with
+    /// <c>SystemWebApplicationOptions.MinPoolThreads</c>, as the host has it now; 0 on a .NET 10 host, whose applications run
+    /// on .NET 10's pool; -1 if it can't tell. The .NET Framework side asks each time ASP.NET has come up in an AppDomain,
+    /// under the lock that guards the pool's limits, so that it gives the pool no older a value than another host of the
+    /// process has since asked for.
+    /// </summary>
+    public IntPtr MinPoolThreads;
+
+    /// <summary>
     /// .NET Framework: <c>void (int change)</c>. One more of its thread pool's threads waits for a client, 1, or one less, -1.
     /// Called by whichever AppDomain's ASP.NET has it wait, not by the host: the process has only the one pool, whose limits
     /// the default AppDomain keeps.

@@ -46,13 +46,16 @@ Packages land in `dist/nuget`, test suites in `dist/tests`. Run a suite by runni
 - **A request's call into ASP.NET runs on a dedicated thread** (`ApplicationThreads.cs`), one that runs nothing else.
   With `SystemWebThreads.ThreadPool` in the application's options it runs on the host's thread pool instead: on the
   server's thread that brings it, or, if anything before it waited, on another of the pool's, after a `Task.Yield`. The
-  host then sizes its pool, and on a .NET Framework host the library puts back the maximum that ASP.NET lowers as it
-  comes up (`ThreadPoolLimits`). `ThreadPool` is refused under Kestrel's inline scheduling, 2.3's `Inline` and the
-  sockets' `UnsafePreferInlineScheduling`, and in a 32-bit .NET 10 host. In either mode a call leaves the thread it ran
-  on as it found it (`ApplicationThread`); a call retried after a failed attempt runs on a new dedicated thread; an
-  AppDomain is created on a dedicated thread, except the first with `StartImmediately`, which is created on the thread
-  that maps the application; what follows an `await` runs on .NET Framework's pool; and what waits for an AppDomain or
-  for its turn holds no thread.
+  application then sizes the pool with `MinPoolThreads`, of which the process's most holds, as far as the pool's maximum
+  lets it: a .NET 10 host sets .NET 10's pool as the application is mapped (`ThreadPoolMinimum`); a .NET Framework host
+  never sets .NET Framework's itself: `ThreadPoolLimits` asks it for the most (`NativeBridgeTable.MinPoolThreads`) under
+  its own lock each time ASP.NET has come up, puts back no lower a minimum, and puts back the maximum that ASP.NET
+  lowers. `MinPoolThreads` is refused under `Dedicated`. `ThreadPool` is refused under Kestrel's inline scheduling,
+  2.3's `Inline` and the sockets' `UnsafePreferInlineScheduling`, and in a 32-bit .NET 10 host. In either mode a call
+  leaves the thread it ran on as it found it (`ApplicationThread`); a call retried after a failed attempt runs on a new
+  dedicated thread; an AppDomain is created on a dedicated thread, except the first with `StartImmediately`, which is
+  created on the thread that maps the application; what follows an `await` runs on .NET Framework's pool; and what waits
+  for an AppDomain or for its turn holds no thread.
 - **Nothing may throw across the native boundary**, in either direction: it ends the process. Every entry point and
   callback catches everything.
 - **`Alethic.AspNetCore.SystemWeb.Shim` depends on nothing but the framework**, not even `System.Memory`: each ASP.NET AppDomain loads it by

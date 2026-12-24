@@ -294,6 +294,7 @@ The log has six messages from the library at Information, in this order:
   mean.
 - **The sixth** comes once per application. It says which threads run the application's requests, dedicated ones by
   default, and how many at most at once in an AppDomain: its [`MaxConcurrentThreads`](threads.md#maxconcurrentthreads).
+  With [`ThreadPool`](threads.md#threadpool) it says what the application asks of the pool with `MinPoolThreads`.
 - **All six come before the server listens**, as `StartImmediately`, on by default, creates the first AppDomain as the
   application is mapped.
 - **Then the server says where it listens:** `Now listening on: http://localhost:5000`. On .NET 10 that line is in the
