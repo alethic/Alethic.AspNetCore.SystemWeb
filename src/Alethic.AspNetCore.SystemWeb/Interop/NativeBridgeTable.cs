@@ -157,9 +157,11 @@ struct NativeBridgeTable
     public IntPtr ThreadWaits;
 
     /// <summary>
-    /// .NET Framework: <c>int (int mode, char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host)</c>, the
-    /// mode being a <see cref="HostingMode"/>. Starts an application under its app ID, in an ASP.NET AppDomain it creates,
-    /// every one of which the application has shares the ID, and fills in its table. Returns <see cref="Created"/>,
+    /// .NET Framework: <c>int (int mode, char* physicalPath, char* virtualPath, char* appId, NativeHostTable* host, byte*
+    /// values, int valuesLength)</c>, the mode being a <see cref="HostingMode"/>, and the values the application's, a block in
+    /// the layout <see cref="NativeValueKind"/> describes, good for the length of the call; <c>null</c> and 0 for none.
+    /// Starts an application under its app ID, in an ASP.NET AppDomain it creates, every one of which the application has
+    /// shares the ID, publishes the values as the AppDomain's data, and fills in its table. Returns <see cref="Created"/>,
     /// <see cref="NotInitialized"/> or <see cref="HostingInitFailed"/>, for an AppDomain the host can call;
     /// <see cref="StillRegistered"/> or <see cref="Abandoned"/> for none, in which case nothing used the table but its
     /// token and, for <see cref="Abandoned"/>, its <see cref="NativeHostTable.RequestsOnFrameworkPool"/>, which the host

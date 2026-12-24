@@ -50,7 +50,11 @@ have passed. [Starting and stopping](starting-and-stopping.md#what-a-mapping-doe
 9. `A request value for the classic ASP.NET application at {VirtualPath} has an empty name.`, or `The request value
    "{name}" for the classic ASP.NET application at {VirtualPath} is null: give it a function, which may return null for
    a request without the value.` (`ArgumentException`). Give each name in `RequestValues` a function; one that may have
-   no value returns `null`. See [values from the host](values.md#request-values).
+   no value returns `null`. See [values from the host](values.md#request-values). Then `An application value for the
+   classic ASP.NET application at {VirtualPath} has an empty name.`, or `The application value "{name}" for the classic
+   ASP.NET application at {VirtualPath} …` (`ArgumentException`): a name in `ApplicationValues` that ASP.NET or the
+   .NET Framework uses, or a value that can't cross, as the rest of the message says. See
+   [values from the host](values.md#when-a-value-cant-cross).
 10. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
     full path the folder was resolved to, ending in a backslash. A relative path is resolved against the process's
     current directory, not the content root: pass an absolute path. See
@@ -127,7 +131,9 @@ On both targets:
   [web.config settings](web-config.md#trust).
 - `Creating the ASP.NET AppDomain for {VirtualPath} at {PhysicalPath} failed: 0x{hr}. The log has the details.`
   (`InvalidOperationException`). The log has the .NET Framework side's `Creating the ASP.NET AppDomain for {vp} at {pp}
-  failed.`, with the reason as its exception.
+  failed.`, with the reason as its exception. An application value can be the reason: one whose type the AppDomain
+  can't load, or a name that the application's start-up code has set already. See
+  [values from the host](values.md#when-a-value-cant-cross).
 
 ## Requests get 503
 

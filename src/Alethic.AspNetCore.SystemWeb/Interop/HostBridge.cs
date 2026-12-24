@@ -126,8 +126,8 @@ static unsafe class HostBridge
     /// it is let go and <paramref name="abandoned"/> says so. <paramref name="creating"/> and
     /// <paramref name="leaving"/> become the slot's <see cref="HostSlot.Creating"/> and <see cref="HostSlot.Leaving"/>,
     /// which may both be called before this returns. The AppDomain's lines go to <paramref name="application"/>'s log,
-    /// if given. Throws <see cref="NotSupportedException"/> for an application in partial trust, and
-    /// <see cref="InvalidOperationException"/> if creating the AppDomain fails otherwise.
+    /// if given, and its data is the application's values. Throws <see cref="NotSupportedException"/> for an application
+    /// in partial trust, and <see cref="InvalidOperationException"/> if creating the AppDomain fails otherwise.
     /// </summary>
     public static HostSlot? CreateHost(HostingMode mode, string physicalPath, string virtualPath, string appId, SystemWebApplication? application, Action? creating, Func<HostSlot, bool, bool>? leaving, out bool abandoned)
     {
@@ -145,10 +145,12 @@ static unsafe class HostBridge
 #endif
 
         int hr;
+        var values = application?.ApplicationValues;
         fixed (char* p = physicalPath)
         fixed (char* v = virtualPath)
         fixed (char* a = appId)
-            hr = ((delegate* unmanaged[Stdcall]<HostingMode, char*, char*, char*, NativeHostTable*, int>)table->CreateHost)(mode, p, v, a, slot.Table);
+        fixed (byte* d = values)
+            hr = ((delegate* unmanaged[Stdcall]<HostingMode, char*, char*, char*, NativeHostTable*, byte*, int, int>)table->CreateHost)(mode, p, v, a, slot.Table, d, values?.Length ?? 0);
 
         abandoned = hr == NativeBridgeTable.Abandoned;
         if (abandoned || hr == NativeBridgeTable.StillRegistered)

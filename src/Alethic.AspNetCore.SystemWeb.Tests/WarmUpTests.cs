@@ -88,6 +88,48 @@ public sealed class WarmUpTests : OverlappedTests
         Assert.Equal(1, Volatile.Read(ref runs));
     }
 
+    /// <summary>
+    /// A new AppDomain has the application's values before it is warmed up, and its warm-ups carry no request values.
+    /// </summary>
+    [Fact]
+    public async Task WarmUpsSeeApplicationValuesButNoRequestValues()
+    {
+        Write("start/Seen.ashx", SeenHandler);
+        await using var host = await StartAsync(options =>
+        {
+            options.WarmUpUrls.Clear();
+            options.WarmUpUrls.Add("/start/Seen.ashx");
+            options.ApplicationValues["Shop.Name"] = "shop";
+            options.RequestValues["Shop.User"] = _ => "u1";
+        });
+
+        Greet("hello from web.config", "edited");
+        await WaitForAsync(() => CountLogged(TookOver) == 1, "the new AppDomain taking over");
+
+        var seen = File.ReadAllLines(Data("seen"));
+        Assert.NotEmpty(seen);
+        Assert.All(seen, line => Assert.Equal("data: shop, item: none", line));
+    }
+
+    /// <summary>
+    /// A handler to warm up with, which notes in <c>App_Data\seen</c> what it finds of the application's value
+    /// <c>Shop.Name</c> and of the request value <c>Shop.User</c>.
+    /// </summary>
+    const string SeenHandler = """
+        <%@ WebHandler Language="C#" Class="Seen" %>
+        public class Seen : System.Web.IHttpHandler
+        {
+            public bool IsReusable { get { return false; } }
+
+            public void ProcessRequest(System.Web.HttpContext context)
+            {
+                object data = System.AppDomain.CurrentDomain.GetData("Shop.Name");
+                object item = context.Items["Shop.User"];
+                System.IO.File.AppendAllText(System.IO.Path.Combine(System.Web.HttpRuntime.AppDomainAppPath, "App_Data", "seen"), "data: " + (data ?? "none") + ", item: " + (item ?? "none") + "\n");
+            }
+        }
+        """;
+
     [Fact]
     public async Task ApplicationBelowTheRootWarmsUpWithItsOwnRoot()
     {

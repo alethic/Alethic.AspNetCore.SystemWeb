@@ -213,6 +213,8 @@ every exception through. ASP.NET compiles the handler itself, as C# 5 unless `we
 A warm-up request carries none of the host's [request values](values.md#request-values): none of their functions runs
 for it, as the request is the host's own and has no client. So a page to warm up with, and the `Application_Start`
 that its first request runs, must work without them. Code that needs to tell a warm-up apart can go by its User-Agent.
+The application's [application values](values.md#application-values) are there: the new AppDomain has them before its
+first warm-up.
 
 With the `catalogFile` setting missing from a deployment's `web.config`, the new AppDomain answers `/` and then fails at
 `/warmup.ashx`, and the old one goes on serving. The log has the handler's exception, from the .NET Framework side:

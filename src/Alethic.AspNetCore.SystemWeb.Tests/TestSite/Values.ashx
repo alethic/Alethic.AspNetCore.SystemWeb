@@ -7,10 +7,10 @@ using System.Globalization;
 using System.Web;
 
 /// <summary>
-/// Writes what the query string names: each of its <c>item</c>s from the request's <c>Items</c>, and each of its
-/// <c>application</c>s from the application's state, as <c>name: type: value</c>, or <c>name: none</c> for one that isn't
-/// there. A value is written so that a test can compare it exactly: a float or a double by its bits, a DateTime by its ticks
-/// and kind, a collection item by item.
+/// Writes what the query string names: each of its <c>item</c>s from the request's <c>Items</c>, each of its <c>data</c>
+/// from the AppDomain's data, and each of its <c>application</c>s from the application's state, as
+/// <c>name: type: value</c>, or <c>name: none</c> for one that isn't there. A value is written so that a test can compare
+/// it exactly: a float or a double by its bits, a DateTime by its ticks and kind, a collection item by item.
 /// </summary>
 public class ValuesHandler : IHttpHandler
 {
@@ -25,6 +25,8 @@ public class ValuesHandler : IHttpHandler
         context.Response.ContentType = "text/plain";
         foreach (string name in context.Request.QueryString.GetValues("item") ?? new string[0])
             Write(context.Response, name, context.Items.Contains(name), context.Items[name]);
+        foreach (string name in context.Request.QueryString.GetValues("data") ?? new string[0])
+            Write(context.Response, name, AppDomain.CurrentDomain.GetData(name) != null, AppDomain.CurrentDomain.GetData(name));
         foreach (string name in context.Request.QueryString.GetValues("application") ?? new string[0])
             Write(context.Response, name, context.Application[name] != null, context.Application[name]);
     }

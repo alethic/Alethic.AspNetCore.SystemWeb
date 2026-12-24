@@ -18,7 +18,7 @@ public static unsafe class NativeEntry
 {
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    delegate int CreateHostEntry(HostingMode mode, IntPtr physicalPath, IntPtr virtualPath, IntPtr appId, IntPtr hostTable);
+    delegate int CreateHostEntry(HostingMode mode, IntPtr physicalPath, IntPtr virtualPath, IntPtr appId, IntPtr hostTable, IntPtr values, int valuesLength);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void StopHostEntry(long token);
@@ -82,7 +82,7 @@ public static unsafe class NativeEntry
     /// <see cref="NativeBridgeTable.CreateHost"/> lists, or a failing HRESULT, once an AppDomain the attempt created has
     /// started to unload.
     /// </summary>
-    static int CreateHost(HostingMode mode, IntPtr physicalPath, IntPtr virtualPath, IntPtr appId, IntPtr hostTable)
+    static int CreateHost(HostingMode mode, IntPtr physicalPath, IntPtr virtualPath, IntPtr appId, IntPtr hostTable, IntPtr values, int valuesLength)
     {
         var thread = ApplicationThread.Enter();
         try
@@ -100,7 +100,7 @@ public static unsafe class NativeEntry
                 }
             }
 
-            var context = new HostingContext((IntPtr)bridge, hostTable, Marshal.PtrToStringUni(appId), Marshal.PtrToStringUni(virtualPath), Marshal.PtrToStringUni(physicalPath));
+            var context = new HostingContext((IntPtr)bridge, hostTable, Marshal.PtrToStringUni(appId), Marshal.PtrToStringUni(virtualPath), Marshal.PtrToStringUni(physicalPath), values, valuesLength);
             var result = ApplicationHosting.For(mode).Start(context);
             if (context.Host != null)
             {

@@ -57,6 +57,18 @@ abstract class ApplicationHosting
     protected static int KeepLimitsOfThreads(HostingContext context, Func<int> next) => ThreadPoolLimits.Keep(next, context.RequestsOnFrameworkPool, context.Token, context.VirtualPath, context.PhysicalPath);
 
     /// <summary>
+    /// Publishes the application's values as the AppDomain's data, before the host may call it: see
+    /// <see cref="NativeHost.PublishValues"/>. With none, it makes no call into the AppDomain.
+    /// </summary>
+    protected static int PublishValues(HostingContext context, Func<int> next)
+    {
+        if (context.ValuesLength > 0)
+            context.Host!.PublishValues((long)context.Values, context.ValuesLength);
+
+        return next();
+    }
+
+    /// <summary>
     /// Leaves it to ASP.NET what a change to the application's files does: mostly, it unloads the AppDomain. See
     /// <see cref="FileChanges"/>.
     /// </summary>

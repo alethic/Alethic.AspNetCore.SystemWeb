@@ -11,13 +11,15 @@ namespace Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 sealed unsafe class HostingContext
 {
 
-    public HostingContext(IntPtr bridge, IntPtr hostTable, string appId, string virtualPath, string physicalPath)
+    public HostingContext(IntPtr bridge, IntPtr hostTable, string appId, string virtualPath, string physicalPath, IntPtr values, int valuesLength)
     {
         Bridge = bridge;
         HostTable = hostTable;
         AppId = appId;
         VirtualPath = virtualPath;
         PhysicalPath = physicalPath;
+        Values = values;
+        ValuesLength = valuesLength;
     }
 
     /// <summary>
@@ -46,6 +48,17 @@ sealed unsafe class HostingContext
     public string VirtualPath { get; }
 
     public string PhysicalPath { get; }
+
+    /// <summary>
+    /// The address of the application's values, a block in the layout <see cref="NativeValueKind"/> describes, which the
+    /// host keeps for the length of the start; <see cref="IntPtr.Zero"/> for none.
+    /// </summary>
+    public IntPtr Values { get; }
+
+    /// <summary>
+    /// The length of the block at <see cref="Values"/>, 0 for none.
+    /// </summary>
+    public int ValuesLength { get; }
 
     /// <summary>
     /// The application's end of the bridge, once a step has put it in the application's AppDomain; <c>null</c> again if

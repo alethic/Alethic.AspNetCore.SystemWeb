@@ -3,7 +3,9 @@
 A page runs in the application's AppDomain, and sees nothing of the host's request but what the request itself carries:
 its URL, headers and body, and the Windows account or client certificate that signed it in. What else the host knows
 about a request, such as the user that its own authentication signed in, the tenant or the request's ID, it can give the
-application as request values, which a page finds in its request's `HttpContext.Items`.
+application as request values, which a page finds in its request's `HttpContext.Items`. What the host knows that is the
+application's rather than a request's, such as its environment or a setting from the host's configuration, it can give
+as application values, which the application finds in its AppDomain's data.
 
 ## Request values
 
@@ -48,7 +50,45 @@ the function to read.
 
 The first request of an AppDomain runs `Application_Start` before its page, and a request that needs a new
 `HttpApplication` runs the modules' `Init`. Code there sees that request's values in `Items`. What is the application's
-rather than a request's doesn't belong there.
+rather than a request's belongs in its [application values](#application-values).
+
+## Application values
+
+```csharp
+app.MapSystemWeb("/legacy", @"C:\sites\legacy", options =>
+{
+    options.ApplicationValues["Legacy.Environment"] = app.Environment.EnvironmentName;
+    options.ApplicationValues["Legacy.ReportsUrl"] = app.Configuration["Reports:Url"];
+});
+```
+
+```csharp
+// in the application, from Application_Start on
+var reportsUrl = (string)AppDomain.CurrentDomain.GetData("Legacy.ReportsUrl");
+```
+
+- **Each is a value, under a name.** The library publishes it as data of each AppDomain of the application's, with
+  `AppDomain.SetData`, as it creates the AppDomain: before ASP.NET runs `Application_Start`, and before any request,
+  a warm-up's included.
+- **A `null` value puts nothing there:** `GetData(name)` is `null` as for a name never given.
+- **Names are compared ordinally,** as `GetData` compares them. An empty name fails the mapping, and so does a name that
+  ASP.NET or the .NET Framework keeps an AppDomain's own data under: `APPBASE`, `DataDirectory`, any that begins with
+  `.` or `AppContext.`, and the others that [the API reference](api.md#applicationvalues) lists. Give them a prefix of
+  the host's own, as `Legacy.` above.
+- **Each AppDomain gets its own copies,** made from the values as they were at the mapping. What the application does to
+  one in an AppDomain stays in that AppDomain: the next, after a recycle, gets the host's values again.
+- **The application needs nothing new.** It reads its AppDomain's data with the framework alone.
+- **Set them in `configure`.** The mapping copies the dictionary, and checks each value: what changes it later does
+  nothing.
+
+### What doesn't see them
+
+ASP.NET runs some of the application's code as it creates the AppDomain, before the library has anything in it: the
+`PreApplicationStartMethod` of each assembly in `bin`, and `AppInitialize` in `App_Code`. That code sees none of the
+values. `Application_Start` is the first of the application's code that does.
+
+A name that the application's start-up code has given data of its own by then fails the AppDomain's creation: the
+library never overwrites what the application has set.
 
 ## What crosses
 
@@ -71,7 +111,8 @@ host's `HttpContext`, its services and its `ClaimsPrincipal` stay on the host's 
 A value matches by its exact type: an enum, or an array of another kind, is not one of them.
 
 **Anything else** crosses through BinaryFormatter: the host serializes it, and the application's AppDomain deserializes
-it, for each request.
+it. A request value does both for each request. An application value is serialized once, at the mapping, and
+deserialized once in each AppDomain.
 
 - **Its type must load in the application's AppDomain,** from the application's `bin` or the GAC. A type of the host's
   own assembly loads only if the application's `bin` has that assembly too.
@@ -100,14 +141,18 @@ it, for each request.
     `net48` and `net10.0` under one name.
 
   A type from a `net10.0` assembly never loads in .NET Framework. Without the package and the switch, a value that needs
-  BinaryFormatter fails its request in the middleware, with a message that says what to add.
+  BinaryFormatter fails, with a message that says what to add: a request value its request, in the middleware, and an
+  application value the mapping.
 
 The stream that BinaryFormatter reads here is one that the host's own BinaryFormatter wrote, from the host's own
 objects, in the same process. BinaryFormatter's danger is a stream from someone else, which doesn't arise: a value built
 from a request's data carries that data in its fields, not in the stream's types. A simple kind costs a copy, and one
-that goes through BinaryFormatter costs serializing and deserializing it, on each request.
+that goes through BinaryFormatter costs serializing and deserializing it: a request value on each request, an
+application value as each AppDomain is created.
 
 ## When a value can't cross
+
+A request value:
 
 | What | When | What happens |
 | --- | --- | --- |
@@ -120,3 +165,17 @@ that goes through BinaryFormatter costs serializing and deserializing it, on eac
 What comes out of the middleware is the host's to handle, as for any middleware that throws: ASP.NET Core answers 500,
 or the host's exception handler does, and logs it. A host that wants a request without the value to go on returns
 `null` instead.
+
+An application value:
+
+| What | When | What happens |
+| --- | --- | --- |
+| An empty name, or one that ASP.NET or the .NET Framework uses | at the mapping | `ArgumentException`, out of the mapping |
+| A value that BinaryFormatter can't serialize | same | `ArgumentException`: `The application value "{name}" for the classic ASP.NET application at {VirtualPath} can't cross into ASP.NET's AppDomain: BinaryFormatter can't serialize its {type}.`, with BinaryFormatter's exception inside |
+| A value that needs BinaryFormatter, on a .NET 10 host that hasn't turned it on | same | `ArgumentException`: `The application value "{name}" for the classic ASP.NET application at {VirtualPath} is a {type}, which crosses into ASP.NET's AppDomain only through BinaryFormatter. .NET 10 runs BinaryFormatter only in an application that references the System.Runtime.Serialization.Formatters package and sets EnableUnsafeBinaryFormatterSerialization.` |
+| A value whose type the application's AppDomain can't load, or whose deserialization throws | as each AppDomain is created | the AppDomain isn't created, and nothing of the application's after its start-up code runs in it. The log has the .NET Framework side's Error `Creating the ASP.NET AppDomain for {vp} at {pp} failed.`, with `The application value "{name}" couldn't be deserialized in ASP.NET's AppDomain: {reason}` |
+| A name that the application's start-up code has given data of its own | same | the same, with `The application value "{name}" can't be given: the AppDomain has data of that name already, which the application's start-up code may have set.` |
+
+An AppDomain that isn't created fails as any other does: the host's start, with `StartImmediately`; later, the request
+that tried gets 500 and the others 503 for 5 seconds; and under `Overlapped`, a recycle that fails leaves the old copy
+serving. See [a broken application after start](starting-and-stopping.md#a-broken-application-after-start).

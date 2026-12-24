@@ -80,6 +80,19 @@ abstract class SystemWebApplication
                 throw new ArgumentException($"The request value \"{value.Key}\" for the classic ASP.NET application at {virtualPath} is null: give it a function, which may return null for a request without the value.", nameof(options));
         }
 
+        // encoded once, for every AppDomain of the application's
+        var applicationValues = options.ApplicationValues.ToArray();
+        foreach (var value in applicationValues)
+        {
+            if (value.Key.Length == 0)
+                throw new ArgumentException($"An application value for the classic ASP.NET application at {virtualPath} has an empty name.", nameof(options));
+            if (ApplicationValueNames.IsReserved(value.Key))
+                throw new ArgumentException($"The application value \"{value.Key}\" for the classic ASP.NET application at {virtualPath} can't be given: ASP.NET or the .NET Framework uses that name for an AppDomain's data.", nameof(options));
+        }
+
+        var block = ValueWriter.Write(applicationValues, (name, reason, inner) => new ArgumentException($"The application value \"{name}\" for the classic ASP.NET application at {virtualPath} {reason}", nameof(options), inner));
+        ApplicationValues = block.Length > 4 ? block : null;
+
         VirtualPath = virtualPath;
         Options = options;
         Threads = options.Threads;
@@ -107,6 +120,12 @@ abstract class SystemWebApplication
     public string PhysicalPath { get; }
 
     public SystemWebApplicationOptions Options { get; }
+
+    /// <summary>
+    /// The application's values, as <see cref="ValueWriter"/> wrote them when it was mapped, for every AppDomain it has;
+    /// <c>null</c> for none.
+    /// </summary>
+    public byte[]? ApplicationValues { get; }
 
     /// <summary>
     /// Which threads run the application's requests in ASP.NET, as <see cref="SystemWebApplicationOptions.Threads"/> said when
