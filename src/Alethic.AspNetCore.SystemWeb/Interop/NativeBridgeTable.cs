@@ -150,8 +150,9 @@ struct NativeBridgeTable
     public IntPtr Log;
 
     /// <summary>
-    /// Host: <c>int ()</c>. How many calls into ASP.NET run now, in every AppDomain of every application of the process, as the
-    /// host counts them: requests', warm-ups' and the like; -1 if it can't tell.
+    /// Host: <c>int (long hostToken)</c>. How many calls into ASP.NET run now, as the host counts them, requests', warm-ups'
+    /// and the like: into the AppDomain created with that token's table, 0 once it has unloaded; or for 0, into every
+    /// AppDomain of every application of the process. -1 if it can't tell.
     /// </summary>
     public IntPtr CallsInside;
 
@@ -191,5 +192,12 @@ struct NativeBridgeTable
     /// table, whatever else its app ID names by now; <see cref="HostUnloaded"/> follows once its requests have finished.
     /// </summary>
     public IntPtr StopHost;
+
+    /// <summary>
+    /// Set by the host before <c>Bootstrap</c>: 1 on a .NET Framework host, whose server's own work, and with
+    /// <c>SystemWebThreads.ThreadPool</c> its applications' requests, are queued to .NET Framework's thread pool in the default
+    /// AppDomain; 0 on a .NET 10 host.
+    /// </summary>
+    public int ServerOnFrameworkPool;
 
 }

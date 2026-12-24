@@ -53,8 +53,14 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     int stopped;
     int unregistered;
 
+    // set first as the AppDomain unloads: from then on the default AppDomain's probe queues nothing more into it
+    volatile bool unloading;
+
     // the requests a thread abort has ended, which an application may do to each of its own
     readonly OncePerMinute aborts = new OncePerMinute();
+
+    // this AppDomain's queue in .NET Framework's thread pool, which the default AppDomain's probe watches
+    readonly PoolQueue pool = new PoolQueue();
 
     /// <summary>
     /// The default AppDomain creates this object here by path, from the <c>systemweb</c> folder, where an ASP.NET
@@ -178,12 +184,14 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
         table->Release = Marshal.GetFunctionPointerForDelegate(release);
         table->RequestQueueLimit = ReadRequestQueueLimit();
 
-        // the last thing this AppDomain says: after this the host may free what it keeps for it
+        // the last thing this AppDomain says: after this the host may free what it keeps for it. Before it, the probe's calls
+        // find it unloading, and queue nothing more into it
         var unloadedToken = token;
         AppDomain.CurrentDomain.DomainUnload += (s, e) =>
         {
             try
             {
+                unloading = true;
                 HostCallbacks.HostUnloaded(unloadedToken);
             }
             catch
@@ -304,6 +312,21 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     {
 
     }
+
+    /// <summary>
+    /// Queues nothing to .NET Framework's thread pool, from this AppDomain, so into its own queue, for the default
+    /// AppDomain's <see cref="ThreadPoolProbe"/> to time: returns when it did, by the Stopwatch; or -1 once the AppDomain is
+    /// unloading, having queued nothing. The probe calls it by remoting, off the request path, and never while what it
+    /// queued last is still to run. It neither logs nor calls the host, and takes no lock it could wait on.
+    /// </summary>
+    public long QueueInPool() => unloading ? -1 : pool.Queue();
+
+    /// <summary>
+    /// When what <see cref="QueueInPool"/> queued last ran, by the Stopwatch: 0 if it has not yet, or -1 once the AppDomain
+    /// is unloading. The probe calls it by remoting, off the request path. It neither logs nor calls the host, and takes no
+    /// lock it could wait on.
+    /// </summary>
+    public long RanInPool() => unloading ? -1 : pool.Ran;
 
     int ProcessRequest(IntPtr request, int length, long id)
     {
@@ -619,9 +642,10 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     }
 
     /// <summary>
-    /// This AppDomain as the log names it, with the host's token once it has one, which ties its lines to the host's.
+    /// This AppDomain as the log names it, with the host's token once it has one, which ties its lines to the host's. The
+    /// default AppDomain's <see cref="ThreadPoolProbe"/> reads it once, by remoting, for its own lines about this AppDomain.
     /// </summary>
-    string Name => token == 0 ? $"ASP.NET AppDomain {HttpRuntime.AppDomainId}" : $"ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {token})";
+    public string Name => token == 0 ? $"ASP.NET AppDomain {HttpRuntime.AppDomainId}" : $"ASP.NET AppDomain {HttpRuntime.AppDomainId} (host {token})";
 
     /// <summary>
     /// Logs <paramref name="format"/>, with this AppDomain's <see cref="Name"/> for its <c>{0}</c> and

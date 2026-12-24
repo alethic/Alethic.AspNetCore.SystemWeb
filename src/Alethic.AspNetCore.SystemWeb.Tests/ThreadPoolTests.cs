@@ -28,9 +28,10 @@ public sealed class ThreadPoolTests
     const string HostsPoolWaits = "What is queued to .NET 10's thread pool has waited over a second for a thread";
 
     /// <summary>
-    /// How the .NET Framework side's line begins that what is queued to .NET Framework's pool waits.
+    /// How the .NET Framework side's line begins that what the host queues to .NET Framework's pool waits, which only a
+    /// .NET Framework host does: the server's own work, and the pages of the applications on that pool.
     /// </summary>
-    const string FrameworksPoolWaits = "What is queued to the .NET Framework thread pool has waited over a second for a thread";
+    const string FrameworksPoolWaits = "What the host queues to the .NET Framework thread pool has waited over two seconds for a thread";
 
     [Fact]
     public void MinPoolThreadsIsNoneTo32767()
@@ -250,75 +251,115 @@ public sealed class ThreadPoolTests
         Assert.True((double)Value(ran, "Seconds")! >= 1, ran.Message);
     }
 
-#endif
+#else
 
     /// <summary>
-    /// The .NET Framework side watches .NET Framework's pool, and says the same of it, with how many calls into ASP.NET run, as
-    /// the host counts them; with an application's requests on that pool, as on a .NET Framework host, naming the option, and
-    /// else what the application itself can do.
+    /// On a .NET Framework host, the .NET Framework side watches what the host queues to .NET Framework's pool too, the server's
+    /// own work and the pages of the applications on that pool, and says when that waits over two seconds: with how many calls
+    /// into ASP.NET run, as the host counts them, and, with an application's requests on that pool, naming the option; and then
+    /// how long that waited.
     /// </summary>
     [Fact]
-    public async Task LogSaysWhenTheFrameworksPoolRunsNothingForASecond()
+    public async Task LogSaysWhenWhatTheHostQueuesWaits()
     {
         using var pages = new WaitingPages();
-#if NET
-        // whose requests run on threads of .NET 10's, so that it answers whatever .NET Framework's pool does
-        using var held = new WaitingPages();
-        await using var host = await SiteHost.StartAsync(configure: options => options.Threads = SystemWebThreads.Dedicated);
-        var limits = await host.Client.GetStringAsync("/Thread.ashx");
-        var maximum = Lines.Get(limits, "maxThreads");
-        var most = Math.Max(int.Parse(Lines.Get(limits, "minThreads")!, CultureInfo.InvariantCulture), Environment.ProcessorCount);
-#else
         await using var host = await SiteHost.StartAsync(configure: options => options.Threads = SystemWebThreads.ThreadPool);
-#endif
         await WaitOutAsync(FrameworksPoolWaits);
         var page = host.Client.GetAsync(pages.Url);
         try
         {
             await WaitForAsync(() => pages.Count > 0, "the page to run");
-#if NET
-            // pages hold every thread that the pool may have, and more wait for one. The pool serves the queue of each AppDomain
-            // in turn: what the probe queues in the default AppDomain would wait behind none of what they queue in theirs, only
-            // for the pool's next thread, under a second while the processors are less than 80% busy
-            await host.Client.GetStringAsync($"/Thread.ashx?max={most}");
-            var lowered = await host.Client.GetStringAsync("/Thread.ashx");
-            Assert.Equal(most.ToString(CultureInfo.InvariantCulture), Lines.Get(lowered, "maxThreads"));
-            await host.Client.GetStringAsync($"{held.Url}&hold={most + 8}");
-            await WaitForAsync(Logged, "the log to say that the pool kept what was queued waiting");
-#else
             Assert.True(await HoldThePoolAsync(Logged), "Nothing said that the pool kept what was queued waiting.");
-#endif
         }
         finally
         {
-#if NET
-            await held.GoAsync();
-#endif
             await pages.GoAsync(page);
-#if NET
-            await host.Client.GetStringAsync($"/Thread.ashx?max={maximum}");
-#endif
         }
 
         var waits = Assert.Single(host.Log.Records, record => record.Message.StartsWith(FrameworksPoolWaits, StringComparison.Ordinal));
         Assert.Equal(418, waits.EventId.Id);
         Assert.Equal(LogLevel.Warning, waits.Level);
         var calls = Regex.Match(waits.Message, @" (\d+) calls into ASP\.NET run now, ");
-        Assert.True(calls.Success && int.Parse(calls.Groups[1].Value, CultureInfo.InvariantCulture) > 0, waits.Message);
-#if NET
-        Assert.Contains(" with ThreadPool.SetMinThreads in Application_Start, ", waits.Message);
-#else
+        Assert.True(calls.Success && Number(calls, 1) > 0, waits.Message);
         Assert.Contains(" Raise MinPoolThreads, in the options of an application on the thread pool, ", waits.Message);
-#endif
         await WaitForAsync(() => host.Log.Records.Any(record => record.EventId.Id == 419), "how long it waited");
 
         bool Logged() => host.Log.Entries.Any(entry => entry.Contains(FrameworksPoolWaits));
+    }
+
+#endif
+
+    /// <summary>
+    /// On either host, the .NET Framework side watches what each ASP.NET AppDomain queues to .NET Framework's pool, which serves
+    /// the queue of each AppDomain in turn, and says when that waits over two seconds, in the log of the AppDomain's
+    /// application: naming the AppDomain, with how the pool stands, how many calls into it and into ASP.NET run, and what the
+    /// application can do; and then how long that waited. The page holds its AppDomain's queue itself, so that what is queued
+    /// there waits behind its work however many threads the pool may have; and each AppDomain's line comes once a minute at
+    /// most, so a new AppDomain's waits out no other test's.
+    /// </summary>
+    [Fact]
+    public async Task LogSaysWhenWhatAnAppDomainQueuesWaits()
+    {
+        using var pages = new WaitingPages();
+        await using var host = await SiteHost.StartAsync();
+
+        // started immediately, the AppDomain has said that it is up by now, with the host's token for it, which its lines carry
+        var up = Assert.Single(host.Log.Records, record => record.EventId.Id == 403);
+        var token = (long)Value(up, "Token")!;
+        var appDomain = Regex.Match(up.Message, @"^ASP\.NET AppDomain (\S+) up for ").Groups[1].Value;
+
+        // the page keeps 8 more items queued in its AppDomain than have begun, each holding its thread, so that what the probe
+        // queues there next waits for the pool to add 8 threads or more, one or two a second at best. The test waits on a
+        // thread of its own, started with nothing awaited first: on a .NET Framework host what it queues waits for its turn at
+        // the pool too
+        var page = host.Client.GetAsync($"{pages.Url}&keep=8");
+        var logged = await GoOnceAsync(pages, () => pages.Count > 0 && Logged(451).Any());
+        await pages.GoAsync(page);
+        Assert.True(logged, "Nothing said that the pool kept what the AppDomain queued waiting.");
+
+        var waits = Assert.Single(Logged(451));
+        Assert.Equal(LogLevel.Warning, waits.Level);
+        Assert.Equal("/", Value(waits, "VirtualPath"));
+        Assert.StartsWith($"What ASP.NET AppDomain {appDomain} (host {token}) queues to the .NET Framework thread pool has waited over two seconds for a thread: ", waits.Message);
+
+        // below its maximum, at which the line would advise otherwise: ASP.NET's 100 per processor, or with ThreadPool on a
+        // .NET Framework host the host's, which the library puts back
+        var pool = Regex.Match(waits.Message, @": (\d+) of its threads are busy, of the (\d+) it may have, ");
+        Assert.True(pool.Success && Number(pool, 1) < Number(pool, 2), waits.Message);
+        var calls = Regex.Match(waits.Message, @" (\d+) calls into this AppDomain run now, of (\d+) into ASP\.NET\.");
+        Assert.True(calls.Success && Number(calls, 1) >= 1 && Number(calls, 1) <= Number(calls, 2), waits.Message);
+
+        // as the application's own requests run: on .NET Framework's pool only with ThreadPool on a .NET Framework host
+#if NET
+        Assert.Contains(" ThreadPool.SetMinThreads in its Application_Start ", waits.Message);
+#else
+        Assert.Contains(Suite.Threads == SystemWebThreads.ThreadPool ? " Raise this application's MinPoolThreads " : " ThreadPool.SetMinThreads in its Application_Start ", waits.Message);
+#endif
+
+        await WaitForAsync(() => Logged(452).Any(), "how long it waited");
+        var ran = Assert.Single(Logged(452));
+        Assert.Equal(LogLevel.Information, ran.Level);
+        Assert.StartsWith($"What ASP.NET AppDomain {appDomain} (host {token}) queued to the .NET Framework thread pool ran after ", ran.Message);
+        var seconds = Regex.Match(ran.Message, @" ran after (\d+\.\d) s\.$");
+        Assert.True(seconds.Success && double.Parse(seconds.Groups[1].Value, CultureInfo.InvariantCulture) >= 2, ran.Message);
+
+#if NET
+        // a .NET 10 host queues nothing to .NET Framework's pool, and nothing watches the default AppDomain's queue there
+        Assert.Empty(LogCapture.EntriesOfEveryHost(FrameworksPoolWaits));
+#endif
+
+        LogCapture.Record[] Logged(int eventId) => host.Log.Records.Where(record => record.EventId.Id == eventId && Equals(Value(record, "Token"), token)).ToArray();
     }
 
     /// <summary>
     /// A named value of a line, as it was logged.
     /// </summary>
     static object? Value(LogCapture.Record record, string name) => record.Values.FirstOrDefault(value => value.Key == name).Value;
+
+    /// <summary>
+    /// A number in a line, as a group of <paramref name="match"/> found it.
+    /// </summary>
+    static int Number(Match match, int group) => int.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture);
 
 #if NET
 
@@ -401,6 +442,29 @@ public sealed class ThreadPoolTests
             // once each has run, as each waits on it; were one never to, the event stays
             if (SpinWait.SpinUntil(() => Volatile.Read(ref ended) == queued, TimeSpan.FromMinutes(1)))
                 go.Dispose();
+        }
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    /// <summary>
+    /// Waits, on a thread of the test's own, until <paramref name="done"/>, or for 60 seconds at most, and then lets
+    /// <paramref name="pages"/> go on, however that went: for pages that hold the pool's threads, which on a .NET Framework
+    /// host are the test's too. Returns whether <paramref name="done"/> came.
+    /// </summary>
+    static Task<bool> GoOnceAsync(WaitingPages pages, Func<bool> done) => Task.Factory.StartNew(() =>
+    {
+        try
+        {
+            for (var stopwatch = Stopwatch.StartNew(); !done(); Thread.Sleep(50))
+            {
+                if (stopwatch.Elapsed > TimeSpan.FromSeconds(60))
+                    return false;
+            }
+
+            return true;
+        }
+        finally
+        {
+            pages.Go();
         }
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 

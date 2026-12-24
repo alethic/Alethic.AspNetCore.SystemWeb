@@ -24,12 +24,17 @@ sealed class WaitingPages : IDisposable
     public int Count => Directory.GetFiles(folder, "waits-*").Length;
 
     /// <summary>
-    /// Lets them go on, and returns once <paramref name="requests"/> have ended, however they did: a test asserts that
-    /// afterwards, as it would hide what failed before.
+    /// Lets them go on, and waits for nothing: so that a thread of the test's own can, while the thread pool is held.
+    /// </summary>
+    public void Go() => File.WriteAllText(Path.Combine(folder, "go"), "");
+
+    /// <summary>
+    /// Lets them go on, as <see cref="Go"/> does, and returns once <paramref name="requests"/> have ended, however they did: a
+    /// test asserts that afterwards, as it would hide what failed before.
     /// </summary>
     public Task GoAsync(params Task[] requests)
     {
-        File.WriteAllText(Path.Combine(folder, "go"), "");
+        Go();
         return Task.WhenAll(requests).ContinueWith(_ => { }, TaskScheduler.Default);
     }
 

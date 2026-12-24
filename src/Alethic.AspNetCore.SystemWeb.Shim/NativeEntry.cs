@@ -66,7 +66,7 @@ public static unsafe class NativeEntry
             bridge->StopHost = Marshal.GetFunctionPointerForDelegate(stopHost);
 
             HostCallbacks.Log(HostCallbacks.Information, LogEvents.Ready, 0, $".NET Framework {Environment.Version} ready in the default AppDomain, from {typeof(NativeEntry).Assembly.Location}");
-            ThreadPoolProbe.Start();
+            ThreadPoolProbe.Start(bridge->ServerOnFrameworkPool != 0);
             return 0;
         }
         catch (Exception e)
@@ -106,6 +106,9 @@ public static unsafe class NativeEntry
             {
                 ForgetUnloaded();
                 hosts[context.Token] = context.Host;
+
+                // now that the start has released the lock AppDomains are created under
+                ThreadPoolProbe.Watch(context.Token, context.Host, context.RequestsOnFrameworkPool);
             }
 
             return result;

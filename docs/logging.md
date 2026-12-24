@@ -9,7 +9,7 @@ a log provider first.
 | `Alethic.AspNetCore.SystemWeb.Applications` | applications and their AppDomains: starting, recycling, unloading and stopping | 101 to 136 |
 | `Alethic.AspNetCore.SystemWeb.Requests` | single requests: handing them to ASP.NET, reading their bodies, writing ASP.NET's responses, and the errors ASP.NET answers them with | 201 to 221 |
 | `Alethic.AspNetCore.SystemWeb.Threads` | the threads that run ASP.NET's requests, and the host's thread pool | 301 to 310 |
-| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 450 |
+| `Alethic.AspNetCore.SystemWeb.Shim` | the .NET Framework side, the library's part inside ASP.NET | 401 to 452 |
 
 The first three are the host side's.
 
@@ -50,8 +50,9 @@ To quiet the .NET Framework side alone, give it a rule of its own:
 ```
 
 That hides its `ready`, `up for`, `is to unload` and `unloading` lines, which say when AppDomains come and go, and give
-ASP.NET's reason for every recycle. It also hides its line for an AppDomain that began to unload as it was created, and
-its lines on the .NET Framework thread pool's limits.
+ASP.NET's reason for every recycle. It also hides its line for an AppDomain that began to unload as it was created, its
+lines on the .NET Framework thread pool's limits, and the lines that follow its Warnings about that pool, which say how
+long what waited took to run in the end.
 
 To follow single requests, set `Alethic.AspNetCore.SystemWeb.Requests` to Debug. Its Debug lines come with requests
 that fail in ways a client causes, or another line already reports: [Debug](#debug) lists them.
@@ -100,7 +101,7 @@ This is [getting-started's host](getting-started.md#a-net-framework-48-host), wi
 
 ## The .NET Framework side's messages
 
-- **Event IDs and text.** Each line has an event ID of its own, from 401 to 450, and arrives as one value, `{Message}`,
+- **Event IDs and text.** Each line has an event ID of its own, from 401 to 452, and arrives as one value, `{Message}`,
   its placeholders filled in already: that is why they are lowercase below. A line about an application has that
   application's `{VirtualPath}`, `{PhysicalPath}` and `{AppId}` too, and the host's `{Token}` for the AppDomain it is
   about, as the host side's lines have them; a line about no application, `ready` say, has none of them.
@@ -115,11 +116,12 @@ This is [getting-started's host](getting-started.md#a-net-framework-48-host), wi
   standard error. So if it fails to start, its error, `Bootstrap failed.` and the reason, may be on standard error
   rather than in the log.
 - **More than one host in a process.** A line about an application goes to the log of the host that maps or registered
-  it. A line about no application, about the process or the .NET Framework thread pool say, goes to the log of the host
-  that last started an application; once that host stops, to the one started before it that still runs. So does a line
-  about an AppDomain that its host has let go of, as it has unloaded, and the host side's `ASP.NET's {Callback} callback
-  failed for a request the host could not find.`, which can't be tied to a host. Every other host-side message goes to
-  the log of the host it concerns.
+  it, and so does a line about what an ASP.NET AppDomain of it queues to the .NET Framework thread pool (451, 452), as
+  other lines about an AppDomain do. A line about no application, about the process, the .NET Framework thread pool as a
+  whole or what the host queues to it say (418, 419), goes to the log of the host that last started an application; once
+  that host stops, to the one started before it that still runs. So does a line about an AppDomain that its host has let
+  go of, as it has unloaded, and the host side's `ASP.NET's {Callback} callback failed for a request the host could not
+  find.`, which can't be tied to a host. Every other host-side message goes to the log of the host it concerns.
 
 The host side's messages are structured, with named values such as `{VirtualPath}`, `{PhysicalPath}`, `{AppId}`,
 `{Token}` and `{Path}`, which a structured log keeps as properties, and each has an event ID of its own. `{Path}` is all
@@ -262,14 +264,47 @@ backslash. A message that can come again and again says how often it is logged a
   `What was queued to .NET 10's thread pool ran after {Seconds} s.` See [threads](threads.md#the-thread-pools-minimum).
 - **Warning**, host side (310): `Nothing watches whether .NET 10's thread pool runs what is queued to it without
   delay.` Once per process: the Warning above can't come.
-- **Warning**, .NET Framework side (418): `What is queued to the .NET Framework thread pool has waited over a second for
-  a thread: ...`, which goes on to say how many of its threads are busy, its limits, how many calls into ASP.NET run
-  now, what waits meanwhile and what to do: once an application's requests run on the pool, on a .NET Framework host,
-  raise `MinPoolThreads`. At most once a minute, ending `{n} more since the last line like this.` when there were more.
-  Then, at Information (419): `What was queued to the .NET Framework thread pool ran after {seconds} s.` See
+- **Warning**, .NET Framework side (418): `What the host queues to the .NET Framework thread pool has waited over two
+  seconds for a thread: ...`, which goes on to say how many of the pool's threads are busy and its limits; what waits
+  meanwhile, the server's own work and, once an application's requests run on the pool, the pages of the applications on
+  it; how many calls into ASP.NET run now, whichever application's; and how many of the ASP.NET AppDomains whose queues
+  the .NET Framework side watches have waited a second or more too: their applications' logs say so once a wait passes
+  two seconds (451). Then what to do: with every thread the pool may have busy, have pages await rather than block;
+  else, once an application's requests run on the pool, raise `MinPoolThreads`, and otherwise the pool's minimum, with
+  `ThreadPool.SetMinThreads` in `Application_Start`. On a .NET Framework host only, in the log of the host that started
+  last: once while what the host queued waits, at most once a minute, ending `{n} more since the last line like this.`
+  when there were more. Then, at Information (419): `What the host queued to the .NET Framework thread pool ran after
+  {seconds} s.` Neither comes on a .NET 10 host, whose server, and the requests of applications on the thread pool, run
+  on .NET 10's pool, which the host watches once such an application is mapped (308): the default AppDomain's queue in
+  .NET Framework's pool holds none of their work there, so what is queued to it would only ever wait for its turn. See
+  [threads](threads.md#the-net-framework-thread-pool).
+- **Warning**, .NET Framework side (451): `What ASP.NET AppDomain {id} (host {token}) queues to the .NET Framework
+  thread pool has waited over two seconds for a thread: ...`, which goes on to say how many of the pool's threads are
+  busy and its limits; what of the application's waits meanwhile, what follows an await in its pages, the tasks they
+  start and its timers, and on a .NET Framework host that the server's own work gets a thread only in its turn; how many
+  calls into this AppDomain run now, of how many into ASP.NET; and, when the .NET Framework side watches other queues,
+  how many of them have waited a second or more too, as the pool serves the queue of each AppDomain in turn: `... of the
+  other queues watched, the host's among them, {slow} of {others} have waited a second or more too.`, the host's only on
+  a .NET Framework host. Then what to do: with every thread the pool may have busy, have pages await rather than block;
+  for an application with `ThreadPool` on a .NET Framework host, raise its `MinPoolThreads`; and otherwise the pool's
+  minimum, with `ThreadPool.SetMinThreads` in its `Application_Start`. On either host, in the log of the AppDomain's
+  application, with its `{VirtualPath}`, `{PhysicalPath}`, `{AppId}` and `{Token}`: once while what the AppDomain queued
+  waits, at most once a minute for each AppDomain, so twice a minute for an application while two of its AppDomains
+  overlap, ending `{n} more since the last line like this.` when there were more. Then, at Information (452): `What
+  ASP.NET AppDomain {id} (host {token}) queued to the .NET Framework thread pool ran after {seconds} s.`, unless the
+  AppDomain unloads first. While the processors are less than 80% busy, that figure tells work queued ahead in the
+  AppDomain, tens of seconds say, from a turn, about a second for each AppDomain whose work holds the pool's threads, so
+  that with two or more such AppDomains a turn alone passes two seconds too. At 80% busy or more, the pool adds a thread
+  only after as many seconds as it has threads, and a turn alone can take tens of seconds. The count of other queues is
+  the least there were: one whose wait has only begun may be missing from it. Not seen: what waits in a pool thread's
+  own queue, the tasks that thread starts, which wait at least as long as the line says; what the pool's I/O threads
+  run; the first of the timers that fall due at once; what an AppDomain queues before it is watched, its start-up code
+  included; AppDomains let go as they are created, or that the library didn't create; and the requests of applications
+  on the thread pool, which wait in the host's queue (418) or on .NET 10's pool (308). See
   [threads](threads.md#the-net-framework-thread-pool).
 - **Warning**, .NET Framework side (420): `Nothing watches whether the .NET Framework thread pool runs what is queued to
-  it without delay.` Once per process: the Warning above can't come.
+  it without delay.` Once per process, if the thread that watches the pool can't start, or should it ever end: neither
+  418 nor 451 can come then.
 - **Warning**, .NET Framework side (421): `{waiting} of the .NET Framework thread pool's threads wait for their clients
   at once, more than the {most} the pool is given room for: ... Are many clients slow, or gone without closing?` At most
   once a minute. See [threads](threads.md#the-net-framework-thread-pool).
@@ -465,7 +500,7 @@ The .NET Framework side adds:
 - Every Error and Critical.
 - The Warnings about threads: requests that wait (301), requests that get 503 (302), a thread pool that keeps a lower
   minimum than `MinPoolThreads` asks for (307, and 422 from the .NET Framework side), and a thread pool that keeps what
-  is queued to it waiting (308, and from the .NET Framework side 418).
+  is queued to it waiting (308, and from the .NET Framework side 418 and 451).
 - An AppDomain that is still loaded a minute after ASP.NET began to unload it (136): each one keeps its memory.
 - Under `Overlapped`, `could not take over` (118, 119): the old AppDomain then goes on serving, and nothing else shows
   that the application's new files aren't in use. And a warm-up URL answered with 404 (126).

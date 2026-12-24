@@ -85,14 +85,24 @@ static class LogEvents
     public const int UnloadAfterFailureFailed = 417;
 
     /// <summary>
-    /// What is queued to the .NET Framework thread pool has waited over a second for a thread.
+    /// What the host queues to the .NET Framework thread pool has waited over two seconds for a thread.
     /// </summary>
     public const int ThreadPoolWaits = 418;
 
     /// <summary>
-    /// What was queued to the thread pool, and waited, has run.
+    /// What the host queued to the thread pool, and waited, has run.
     /// </summary>
     public const int ThreadPoolRan = 419;
+
+    /// <summary>
+    /// What an ASP.NET AppDomain queues to the .NET Framework thread pool has waited over two seconds for a thread.
+    /// </summary>
+    public const int ThreadPoolWaitsInAppDomain = 451;
+
+    /// <summary>
+    /// What an ASP.NET AppDomain queued to the thread pool, and waited, has run.
+    /// </summary>
+    public const int ThreadPoolRanInAppDomain = 452;
 
     /// <summary>
     /// Nothing watches whether the thread pool runs what is queued to it without delay.

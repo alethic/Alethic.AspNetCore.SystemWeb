@@ -190,21 +190,30 @@ another is there.`
   `MaxConcurrentThreads`, and with `SystemWebThreads.ThreadPool` its `MinPoolThreads` along with it. See
   [threads](threads.md#maxconcurrentthreads).
 - **.NET Framework's thread pool is short of threads.** What follows an `await`, and the tasks that pages start, run on
-  that pool, which adds threads slowly. The log has the Warning `What is queued to the .NET Framework thread pool has
-  waited over a second for a thread: ...`, at most once a minute. An application whose pages wait for such tasks can
-  raise the pool's minimum with `ThreadPool.SetMinThreads` in its `Application_Start`. That holds for the whole
-  process, for every application in it. See [threads](threads.md#the-net-framework-thread-pool).
+  that pool, which adds threads slowly. The application's log has the Warning `What ASP.NET AppDomain {id} (host
+  {token}) queues to the .NET Framework thread pool has waited over two seconds for a thread: ...`, which names its
+  AppDomain, once while that lasts, at most once a minute for each AppDomain; then, at Information, how long it waited
+  in the end: `What ASP.NET AppDomain {id} (host {token}) queued to the .NET Framework thread pool ran after {seconds}
+  s.` On a .NET Framework host, `What the host queues to the .NET Framework thread pool has waited over two seconds for
+  a thread: ...` says the same of the host's queue, where the server's own work waits. When several applications say so
+  at once, the one whose wait in the end reads longest, tens of seconds say, has work queued ahead of it: the pool
+  serves the queue of each AppDomain in turn, and about a second for each AppDomain whose work holds threads is only a
+  turn. With the processors 80% busy or more, a turn alone can take tens of seconds too. An application whose pages wait
+  for such tasks can raise the pool's minimum with `ThreadPool.SetMinThreads` in its `Application_Start`. That holds for
+  the whole process, for every application in it. See [threads](threads.md#the-net-framework-thread-pool).
 - **With `SystemWebThreads.ThreadPool`, pages that block hold threads of the host's thread pool,** which the server
   needs too: until the pool has added more, one or two a second at best, the server neither takes another request nor
   sends the responses of those that are done. On .NET 10, pages that wait for their clients hold them too, however fast
   those clients are ([threads](threads.md#waits-for-the-client-on-net-10)). On a .NET Framework host the log has the
-  Warning above, which then names `MinPoolThreads`; on .NET 10, the host's Warning `What is queued to .NET 10's thread
-  pool has waited over a second for a thread: ...`, at most once a minute, which says how many calls into ASP.NET run.
-  Raise the application's `MinPoolThreads` above the most pages that block at once, or leave the application at
-  `Dedicated`. If the log has the Warning `.NET 10's thread pool starts {Kept} worker threads without delay, not the
-  {Asked} that the ASP.NET application for {VirtualPath} at {PhysicalPath} asks for with MinPoolThreads, ...`, or on
-  .NET Framework `The .NET Framework thread pool keeps its minimum at {kept} worker threads, ...`, the pool doesn't
-  start them: the Warning says why. See [threads](threads.md#the-thread-pools-minimum).
+  host's Warning above, which then names `MinPoolThreads`, and the application's own too if what its pages queue, what
+  follows their awaits say, waits as well; once the pool has every thread it may have, they say to have pages await
+  rather than block; on .NET 10, the host's Warning `What is queued to .NET 10's thread pool has waited over a second
+  for a thread: ...`, at most once a minute, which says how many calls into ASP.NET run. Raise the application's
+  `MinPoolThreads` above the most pages that block at once, or leave the application at `Dedicated`. If the log has the
+  Warning `.NET 10's thread pool starts {Kept} worker threads without delay, not the {Asked} that the ASP.NET
+  application for {VirtualPath} at {PhysicalPath} asks for with MinPoolThreads, ...`, or on .NET Framework `The .NET
+  Framework thread pool keeps its minimum at {kept} worker threads, ...`, the pool doesn't start them: the Warning says
+  why. See [threads](threads.md#the-thread-pools-minimum).
 - **The application is being created.** With `StartImmediately` off, or after a recycle under `OnChange`, requests wait
   for the new AppDomain. A process creates one AppDomain at a time, for all its applications, so one application's
   slow start-up delays another's. Under `Overlapped` the last AppDomain serves meanwhile, and after 60 seconds the log

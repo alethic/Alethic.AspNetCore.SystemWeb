@@ -128,10 +128,11 @@ static unsafe class HostCallbacks
     public static void HostUnloaded(long token) => Tell(hostUnloaded, token);
 
     /// <summary>
-    /// How many calls into ASP.NET run now, whichever application's, as the host counts them; -1 if it can't tell, or before
-    /// the bridge is up.
+    /// How many calls into ASP.NET run now, as the host counts them: into the AppDomain created with the table of host token
+    /// <paramref name="token"/>, or for 0 into every AppDomain, whichever application's; -1 if it can't tell, or before the
+    /// bridge is up.
     /// </summary>
-    public static int CallsInside() => Count(callsInside);
+    public static int CallsInside(long token = 0) => Count(callsInside, token);
 
     /// <summary>
     /// How many worker threads the pool is to start without delay, at least, once an application's requests run on it, as the
@@ -141,7 +142,7 @@ static unsafe class HostCallbacks
     public static int MinPoolThreads() => Count(minPoolThreads);
 
     /// <summary>
-    /// Asks the host for a count, through <paramref name="f"/>; -1 if there is none.
+    /// Asks the host for a count, through <paramref name="f"/>, an <c>int ()</c>; -1 if there is none.
     /// </summary>
     static int Count(IntPtr f)
     {
@@ -154,6 +155,26 @@ static unsafe class HostCallbacks
         {
             if (f != IntPtr.Zero)
                 result = ((delegate* unmanaged[Stdcall]<int>)f)();
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Asks the host for a count of what <paramref name="value"/> names, through <paramref name="f"/>, an <c>int (long)</c>;
+    /// -1 if there is none.
+    /// </summary>
+    static int Count(IntPtr f, long value)
+    {
+        var result = -1;
+        try
+        {
+
+        }
+        finally
+        {
+            if (f != IntPtr.Zero)
+                result = ((delegate* unmanaged[Stdcall]<long, int>)f)(value);
         }
 
         return result;

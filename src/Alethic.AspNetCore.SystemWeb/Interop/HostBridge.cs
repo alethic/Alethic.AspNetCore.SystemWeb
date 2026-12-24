@@ -87,6 +87,9 @@ static unsafe class HostBridge
             FrameworkRuntime.Start();
             var hr = FrameworkRuntime.ExecuteInDefaultAppDomain(assemblyPath, EntryType, EntryMethod, argument);
 #else
+            // the server's own work is queued to .NET Framework's pool in the default AppDomain, as are the requests of
+            // applications on the thread pool
+            t->ServerOnFrameworkPool = 1;
             var entry = Assembly.LoadFrom(assemblyPath).GetType(EntryType, true)!.GetMethod(EntryMethod)!;
             var hr = (int)entry.Invoke(null, new object[] { argument })!;
 #endif
@@ -397,11 +400,14 @@ static unsafe class HostBridge
         }
     }
 
-    static int OnCallsInside()
+    static int OnCallsInside(long token)
     {
         try
         {
-            return ActiveCalls;
+            if (token == 0)
+                return ActiveCalls;
+
+            return slots.TryGetValue(token, out var slot) ? slot.Active : 0;
         }
         catch
         {
@@ -456,7 +462,7 @@ static unsafe class HostBridge
     static void Log(int level, int eventId, long token, char* message, int length, char* exception, int exceptionLength) => OnLog(level, eventId, token, message, length, exception, exceptionLength);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-    static int CallsInside() => OnCallsInside();
+    static int CallsInside(long token) => OnCallsInside(token);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     static int MinPoolThreads() => OnMinPoolThreads();
@@ -472,7 +478,7 @@ static unsafe class HostBridge
         t->HostStopping = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&HostStopping;
         t->HostUnloaded = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostUnloaded;
         t->Log = (IntPtr)(delegate* unmanaged[Stdcall]<int, int, long, char*, int, char*, int, void>)&Log;
-        t->CallsInside = (IntPtr)(delegate* unmanaged[Stdcall]<int>)&CallsInside;
+        t->CallsInside = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&CallsInside;
         t->MinPoolThreads = (IntPtr)(delegate* unmanaged[Stdcall]<int>)&MinPoolThreads;
     }
 
@@ -509,7 +515,7 @@ static unsafe class HostBridge
     static readonly LongCallback hostStopping = OnHostStopping;
     static readonly TokenCallback hostUnloaded = OnHostUnloaded;
     static readonly LogCallback log = OnLog;
-    static readonly CountCallback callsInside = OnCallsInside;
+    static readonly LongCallback callsInside = OnCallsInside;
     static readonly CountCallback minPoolThreads = OnMinPoolThreads;
 
     static void SetCallbacks(NativeBridgeTable* t)

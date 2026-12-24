@@ -494,8 +494,10 @@ These are built in. No option changes them.
   same.
 - **Once a minute**: at most, the Warnings that requests wait for a thread, or get 503 as the wait queue is full.
 - **1 second**: how often the host looks whether .NET 10's thread pool runs what is queued to it, once an application
-  with `ThreadPool` has been mapped, and how long that may wait before the log says so, at most once a minute. The .NET
-  Framework side does the same for .NET Framework's pool.
+  with `ThreadPool` has been mapped, and how long that may wait before the log says so, at most once a minute.
+- **2 seconds**: how long what an ASP.NET AppDomain queues to .NET Framework's thread pool may wait before the log says
+  so, and on a .NET Framework host what the host queues to it too: once while it lasts, at most once a minute for each.
+  The .NET Framework side looks twice a second.
 - **20 seconds**: how long a dedicated thread with nothing to run waits before it ends.
 - **512 KB**: the stack of each dedicated thread. With `ThreadPool`, requests run on the host's thread pool, whose
   threads have the host's default stack: see [threads](threads.md#memory).
