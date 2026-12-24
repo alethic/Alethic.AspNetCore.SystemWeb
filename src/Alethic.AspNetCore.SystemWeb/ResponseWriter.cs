@@ -195,7 +195,10 @@ sealed class ResponseWriter
 
     async Task WriteAsync(ResponseChunk chunk)
     {
-        state.Aborted.ThrowIfCancellationRequested();
+        // nothing is left to go out once the response is whole, and its client may well leave then
+        if (left != 0)
+            state.Aborted.ThrowIfCancellationRequested();
+
         if (chunk.Failed)
         {
             unfinished = true;
@@ -362,6 +365,10 @@ sealed class ResponseWriter
 
         var allowed = (int)Math.Min(count, left ?? count);
         left -= allowed;
+
+        // before it goes out, as the client may leave as soon as it has it
+        if (left == 0)
+            state.OnLastWrite();
 #if !NET
         if (framing)
         {

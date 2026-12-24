@@ -171,10 +171,14 @@ public sealed class ResponseWriterTests : IDisposable
         var body = new ResponseStream() { Writing = write => { if (write == 1) lifetime.Leave(); } };
         context.Response.Body = body;
         var path = Path.GetTempFileName();
+        var streams = Array.Empty<FileStream>();
         try
         {
             File.WriteAllBytes(path, new byte[1_000_000]);
-            var handles = Enumerable.Range(0, 2).Select(_ => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read).SafeFileHandle).ToArray();
+
+            // kept until the end: on .NET Framework a stream that is collected closes its handle, whoever else has that
+            streams = Enumerable.Range(0, 2).Select(_ => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)).ToArray();
+            var handles = streams.Select(stream => stream.SafeFileHandle).ToArray();
             for (var i = 0; i < handles.Length; i++)
                 state.Chunks.Writer.TryWrite(new ResponseChunk() { StatusCode = i == 0 ? 200 : 0, Headers = [], File = handles[i], FileLength = 1_000_000, Remaining = 1_000_000, End = i == 1 });
 
@@ -187,6 +191,9 @@ public sealed class ResponseWriterTests : IDisposable
         }
         finally
         {
+            foreach (var stream in streams)
+                stream.Dispose();
+
             File.Delete(path);
         }
     }

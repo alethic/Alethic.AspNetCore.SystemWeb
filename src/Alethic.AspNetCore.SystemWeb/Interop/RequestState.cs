@@ -56,6 +56,7 @@ sealed class RequestState
     readonly CancellationToken disconnected;
     volatile bool closed;
     volatile bool failed;
+    volatile bool whole;
 
 #if !NET
     // Kestrel 2.3's HTTP layer, if that serves the request, which is the collection of the request's features itself; and the
@@ -73,6 +74,10 @@ sealed class RequestState
     int queuedFiles;
     bool roomAwaited;
     EventWaitHandle? room;
+
+    // of the flush that comes in: whether more parts of it follow the last that came, and whether it has failed
+    bool partway;
+    bool flushFailed;
 
     /// <param name="context">The request's context.</param>
     /// <param name="log">Where to log what becomes of the request.</param>
@@ -174,6 +179,13 @@ sealed class RequestState
     /// </summary>
     public bool HasLostClient => IsClientGone || failed;
 
+    /// <summary>
+    /// Whether a flush fails whose client was there as it began: ASP.NET has closed the connection since, or writing the
+    /// response has failed, or <see cref="IsClientGone"/> before the client could have the whole response. Whether it could is
+    /// asked last, as <see cref="OnLastWrite"/> comes before the client has the last of it, and so before it leaves with it.
+    /// </summary>
+    bool IsCutShort => closed || failed || IsClientGone && !whole;
+
 #if NET
     /// <summary>
     /// Whether the server takes no more of the response, though its tokens may not say so yet: on .NET 10 a flush of Kestrel's
@@ -245,6 +257,12 @@ sealed class RequestState
     public void OnWriteFailed() => failed = true;
 
     /// <summary>
+    /// The last of a response with a <c>Content-Length</c> is about to be written. From here on a client that goes may have all
+    /// of it, so that fails only a flush that begins later.
+    /// </summary>
+    public void OnLastWrite() => whole = true;
+
+    /// <summary>
     /// ASP.NET's <c>Response.Close()</c>, queued behind the flushes before it, which are still to be written. The
     /// <see cref="ResponseWriter"/> decides what the close does to the response.
     /// </summary>
@@ -279,6 +297,11 @@ sealed class RequestState
             chunk.Remaining = chunk.BodyLength + chunk.FileLength;
             lock (queueLock)
             {
+                // asked before the part is queued: from then on it may go out, and a client may well leave once it has what it came
+                // for, which is no failure of the flush that brought it. The earlier parts of a flush may have gone out by the time
+                // a later one comes, so what counts then is what became of those
+                flushFailed = partway ? flushFailed || IsCutShort : !IsClientConnected;
+                partway = flush->Room == IntPtr.Zero && flush->End == 0;
                 queued = Chunks.Writer.TryWrite(chunk);
                 if (queued)
                 {
@@ -287,7 +310,7 @@ sealed class RequestState
                         queuedFiles++;
                 }
 
-                if (!queued || !IsClientConnected)
+                if (!queued || flushFailed)
                     return NativeBridgeTable.ClientGone;
 
                 // a file too: ASP.NET may change or delete it once its flush returns, as applications do with temporary ones
@@ -317,6 +340,11 @@ sealed class RequestState
             }
         }
     }
+
+    /// <summary>
+    /// What became of a flush that had to wait, once it has room: see <see cref="NativeBridgeTable.FinishFlush"/>.
+    /// </summary>
+    public int FinishFlush() => IsCutShort ? NativeBridgeTable.ClientGone : NativeBridgeTable.GoOn;
 
     /// <summary>
     /// Copies the error the end of the request hands over, if there is one. Throws nothing: one that can't be read goes

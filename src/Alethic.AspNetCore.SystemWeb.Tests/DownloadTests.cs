@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -506,6 +507,55 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         await connection.ReadAsync("\r\n\r\nanswered");
         connection.Leave(reset);
         Assert.Equal("ended as the client has gone", await WaitForEndAsync(host, token));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FlushThatWaitedGoesOnThoughItsClientHasLeftWithTheWholeResponse(bool httpSys)
+    {
+        // as a client may once it has that: here the last write of the response, which the flush waits for, returns only once the
+        // server has seen the client go, as it may on a busy machine
+        const int Length = 1_000_000;
+        var seenToGo = new ConcurrentQueue<bool>();
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use((context, next) =>
+            {
+                if (context.Request.Query.ContainsKey("file"))
+                {
+                    var gone = context.Features.Get<IConnectionLifetimeFeature>()?.ConnectionClosed ?? context.RequestAborted;
+                    var left = Length;
+                    context.Response.Body = new PassingStream(context.Response.Body, async count =>
+                    {
+                        left -= count;
+                        if (left == 0)
+                        {
+                            await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(30), gone));
+                            seenToGo.Enqueue(gone.IsCancellationRequested);
+                        }
+                    });
+                }
+
+                return next();
+            });
+            app.MapSystemWeb("/", site);
+        }, httpSys: httpSys ? options => options.EnableResponseCaching = false : null);
+
+        foreach (var how in new[] { "sync", "async" })
+        {
+            var token = Guid.NewGuid().ToString("N");
+            File.WriteAllText(Path.Combine(host.SitePath, "App_Data", token + ".bin"), new string('x', Length - 1) + "!");
+            Assert.Equal("", await GetOutcomeAsync(host, token));
+
+            using var connection = await RawConnection.OpenAsync(host.Address);
+            await connection.SendAsync($"GET /Flood.ashx?how={how}&file={token}.bin&count=1&length={Length}&token={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            Assert.EndsWith("x!", await connection.ReadAsync("!"));
+            connection.Leave(reset: false);
+            Assert.Equal((how, "1"), (how, await WaitForOutcomeAsync(host, token)));
+        }
+
+        Assert.Equal([true, true], seenToGo);
     }
 
     [Fact]
