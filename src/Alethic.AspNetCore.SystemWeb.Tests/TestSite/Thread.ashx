@@ -12,9 +12,12 @@ using System.Web;
 /// <summary>
 /// Says which thread runs it, in what state that is, what a page before it left in its context, and whether what the host
 /// puts in its logical call context reaches it. With min=n it has the thread pool start up to n threads at once, and with
-/// minPorts=n up to n for I/O, and says how many that was before; with max=n it lets the pool have n worker threads at
-/// most, and says how many it might have before. With wait=folder it holds its thread until there is a file go in that
-/// folder, and says there that it has begun to; with hold=n too, n threads of the pool do that in its place.
+/// minPorts=n up to n for I/O, and says how many that was before.
+/// With wait=folder it holds its thread until there is a file go in that folder, or the folder is gone, and says there that
+/// it has begun to; with hold=n too, n threads of the pool do that in its place, and with keep=n, a thread of its own
+/// meanwhile keeps n more items queued to the pool than have begun, each holding the thread that runs it, for 75 seconds at
+/// most: so whatever else this AppDomain queues to the pool waits behind them, however many threads the pool starts at once.
+/// Without wait=, hold= and keep= do nothing.
 /// With task=1 it waits for a task of its own.
 /// With change=1 it leaves the thread with another name, priority and so on, and impersonating somebody, which change=2 has
 /// Windows do, past .NET.
@@ -56,19 +59,24 @@ public class ThreadHandler : IHttpHandler
         if (min != null || minPorts != null)
             ThreadPool.SetMinThreads(min != null ? int.Parse(min) : threads, minPorts != null ? int.Parse(minPorts) : ports);
 
-        string max = context.Request.QueryString["max"];
-        if (max != null)
-            ThreadPool.SetMaxThreads(int.Parse(max), mostPorts);
+        string folder = context.Request.QueryString["wait"];
+        if (folder != null)
+        {
+            // made here, where a folder that makes no path fails the request: on another thread it would end the process
+            string go = Path.Combine(folder, "go"), hold = context.Request.QueryString["hold"];
+            if (hold != null)
+            {
+                for (int i = 0; i < int.Parse(hold); i++)
+                    ThreadPool.QueueUserWorkItem(_ => Wait(folder, go));
+            }
+            else
+            {
+                int keep;
+                if (int.TryParse(context.Request.QueryString["keep"], out keep) && keep > 0)
+                    Keep(folder, go, keep);
 
-        string folder = context.Request.QueryString["wait"], hold = context.Request.QueryString["hold"];
-        if (hold != null)
-        {
-            for (int i = 0; i < int.Parse(hold); i++)
-                ThreadPool.QueueUserWorkItem(_ => Wait(folder));
-        }
-        else if (folder != null)
-        {
-            Wait(folder);
+                Wait(folder, go);
+            }
         }
 
         if (context.Request.QueryString["task"] == "1")
@@ -153,11 +161,44 @@ public class ThreadHandler : IHttpHandler
         }
     }
 
-    static void Wait(string folder)
+    static void Wait(string folder, string go)
     {
-        File.WriteAllText(Path.Combine(folder, "waits-" + Guid.NewGuid().ToString("N")), "");
-        while (!File.Exists(Path.Combine(folder, "go")))
+        Say(folder, "waits");
+        while (!File.Exists(go) && Directory.Exists(folder))
             Thread.Sleep(20);
+    }
+
+    static void Keep(string folder, string go, int count)
+    {
+        ManualResetEvent release = new ManualResetEvent(false);
+        new Thread(() =>
+        {
+            try
+            {
+                // by its full name: System.Diagnostics among the usings would make SayOnceAsked's ThreadState ambiguous
+                System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                int queued = 0, begun = 0;
+
+                // from a thread that is not the pool's, so into this AppDomain's own queue, which the pool takes from in order:
+                // a thread of the pool's would queue them in a queue of its own
+                while (!File.Exists(go) && Directory.Exists(folder) && stopwatch.Elapsed < TimeSpan.FromSeconds(75))
+                {
+                    for (; queued - Volatile.Read(ref begun) < count; queued++)
+                        ThreadPool.QueueUserWorkItem(_ => { Interlocked.Increment(ref begun); release.WaitOne(TimeSpan.FromSeconds(75)); });
+
+                    Thread.Sleep(20);
+                }
+            }
+            catch
+            {
+                // thrown on, it would end the process
+            }
+            finally
+            {
+                // never disposed: an item still queued waits on it once it begins
+                release.Set();
+            }
+        }) { IsBackground = true }.Start();
     }
 
 }

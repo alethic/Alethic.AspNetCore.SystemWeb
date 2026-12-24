@@ -168,8 +168,9 @@ every 16 seconds at most. So have the pool start more without delay, with `MinPo
 - **A page that blocks on a task it starts,** as with `client.GetStringAsync(url).Result`, counts twice on a .NET
   Framework host, as what the task runs needs a thread of the same pool. On .NET 10 it counts once: the task runs on
   .NET Framework's pool, which `MinPoolThreads` doesn't reach, and of which the pages hold no thread. Should that pool
-  be short of threads all the same, the .NET Framework side logs a Warning, and the application raises its minimum in
-  `Application_Start` ([below](#the-net-framework-thread-pool)).
+  be short of threads all the same, the .NET Framework side says so in the application's log, on either host, naming the
+  AppDomain, once what the AppDomain queues to the pool has waited over two seconds; on .NET 10 the application then
+  raises the pool's minimum in `Application_Start` ([below](#the-net-framework-thread-pool)).
 - **More than 100 pages per processor that block at once** need [`MaxConcurrentThreads`](#maxconcurrentthreads) raised
   too, or the rest wait for their turn.
 - **A pool that is short of threads** is logged. On .NET 10 the host watches .NET 10's pool once an application on the
@@ -177,9 +178,12 @@ every 16 seconds at most. So have the pool start more without delay, with `MinPo
   second for a thread, logs a Warning, at most once a minute, with the pool's limits and how many calls into ASP.NET
   run: `What is queued to .NET 10's thread pool has waited over a second for a thread: it has {Threads} threads, which
   are busy, and {Pending} work items wait. ...`. Then, at Information, how long it waited in the end: `What was queued
-  to .NET 10's thread pool ran after {Seconds} s.` On .NET Framework, where pages run on .NET Framework's pool, the
-  .NET Framework side's Warning `What is queued to the .NET Framework thread pool has waited over a second for a thread:
-  ...` names `MinPoolThreads` ([below](#the-net-framework-thread-pool)).
+  to .NET 10's thread pool ran after {Seconds} s.` On .NET Framework, where pages run on .NET Framework's pool, the .NET
+  Framework side's Warning about what the host queues to that pool, the requests among them, `What the host queues to
+  the .NET Framework thread pool has waited over two seconds for a thread: ...`, names `MinPoolThreads`, and so does the
+  application's own, about what follows an await in its pages, say: `What ASP.NET AppDomain {id} (host {token}) queues
+  to the .NET Framework thread pool has waited over two seconds for a thread: ...`
+  ([below](#the-net-framework-thread-pool)).
 
 ### The thread pool's maximum, on .NET Framework
 
@@ -281,6 +285,12 @@ requests. The pool starts as many threads at once as there are processors, then 
   `Application_Start` holds for the whole process: for every application in it, whichever start after it. Their starts
   don't undo it: ASP.NET sets the minimum itself while it creates an AppDomain, and the library then puts back what was
   there.
+- **Each AppDomain has a queue of its own** in the pool, and the pool hands its threads to the queues in turn. A queue
+  with nothing ahead of it waits about one added thread for each AppDomain whose work holds threads: up to a second
+  while the processors are less than 80% busy. So with two such AppDomains its wait can just pass two seconds, and with
+  three or more it does; at 80% busy or more, it does whenever the pool must add a thread. An idle application then logs
+  that what it queues has waited too, and its line, described below, counts the other queues that have waited a second
+  or more.
 - **A pool that keeps a lower minimum than the library would give it,** as one does whose minimum is forced on it by
   `ThreadPool_ForceMinWorkerThreads`, or whose maximum can't be raised, leaves the library no room to make, nor the
   threads started that the option asks for: the .NET Framework side says so once, as a Warning that begins `The .NET
@@ -295,14 +305,31 @@ requests. The pool starts as many threads at once as there are processors, then 
   whenever the library has put back a minimum that the host's or an application's own code had set, and ASP.NET lowered,
   though not one that only `MinPoolThreads` asks for: `ASP.NET lowered how many threads the .NET Framework thread pool
   starts without delay to {to} as it came up for {vp} at {pp}; it is back at ...`.
-- **A pool that keeps what is queued to it waiting** is logged too. The .NET Framework side queues nothing to it once a
-  second, from a thread of its own, and if that waits over a second for a thread, logs a Warning, at most once a minute,
-  with how many calls into ASP.NET run: `What is queued to the .NET Framework thread pool has waited over a second for a
-  thread: {busy} of its threads are busy, of the {max} it may have, and beyond the {min} it starts without delay it adds
-  one or two a second at best. ...`. Then, at Information, how long it waited in the end. Pages that block on tasks, on
-  a task's `Result` say, do that: raise the minimum, as above, or have them await. On a .NET Framework host, with
-  `SystemWebThreads.ThreadPool`, so do pages that block at all: raise `MinPoolThreads`
-  ([above](#the-thread-pools-minimum)), which the Warning then names.
+- **A pool that keeps what is queued to it waiting** is logged too. The .NET Framework side has a thread of its own in
+  the default AppDomain, the probe, named `.NET Framework thread pool probe`, which looks twice a second. For each
+  ASP.NET AppDomain, from the moment the library has created it, the probe queues nothing to the pool from inside that
+  AppDomain, into the AppDomain's own queue: one at a time, a second after the last ran. If that waits over two seconds
+  for a thread, the .NET Framework side logs a Warning in the application's log, with how many calls into the AppDomain
+  and into ASP.NET run, and how many of the other queues it watches have waited a second or more too: `What ASP.NET
+  AppDomain {id} (host {token}) queues to the .NET Framework thread pool has waited over two seconds for a thread:
+  {busy} of its threads are busy, of the {max} it may have, and beyond the {min} it starts without delay it adds one or
+  two a second at best. ...`. It does so once while that lasts, at most once a minute for each AppDomain, and then, at
+  Information, says how long it waited in the end. On a .NET Framework host the host's own queue, where the server's own
+  work waits, and with `SystemWebThreads.ThreadPool` the requests, gives the same two lines, in the log of the host that
+  started last: `What the host queues to the .NET Framework thread pool has waited over two seconds for a thread: ...`.
+  Pages that block on tasks, on a task's `Result` say, do that: raise the minimum, as above, or have them await. On a
+  .NET Framework host, with `SystemWebThreads.ThreadPool`, so do pages that block at all: raise `MinPoolThreads`
+  ([above](#the-thread-pools-minimum)), which the Warnings then name. With every thread busy that the pool may have,
+  they say to have pages await rather than block.
+- **Two seconds, not one,** as a queue may wait about a second for its turn alone (above): at one, every other
+  application would say so whenever one application's pages held the pool's threads. A garbage collection or a suspended
+  process that lasts two seconds gives the line too, rightly: what was queued did wait.
+- **What the probe doesn't see:** what waits in a pool thread's own queue, where the tasks that the thread starts go,
+  and which other threads take only once the AppDomain's queue is empty, so that those wait at least as long as the line
+  says; the pool's I/O threads, which run registered waits, such as those of the library's asynchronous reads and
+  flushes; the first of the timers that fall due at once, which the pool runs from a queue of its own; what an AppDomain
+  queues before it is watched, its start-up code included, which runs as ASP.NET creates it; and AppDomains that are let
+  go as they are created, or that the library didn't create.
 - **Not covered:** `HttpContext.Current` and the culture in tasks that pages start, on .NET 10. What the next section
   describes is for the threads that requests run on, not for the tasks.
 

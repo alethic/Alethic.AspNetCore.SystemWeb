@@ -427,8 +427,10 @@ application starts with the pipeline, which that is there to wait for. On any ot
   the tasks that pages start run there, for which some wait, as with `client.GetStringAsync(url).Result`. What a thread
   of the pool starts goes into a queue of that thread's, from which others take only once the queue for everything else
   is empty. So with requests waiting in that one, no thread gets to the tasks the running ones wait for: with four
-  processors and twelve clients, pages like that were not answered at all. Besides, once there is a thread for each
-  processor, the pool adds one or two a second at best.
+  processors and twelve clients, pages like that were not answered at all. The queue for everything else is the
+  AppDomain's, which `QueueUserWorkItem` always uses: each AppDomain has one of its own, and the pool hands its threads
+  to the AppDomains in turn. Besides, once there is a thread for each processor, the pool adds one or two a second at
+  best.
 
 An application whose `Threads` is `ThreadPool`, not the default `Dedicated`, has its requests run on the host's thread
 pool all the same, as under IIS, and asks with `MinPoolThreads` for enough threads for the pages that block (see On the
@@ -646,15 +648,57 @@ its limits are by then (`LogThreads`).
   are that busy, by the source of the native pool that .NET Core took from it. The tests count such pages in the
   minimum, as a host does.
 - **A pool that keeps what is queued to it waiting** is logged, as nothing else shows it: the server stops taking
-  requests and sending responses, with nothing in the log. The .NET Framework side has long watched .NET Framework's
-  pool (`ThreadPoolProbe`), from a thread of its own that queues nothing to it once a second and logs when that waits
-  over a second for a thread, at most once a minute. On a .NET 10 host the host does the same for .NET 10's pool, from
-  the first mapping of an application on the thread pool (`ThreadPoolProbe` on the host's side), in the log of the host
-  that started last, as the pool is the process's. Each says how many calls into ASP.NET run then, in every AppDomain
-  of every application: the host's own count (`HostBridge.ActiveCalls`), which the .NET Framework side asks for through
-  the bridge table (`CallsInside`), as it learns from nothing else whether those are the pool's threads that are taken.
-  The .NET Framework side's names `MinPoolThreads` once an application's requests run on its pool
-  (`ThreadPoolLimits.RunsRequests`), and `SetMinThreads` in `Application_Start` otherwise.
+  requests and sending responses, with nothing in the log. On a .NET 10 host the host watches .NET 10's pool, from the
+  first mapping of an application on the thread pool (`ThreadPoolProbe` on the host's side), and logs when what it
+  queues there waits over a second, in the log of the host that started last, as the pool is the process's. .NET
+  Framework's pool has a queue for each AppDomain (see Threads), so what is queued in one never waits behind what
+  another has queued, only for its turn: a probe that queues in the default AppDomain alone never sees an ASP.NET
+  AppDomain's work wait (see Learned the hard way). So the .NET Framework side's `ThreadPoolProbe`, one thread of its
+  own in the default AppDomain, watches the queue of each ASP.NET AppDomain that the library created, on either host,
+  and logs a wait there over two seconds with the AppDomain's token, in the log of its application's host. On a .NET
+  Framework host it watches the default AppDomain's queue too, where the server's own work waits, and the requests of
+  the applications on the thread pool after their `Task.Yield`, and logs a wait there in the log of the host that
+  started last. The host says which it is with `ServerOnFrameworkPool`, a value at the end of the bridge table that it
+  sets before `Bootstrap`, as it sets `RequestsOnFrameworkPool` at the end of the host table before it creates an
+  AppDomain: on a .NET 10 host that queue holds none of that work, and would only ever show the pool's turns. Each
+  queue's wait is logged once while it lasts, at most once a minute for that queue, and then how long it waited. Each
+  Warning says, when the host can tell, how many calls into ASP.NET run then, in every AppDomain of every application,
+  and an AppDomain's how many into it: the host's own counts (`HostBridge.ActiveCalls`, and the slot's), which the .NET
+  Framework side asks for through the bridge table (`CallsInside`, with the AppDomain's token, or 0 for all), as it
+  learns from nothing else whether those are the pool's threads that are taken. An AppDomain's line names
+  `MinPoolThreads` for an application whose requests run on the pool (its own `RequestsOnFrameworkPool`), and the host's
+  once any does (`ThreadPoolLimits.RunsRequests`); `SetMinThreads` in `Application_Start` otherwise; and in place of
+  either, with every thread the pool may have busy, awaiting rather than blocking.
+- **Two seconds,** for .NET Framework's queues, not one. While the processors are less than 80% busy the pool adds a
+  thread about once a second, and hands each to the next AppDomain that has work queued, so a queue with nothing ahead
+  of it waits about that long for each AppDomain whose work holds threads: up to 995 ms in a test, with one. At one
+  second, every idle application would log whenever one application's pages held the pool. With two or more such
+  AppDomains, or busier processors, such a queue passes two seconds too, and its line, which is true, counts the other
+  queues that have waited a second or more: each has a mark that a wait of a second sets, still waiting or run, and a
+  run within a second clears, so that a queue that only takes its turn counts those it takes turns with. Its wait in the
+  end, about a second for each such AppDomain, tells it from a queue with work ahead of it, which waits tens of seconds;
+  with the processors 80% busy or more, the pool adds a thread only after as many seconds as it has threads, and a turn
+  alone can take that long too.
+- **How the probe looks into an AppDomain.** Each `NativeHost` has a `PoolQueue`, and the probe calls the `NativeHost`
+  by remoting, off the request path, as `ForgetUnloaded` calls `Ping`. A call across AppDomains runs on the calling
+  thread: inside the AppDomain, on the probe's thread, it queues nothing to that AppDomain's own queue (`QueueInPool`,
+  with `ThreadPool.UnsafeQueueUserWorkItem`, which always uses the calling AppDomain's), one at a time and a second
+  after the last ran, or returns when that ran (`RanInPool`). Both times are the `Stopwatch`'s, one clock across the
+  process's AppDomains, and the probe reads its own before it asks, so the call's own time never counts as waiting. The
+  calls wait for nothing, take no lock they could wait on, and neither log nor call the host: the lines are logged from
+  the default AppDomain, with the AppDomain's token. That is two calls a second for each AppDomain, some 6 µs each (see
+  Learned the hard way), and a thread of the pool woken once a second. `CreateHost` registers the AppDomain with the
+  probe once the steps have returned, so after `OneAtATime` has let go of its lock: under that, the `NativeHost` only
+  allocates its `PoolQueue`, which waits for nothing. As the AppDomain unloads, its `DomainUnload` handler sets the
+  `NativeHost`'s mark that it is unloading, before `HostUnloaded`: from then on both calls return at once and queue
+  nothing, and the probe forgets the AppDomain, as it does one that a call finds gone, with `AppDomainUnloadedException`
+  or `RemotingException`. It calls by remoting rather than through an entry of the host table, as a remoting call into
+  an AppDomain that has unloaded fails with an exception, while a native pointer into it must never be called after
+  `HostUnloaded`, which only the host's own counting of its calls makes sure of (`HostSlot`). Its thread starts in no
+  context, as a dedicated one does (`ExecutionContext.SuppressFlow`), so that its calls carry nothing of `Bootstrap`'s
+  caller's. .NET Framework gives a new thread the principal of the thread that starts it all the same, and a host's
+  logger may bind one by reading it, and remoting would carry it on every call (see Learned the hard way): so each look
+  clears the thread's principal first, and logs last.
 - **Kestrel's inline scheduling is refused** (`SystemWebRuntime.RefuseInline`). On .NET Framework that is 2.3's
   `Inline`, with which the server's threads are Kestrel's I/O threads, and a page that writes more than the connection
   takes at once would wait for room on the very thread that would make it, and stand still for good. Kestrel fixes its
@@ -683,13 +727,14 @@ its limits are by then (`LogThreads`).
   (`PoolMinimum`), from the host's code, which puts back what the pool had after the test, as `MinPoolThreads` doesn't,
   and `ThreadSnapshot` compares the pool's threads as it does the dedicated ones. `ThreadPoolTests` maps
   `MinPoolThreads`, and then puts the pool's minimum back itself (`ThreadPoolMinimum.Reset`, and on .NET Framework an
-  AppDomain created with no minimum, so that `ThreadPoolLimits` takes the floor back to 0). Its tests of the Warnings
-  starve a pool once the minute has passed since whatever test's Warning was logged last, as a probe logs at most once a
-  minute. They starve it from a thread of their own, which keeps work queued that what the probe queues waits behind;
-  but on a .NET 10 host they starve .NET Framework's pool through an application's pages. That pool serves the queue of
-  each AppDomain in turn, so what the probe queues in the default AppDomain waits behind none of what the pages queue in
-  theirs, only for the pool's next thread, which it adds within a second while the processors are less than 80% busy: so
-  that test lets the pool have no more threads than the pages hold.
+  AppDomain created with no minimum, so that `ThreadPoolLimits` takes the floor back to 0). Its test of an AppDomain's
+  queue in .NET Framework's pool, on both targets, has a page keep a few more items queued in its own AppDomain than
+  have begun, each holding its thread once it begins (`keep=` of the test site's `Thread.ashx`): what the probe queues
+  there waits behind them at any size of the pool, so no maximum is lowered, and the test needs no wait for the minute,
+  as each AppDomain has a limit of its own. Its tests of the host's queue, in .NET Framework's pool on a .NET Framework
+  host only and in .NET 10's pool on .NET 10, starve the pool once the minute has passed since whatever test's Warning
+  was logged last, as those probes log at most once a minute for the process. They starve it from a thread of their own,
+  which keeps work queued that what the probe queues waits behind.
 
 ### Who is asking
 
@@ -987,6 +1032,10 @@ These come from the spikes that led here.
   ASP.NET's claims-based `Thread.CurrentPrincipal`, carried in the logical call context, on every call back: 122 µs
   each until it was cleared around the call. Native function pointers cost about 0.7 µs a call and carry nothing
   implicit.
+- **A probe sees only its own AppDomain's queue.** .NET Framework's pool keeps a queue for each AppDomain and serves
+  them in turn, and the first probe queued in the default AppDomain alone. With two AppDomains, 16 processors and 60
+  blocking items in one of them, the default AppDomain's probe waited 995 ms at most, while the blocked AppDomain's own
+  probe waited 41 s. A queue waits about a second just for its turn, hence two seconds.
 - **`Marshal.GetDelegateForFunctionPointer` returns the original delegate** when the pointer came from
   `GetFunctionPointerForDelegate` in the same runtime, which in a .NET Framework host is always true. The cast to the
   other side's delegate type then fails. Call through C# function pointers instead.
