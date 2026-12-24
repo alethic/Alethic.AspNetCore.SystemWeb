@@ -35,6 +35,8 @@ static unsafe class HostCallbacks
     static IntPtr hostStopping;
     static IntPtr hostUnloaded;
     static IntPtr log;
+    static IntPtr callsInside;
+    static IntPtr minPoolThreads;
     static IntPtr threadWaits;
 
     /// <summary>
@@ -59,6 +61,8 @@ static unsafe class HostCallbacks
         hostStopping = bridge->HostStopping;
         hostUnloaded = bridge->HostUnloaded;
         log = bridge->Log;
+        callsInside = bridge->CallsInside;
+        minPoolThreads = bridge->MinPoolThreads;
         threadWaits = bridge->ThreadWaits;
     }
 
@@ -122,6 +126,38 @@ static unsafe class HostCallbacks
     public static int HostStopping(long token) => Call(hostStopping, token);
 
     public static void HostUnloaded(long token) => Tell(hostUnloaded, token);
+
+    /// <summary>
+    /// How many calls into ASP.NET run now, whichever application's, as the host counts them; -1 if it can't tell, or before
+    /// the bridge is up.
+    /// </summary>
+    public static int CallsInside() => Count(callsInside);
+
+    /// <summary>
+    /// How many worker threads the pool is to start without delay, at least, once an application's requests run on it, as the
+    /// host has it now: the most that its applications ask for with <c>MinPoolThreads</c>, and 0 on a .NET 10 host; -1 if it
+    /// can't tell, or before the bridge is up.
+    /// </summary>
+    public static int MinPoolThreads() => Count(minPoolThreads);
+
+    /// <summary>
+    /// Asks the host for a count, through <paramref name="f"/>; -1 if there is none.
+    /// </summary>
+    static int Count(IntPtr f)
+    {
+        var result = -1;
+        try
+        {
+
+        }
+        finally
+        {
+            if (f != IntPtr.Zero)
+                result = ((delegate* unmanaged[Stdcall]<int>)f)();
+        }
+
+        return result;
+    }
 
     public static void ThreadWaits(int change)
     {

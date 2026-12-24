@@ -156,7 +156,7 @@ See [starting and stopping](starting-and-stopping.md#startimmediately).
   Framework it is the process's one pool, where a page finds `Thread.CurrentThread.IsThreadPoolThread` `true`; on
   .NET 10 it is .NET 10's, not the one that the application's own code calls `ThreadPool`, and a page finds that
   property `false`. A page that blocks holds a thread that the server needs as well, so here too the pool needs tuning:
-  the host gives it more threads without delay than the most pages that block at once. See
+  the application's `MinPoolThreads` gives it more threads without delay than the most pages that block at once. See
   [threads](threads.md#threadpool).
 - **Dedicated threads have 512 KB of stack**, in a 64-bit process as in a 32-bit one. That is what IIS gives a thread in
   a 64-bit process, and twice what it gives in a 32-bit one. With `ThreadPool`, a page's thread has the host's default
@@ -173,7 +173,8 @@ See [starting and stopping](starting-and-stopping.md#startimmediately).
   - one AppDomain created at a time, so one application's slow start-up delays the next;
   - one thread pool: `ThreadPool.SetMinThreads` in one application's `Application_Start` sets the minimum for all of
     them, as it did for every application in an application pool's process. See
-    [threads](threads.md#the-net-framework-thread-pool).
+    [threads](threads.md#the-net-framework-thread-pool). So does the most `MinPoolThreads` among them, for the host's
+    pool ([threads](threads.md#the-thread-pools-minimum)).
 - **Bitness and identity are the host's.** The application runs in the host process's bitness, as the host's account.
   Only 64-bit (x64) processes are tested. See [deployment](deployment.md#what-the-machine-needs).
 - **Something must restart the host** if its process ends. See [deployment](deployment.md#running-as-a-windows-service).

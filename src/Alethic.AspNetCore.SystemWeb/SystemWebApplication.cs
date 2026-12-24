@@ -65,6 +65,8 @@ abstract class SystemWebApplication
             throw new ArgumentException("The application's physical path is required.", nameof(options));
         if (options.UploadReadAheadSize < 0)
             throw new ArgumentOutOfRangeException(nameof(options), options.UploadReadAheadSize, "The application's UploadReadAheadSize can't be negative.");
+        if (options.MinPoolThreads > 0 && options.Threads == SystemWebThreads.Dedicated)
+            throw new InvalidOperationException($"The ASP.NET application for {virtualPath} can't have a MinPoolThreads of {options.MinPoolThreads} with its Threads at Dedicated: the option has the thread pool start threads for pages that run on it, and the application's run on dedicated threads. Set its Threads to ThreadPool, or leave MinPoolThreads at 0.");
 #if NET
         if (options.Threads == SystemWebThreads.ThreadPool && IntPtr.Size == 4)
             throw new InvalidOperationException($"The ASP.NET application for {virtualPath} can't have its Threads at ThreadPool in a 32-bit process: .NET Framework commits all the stack of a .NET 10 thread that enters it, 1.5 MB, and some 550 of them take all the address space. Leave its Threads at Dedicated, whose threads have half a megabyte, or run the host as a 64-bit process.");
@@ -98,6 +100,7 @@ abstract class SystemWebApplication
         VirtualPath = virtualPath;
         Options = options;
         Threads = options.Threads;
+        MinPoolThreads = options.MinPoolThreads;
         PhysicalPath = Path.GetFullPath(options.PhysicalPath).TrimEnd('\\') + '\\';
         Logs = logs;
 
@@ -134,6 +137,12 @@ abstract class SystemWebApplication
     /// the application was mapped: what was checked then is what runs.
     /// </summary>
     public SystemWebThreads Threads { get; }
+
+    /// <summary>
+    /// How many worker threads the application asks the host's thread pool to start without delay, as
+    /// <see cref="SystemWebApplicationOptions.MinPoolThreads"/> said when the application was mapped.
+    /// </summary>
+    public int MinPoolThreads { get; }
 
     /// <summary>
     /// The app ID every AppDomain of the application runs under, from <see cref="Start"/> on.
@@ -375,7 +384,7 @@ abstract class SystemWebApplication
 #else
         const string Pool = "the .NET Framework thread pool";
 #endif
-        Logs.Threads.OnThreadPool(VirtualPath, PhysicalPath, Options.MaxConcurrentThreads, Pool, minimum, maximum, SystemWebApplicationOptions.ProcessorCount);
+        Logs.Threads.OnThreadPool(VirtualPath, PhysicalPath, Options.MaxConcurrentThreads, Pool, minimum, maximum, SystemWebApplicationOptions.ProcessorCount, MinPoolThreads, ThreadPoolMinimum.Most);
     }
 
     /// <summary>

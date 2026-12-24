@@ -50,9 +50,9 @@ abstract class ApplicationHosting
     }
 
     /// <summary>
-    /// Keeps how many threads .NET Framework's thread pool starts without delay, as an application or the host has set it, while
-    /// ASP.NET comes up in an AppDomain; and the most it may have, once an application's requests run on it: see
-    /// <see cref="ThreadPoolLimits.Keep"/>.
+    /// Keeps how many threads .NET Framework's thread pool starts without delay, as an application or the host has set it,
+    /// while ASP.NET comes up in an AppDomain; and the most it may have, and, as far as that lets it, no fewer than the
+    /// applications on it ask for, once an application's requests run on it: see <see cref="ThreadPoolLimits.Keep"/>.
     /// </summary>
     protected static int KeepLimitsOfThreads(HostingContext context, Func<int> next) => ThreadPoolLimits.Keep(next, context.RequestsOnFrameworkPool, context.Token, context.VirtualPath, context.PhysicalPath);
 

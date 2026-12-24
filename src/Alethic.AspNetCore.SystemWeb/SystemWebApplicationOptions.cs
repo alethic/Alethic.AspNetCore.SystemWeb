@@ -15,6 +15,7 @@ public sealed class SystemWebApplicationOptions
     // the stacks of many more would take the address space of a 32-bit process
     int maxConcurrentThreads = Math.Min(100 * ProcessorCount, IntPtr.Size == 4 ? 500 : int.MaxValue);
     SystemWebThreads threads = SystemWebThreads.Dedicated;
+    int minPoolThreads;
 
     /// <summary>
     /// How many processors the process may run on, which ASP.NET counts too. On .NET Framework, <see cref="Environment"/> counts
@@ -118,6 +119,23 @@ public sealed class SystemWebApplicationOptions
     {
         get => maxConcurrentThreads;
         set => maxConcurrentThreads = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "An application needs one thread at least.");
+    }
+
+    /// <summary>
+    /// With <see cref="SystemWebThreads.ThreadPool"/>, how many worker threads the host's thread pool starts without delay, at
+    /// least: more than the most pages that block at once, with room for the server's own work and the requests that don't.
+    /// The pool is the process's, so the most that any of its applications asks for holds for all of them, until the process
+    /// ends, and a higher minimum that the pool has already stays. On a .NET 10 host the pool is .NET 10's, which has it as
+    /// the application is mapped. On a .NET Framework host it is the process's one pool, which has it once ASP.NET has come up
+    /// for an application on the thread pool, and keeps it as ASP.NET comes up for others, which lowers it. The library raises
+    /// no maximum for it, and the log says if the pool keeps a lower minimum. With <see cref="SystemWebThreads.Dedicated"/>,
+    /// any but 0 fails the mapping, as the application's pages then hold no thread of the pool's. Defaults to 0, which leaves
+    /// the pool as the host has it.
+    /// </summary>
+    public int MinPoolThreads
+    {
+        get => minPoolThreads;
+        set => minPoolThreads = value is >= 0 and <= short.MaxValue ? value : throw new ArgumentOutOfRangeException(nameof(value), value, value < 0 ? "A thread pool's minimum can't be negative." : "A thread pool has 32767 threads at most.");
     }
 
     /// <summary>

@@ -183,6 +183,21 @@ static unsafe class HostBridge
     /// </summary>
     public static void StopHost(HostSlot slot) => ((delegate* unmanaged[Stdcall]<long, void>)table->StopHost)(slot.Token);
 
+    /// <summary>
+    /// How many calls into ASP.NET run now, in every AppDomain of every host's applications: requests', warm-ups' and the like.
+    /// </summary>
+    internal static int ActiveCalls
+    {
+        get
+        {
+            var calls = 0;
+            foreach (var entry in slots)
+                calls += entry.Value.Active;
+
+            return calls;
+        }
+    }
+
     #region Callbacks
 
     // The bodies of the callbacks the .NET Framework side calls. Nothing may escape them into native code, their
@@ -382,6 +397,35 @@ static unsafe class HostBridge
         }
     }
 
+    static int OnCallsInside()
+    {
+        try
+        {
+            return ActiveCalls;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    static int OnMinPoolThreads()
+    {
+#if NET
+        // whose applications run on .NET 10's pool, which ThreadPoolMinimum sets itself
+        return 0;
+#else
+        try
+        {
+            return ThreadPoolMinimum.Most;
+        }
+        catch
+        {
+            return -1;
+        }
+#endif
+    }
+
 #if NET
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
@@ -411,6 +455,12 @@ static unsafe class HostBridge
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     static void Log(int level, int eventId, long token, char* message, int length, char* exception, int exceptionLength) => OnLog(level, eventId, token, message, length, exception, exceptionLength);
 
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int CallsInside() => OnCallsInside();
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    static int MinPoolThreads() => OnMinPoolThreads();
+
     static void SetCallbacks(NativeBridgeTable* t)
     {
         t->ReadBody = (IntPtr)(delegate* unmanaged[Stdcall]<long, byte*, int, IntPtr, int>)&ReadBody;
@@ -422,6 +472,8 @@ static unsafe class HostBridge
         t->HostStopping = (IntPtr)(delegate* unmanaged[Stdcall]<long, int>)&HostStopping;
         t->HostUnloaded = (IntPtr)(delegate* unmanaged[Stdcall]<long, void>)&HostUnloaded;
         t->Log = (IntPtr)(delegate* unmanaged[Stdcall]<int, int, long, char*, int, char*, int, void>)&Log;
+        t->CallsInside = (IntPtr)(delegate* unmanaged[Stdcall]<int>)&CallsInside;
+        t->MinPoolThreads = (IntPtr)(delegate* unmanaged[Stdcall]<int>)&MinPoolThreads;
     }
 
 #else
@@ -444,6 +496,9 @@ static unsafe class HostBridge
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void LogCallback(int level, int eventId, long token, char* message, int length, char* exception, int exceptionLength);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int CountCallback();
+
     // the delegates behind the published pointers live as long as the process
     static readonly ReadBodyCallback readBody = OnReadBody;
     static readonly FlushCallback flush = OnFlush;
@@ -454,6 +509,8 @@ static unsafe class HostBridge
     static readonly LongCallback hostStopping = OnHostStopping;
     static readonly TokenCallback hostUnloaded = OnHostUnloaded;
     static readonly LogCallback log = OnLog;
+    static readonly CountCallback callsInside = OnCallsInside;
+    static readonly CountCallback minPoolThreads = OnMinPoolThreads;
 
     static void SetCallbacks(NativeBridgeTable* t)
     {
@@ -466,6 +523,8 @@ static unsafe class HostBridge
         t->HostStopping = Marshal.GetFunctionPointerForDelegate(hostStopping);
         t->HostUnloaded = Marshal.GetFunctionPointerForDelegate(hostUnloaded);
         t->Log = Marshal.GetFunctionPointerForDelegate(log);
+        t->CallsInside = Marshal.GetFunctionPointerForDelegate(callsInside);
+        t->MinPoolThreads = Marshal.GetFunctionPointerForDelegate(minPoolThreads);
     }
 
 #endif

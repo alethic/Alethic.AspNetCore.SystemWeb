@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 
 using Alethic.AspNetCore.SystemWeb.Logging;
@@ -30,9 +31,9 @@ public sealed class LogCapture : ILoggerProvider
     const int MostWritten = 1000;
 
     /// <summary>
-    /// What every host of the process has logged.
+    /// What every host of the process has logged, and when, by the <see cref="Stopwatch"/>.
     /// </summary>
-    static readonly ConcurrentQueue<string> everyHosts = new ConcurrentQueue<string>();
+    static readonly ConcurrentQueue<(long Logged, string Entry)> everyHosts = new ConcurrentQueue<(long Logged, string Entry)>();
 
     readonly ConcurrentQueue<string> entries = new ConcurrentQueue<string>();
     readonly ConcurrentQueue<Record> records = new ConcurrentQueue<Record>();
@@ -76,13 +77,23 @@ public sealed class LogCapture : ILoggerProvider
     /// every host's log: a line of the .NET Framework side's about an AppDomain goes to the host started last once the
     /// host has let go of that AppDomain, which, with tests running in parallel, need not be the host of its application.
     /// </summary>
-    public static string[] EntriesFor(string appId) => everyHosts.Where(entry => entry.Contains(appId + "-")).ToArray();
+    public static string[] EntriesFor(string appId) => everyHosts.Select(e => e.Entry).Where(entry => entry.Contains(appId + "-")).ToArray();
 
     /// <summary>
     /// What every host of the process has logged that contains <paramref name="text"/>: for a line that the host started last
     /// may have, and that names no AppDomain.
     /// </summary>
-    public static string[] EntriesOfEveryHost(string text) => everyHosts.Where(entry => entry.Contains(text)).ToArray();
+    public static string[] EntriesOfEveryHost(string text) => everyHosts.Select(e => e.Entry).Where(entry => entry.Contains(text)).ToArray();
+
+    /// <summary>
+    /// How long ago a host of the process last logged an entry that contains <paramref name="text"/>, <c>null</c> if none has:
+    /// for a line logged once a minute at most, which a test waits out.
+    /// </summary>
+    public static TimeSpan? SinceLastOfEveryHost(string text)
+    {
+        var last = everyHosts.Where(e => e.Entry.Contains(text)).Select(e => (long?)e.Logged).LastOrDefault();
+        return last is { } logged ? TimeSpan.FromSeconds((Stopwatch.GetTimestamp() - logged) / (double)Stopwatch.Frequency) : null;
+    }
 
     /// <summary>
     /// Has <see cref="Unexpected"/> leave out the errors that contain <paramref name="text"/>, which the test causes.
@@ -210,7 +221,7 @@ public sealed class LogCapture : ILoggerProvider
             var entry = exception == null ? $"{logLevel} {category}: {message}" : $"{logLevel} {category}: {message} {exception}";
             capture.records.Enqueue(new Record(logLevel, category, eventId, message, exception, state as IReadOnlyList<KeyValuePair<string, object?>> ?? [], entry));
             capture.entries.Enqueue(entry);
-            everyHosts.Enqueue(entry);
+            everyHosts.Enqueue((Stopwatch.GetTimestamp(), entry));
             if (capture.FailsOn is { } text && entry.Contains(text))
                 throw new InvalidOperationException("The log is full.");
         }

@@ -105,7 +105,8 @@ static class LogEvents
     public const int TooManyWaiting = 421;
 
     /// <summary>
-    /// The thread pool keeps a lower minimum than the library asked for.
+    /// The thread pool keeps a lower minimum than it is to have: its own, or on a .NET Framework host the applications'
+    /// <c>MinPoolThreads</c> if that is more, and the threads that wait for their clients.
     /// </summary>
     public const int MinimumKeptLower = 422;
 

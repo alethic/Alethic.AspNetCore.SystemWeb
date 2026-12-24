@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
 
@@ -22,10 +23,20 @@ public sealed class Suite
     /// </summary>
     public static readonly SystemWebThreads Threads = ReadThreads(Environment.GetEnvironmentVariable("SYSTEMWEB_TEST_THREADS"));
 
+    /// <summary>
+    /// The most worker threads the host's thread pool may have as the process starts, before ASP.NET first comes up: on
+    /// .NET Framework the host's own, for a test that changes the maximum to put back. One read later may be ASP.NET's: it sets
+    /// 100 per processor each time it comes up, and the .NET Framework side puts the host's back only once an application's
+    /// requests run on the pool.
+    /// </summary>
+    public static int PoolMaximum { get; private set; }
+
     public Suite()
     {
         ThreadSnapshot.CompareEveryCall = true;
         SystemWebRegistration.DefaultThreads = Threads;
+        ThreadPool.GetMaxThreads(out var most, out _);
+        PoolMaximum = most;
     }
 
     /// <summary>
