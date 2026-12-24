@@ -147,9 +147,10 @@ public sealed class SystemWebApplicationOptions
     /// its AppDomains, from <c>Application_Start</c> on; not in <c>PreApplicationStartMethod</c> or <c>AppInitialize</c>
     /// code, which ASP.NET runs before they are published. A <c>null</c> value gives nothing. Each AppDomain gets its own
     /// copy of each, made as for <see cref="RequestValues"/>, from the values as they were when the application was mapped:
-    /// the mapping copies the dictionary. It refuses with <see cref="ArgumentException"/> an empty name, a name that ASP.NET
-    /// or the .NET Framework uses for an AppDomain's data, and a value that can't cross. A name the new AppDomain has data
-    /// under already, which its start-up code may have set, fails its creation, as does a value whose type it can't load.
+    /// the mapping copies the dictionary. It refuses with <see cref="ArgumentException"/> an empty name; a name under which
+    /// ASP.NET or the .NET Framework keeps an AppDomain's own data or settings; a name that begins with <c>.</c>, since
+    /// those are kept for ASP.NET's own; and a value that can't cross. A name the new AppDomain has data under already,
+    /// which its start-up code may have set, fails its creation, as does a value whose type it can't load.
     /// </summary>
     public IDictionary<string, object?> ApplicationValues { get; } = new Dictionary<string, object?>();
 
@@ -158,12 +159,13 @@ public sealed class SystemWebApplicationOptions
     /// each name, a function of the host's <see cref="HttpContext"/> that gives the request's value, or <c>null</c> for none.
     /// They run once a request, in the mapping's middleware, before the request's body is read; not for a request the
     /// middleware answers itself, a redirect say, nor for those a new AppDomain warms up with. The application gets a copy,
-    /// which the library makes of a string, a number, a <c>bool</c>, a <c>char</c>, a <c>DateTime</c>, a
-    /// <c>DateTimeOffset</c>, a <c>TimeSpan</c>, a <c>Guid</c> or a <c>byte[]</c>, and BinaryFormatter of anything else,
-    /// whose type must then load in the application's AppDomain. What a function throws comes out of the middleware, and
-    /// so does <see cref="InvalidOperationException"/> for a value BinaryFormatter can't serialize, or one that needs it on a
-    /// .NET 10 host that hasn't turned it on. The mapping copies the dictionary, and refuses an empty name or a name without
-    /// a function.
+    /// which the library makes of a <c>string</c>, <c>bool</c>, <c>char</c>, <c>sbyte</c>, <c>byte</c>, <c>short</c>,
+    /// <c>ushort</c>, <c>int</c>, <c>uint</c>, <c>long</c>, <c>ulong</c>, <c>float</c>, <c>double</c>, <c>decimal</c>,
+    /// <c>DateTime</c>, <c>DateTimeOffset</c>, <c>TimeSpan</c>, <c>Guid</c> or <c>byte[]</c>, by its exact type, and
+    /// BinaryFormatter of anything else, whose type must then load in the application's AppDomain. What a function throws
+    /// comes out of the middleware, and so does <see cref="InvalidOperationException"/> for a value BinaryFormatter can't
+    /// serialize, or one that needs it on a .NET 10 host that hasn't turned it on. The mapping copies the dictionary, and
+    /// refuses an empty name or a name without a function.
     /// </summary>
     public IDictionary<string, Func<HttpContext, object?>> RequestValues { get; } = new Dictionary<string, Func<HttpContext, object?>>();
 

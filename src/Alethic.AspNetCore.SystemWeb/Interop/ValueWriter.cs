@@ -145,6 +145,9 @@ static class ValueWriter
                     WriteLong(time.Ticks);
                     WriteInt((int)time.Kind);
                     break;
+                case NativeValueKind.AmbiguousDaylightTime:
+                    WriteLong(((DateTime)value).ToUniversalTime().Ticks);
+                    break;
                 case NativeValueKind.String:
                     var text = (string)value;
                     WriteInt(text.Length);
@@ -183,6 +186,8 @@ static class ValueWriter
             return NativeValueKind.Serialized;
 
         var code = Type.GetTypeCode(type);
+        if (code == TypeCode.DateTime && IsAmbiguousDaylightTime((DateTime)value))
+            return NativeValueKind.AmbiguousDaylightTime;
         if (code is >= TypeCode.Boolean and <= TypeCode.DateTime or TypeCode.String)
             return (NativeValueKind)code;
         if (type == typeof(DateTimeOffset))
@@ -198,6 +203,13 @@ static class ValueWriter
     }
 
     /// <summary>
+    /// Whether <paramref name="time"/> is a local time in the hour that a fall back repeats, on its first pass, in daylight
+    /// saving time: see <see cref="NativeValueKind.AmbiguousDaylightTime"/>. Only for an ambiguous time does
+    /// <c>IsDaylightSavingTime</c> read the bit that tells the passes apart.
+    /// </summary>
+    static bool IsAmbiguousDaylightTime(DateTime time) => time.Kind == DateTimeKind.Local && TimeZoneInfo.Local.IsAmbiguousTime(time) && time.IsDaylightSavingTime();
+
+    /// <summary>
     /// How many bytes a value of <paramref name="kind"/> takes after its kind.
     /// </summary>
     static int SizeOf(NativeValueKind kind, object value, byte[]? serialized) => kind switch
@@ -206,7 +218,7 @@ static class ValueWriter
         NativeValueKind.Boolean or NativeValueKind.SByte or NativeValueKind.Byte => 1,
         NativeValueKind.Char or NativeValueKind.Int16 or NativeValueKind.UInt16 => 2,
         NativeValueKind.Int32 or NativeValueKind.UInt32 or NativeValueKind.Single => 4,
-        NativeValueKind.Int64 or NativeValueKind.UInt64 or NativeValueKind.Double or NativeValueKind.TimeSpan => 8,
+        NativeValueKind.Int64 or NativeValueKind.UInt64 or NativeValueKind.Double or NativeValueKind.TimeSpan or NativeValueKind.AmbiguousDaylightTime => 8,
         NativeValueKind.DateTime or NativeValueKind.DateTimeOffset => 12,
         NativeValueKind.Decimal or NativeValueKind.Guid => 16,
         NativeValueKind.String => 4 + ((string)value).Length * 2,

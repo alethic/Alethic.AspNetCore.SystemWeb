@@ -5,18 +5,20 @@ namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
 /// The names an application value can't have: those that ASP.NET or the .NET Framework use for an AppDomain's data, or
-/// that <c>AppDomain.SetData</c> takes for the AppDomain's settings rather than its data. Compared as the AppDomain compares
-/// them, ordinally.
+/// that <c>AppDomain.SetData</c> or <c>GetData</c> take for the AppDomain's settings rather than its data; and those that
+/// start with <c>.</c>, kept for ASP.NET's own. Compared as the AppDomain compares them, ordinally.
 /// </summary>
 static class ApplicationValueNames
 {
 
     /// <summary>
     /// The names that aren't data of the application's. The 16 that <c>AppDomainSetup.Locate</c> knows, which
-    /// <c>SetData</c> writes into the AppDomain's loader settings; three that <c>AppDomain.SetDataHelper</c> and
-    /// <c>AppContext.BaseDirectory</c> treat apart; and the literal names that mscorlib, System, System.Configuration,
-    /// System.Core, System.Data and System.Web pass to <c>GetData</c> or <c>SetData</c>, <c>DataDirectory</c> among them,
-    /// which ASP.NET sets before the values are published.
+    /// <c>SetData</c> writes into the AppDomain's loader settings; <c>LOADER_OPTIMIZATION</c>, which <c>GetData</c>
+    /// answers itself, from the AppDomain's setup, so that it is never <c>null</c>, and never what <c>SetData</c>
+    /// stored under it; three that <c>AppDomain.SetDataHelper</c> and <c>AppContext.BaseDirectory</c> treat apart; and
+    /// the literal names that mscorlib, System, System.Configuration, System.Core, System.Data and System.Web pass to
+    /// <c>GetData</c> or <c>SetData</c>, <c>DataDirectory</c> among them, which ASP.NET sets before the values are
+    /// published.
     /// </summary>
     static readonly HashSet<string> Reserved = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -36,6 +38,7 @@ static class ApplicationValueNames
         "LICENSE_FILE",
         "PRIVATE_BINPATH",
         "SHADOW_COPY_DIRS",
+        "LOADER_OPTIMIZATION",
         "TargetFrameworkName",
         "IgnoreSystemPolicy",
         "APP_CONTEXT_BASE_DIRECTORY",
@@ -49,10 +52,15 @@ static class ApplicationValueNames
     };
 
     /// <summary>
-    /// Whether an application value can't have <paramref name="name"/>: one of the names above, or one that starts with
-    /// <c>.</c>, as ASP.NET's own do (<c>.appPath</c>, <c>.appVPath</c> and the like), or with <c>AppContext.</c>, as the
-    /// names do under which ASP.NET hands the application's switches to its AppDomain.
+    /// Whether <paramref name="name"/> is one of the names above, under which ASP.NET or the .NET Framework keeps an
+    /// AppDomain's own data or settings.
     /// </summary>
-    public static bool IsReserved(string name) => Reserved.Contains(name) || name.StartsWith(".", StringComparison.Ordinal) || name.StartsWith("AppContext.", StringComparison.Ordinal);
+    public static bool IsReserved(string name) => Reserved.Contains(name);
+
+    /// <summary>
+    /// Whether <paramref name="name"/> starts with <c>.</c>, as ASP.NET's own do (<c>.appPath</c>, <c>.appVPath</c> and
+    /// the like): an application value can't have such a name, kept for ASP.NET's own whether ASP.NET uses it or not.
+    /// </summary>
+    public static bool IsKeptForAspNet(string name) => name.StartsWith(".", StringComparison.Ordinal);
 
 }

@@ -250,15 +250,16 @@ runs before then, and doesn't see them. A `null` value publishes nothing. Each A
 dictionary: what changes it later does nothing. Names are compared ordinally. See
 [values from the host](values.md#application-values).
 
-**Checked** at the mapping, with `ArgumentException`: an empty name; a name that ASP.NET or the .NET Framework uses for
-an AppDomain's data, which is `APPBASE`, `APP_CONFIG_FILE`, `APP_CONFIG_BLOB`, `APP_NAME`, `BINPATH_PROBE_ONLY`,
-`CACHE_BASE`, `CODE_DOWNLOAD_DISABLED`, `DEV_PATH`, `DISALLOW_APP`, `DISALLOW_APP_BASE_PROBING`,
-`DISALLOW_APP_REDIRECTS`, `DYNAMIC_BASE`, `FORCE_CACHE_INSTALL`, `LICENSE_FILE`, `PRIVATE_BINPATH`,
-`SHADOW_COPY_DIRS`, `TargetFrameworkName`, `IgnoreSystemPolicy`, `APP_CONTEXT_BASE_DIRECTORY`, `DataDirectory`,
+**Checked** at the mapping, with `ArgumentException`: an empty name; a name under which ASP.NET or the .NET Framework
+keeps an AppDomain's own data or settings, which is `APPBASE`, `APP_CONFIG_FILE`, `APP_CONFIG_BLOB`, `APP_NAME`,
+`BINPATH_PROBE_ONLY`, `CACHE_BASE`, `CODE_DOWNLOAD_DISABLED`, `DEV_PATH`, `DISALLOW_APP`, `DISALLOW_APP_BASE_PROBING`,
+`DISALLOW_APP_REDIRECTS`, `DYNAMIC_BASE`, `FORCE_CACHE_INSTALL`, `LICENSE_FILE`, `PRIVATE_BINPATH`, `SHADOW_COPY_DIRS`,
+`LOADER_OPTIMIZATION`, `TargetFrameworkName`, `IgnoreSystemPolicy`, `APP_CONTEXT_BASE_DIRECTORY`, `DataDirectory`,
 `ASPNET_TARGETFRAMEWORK`, `REGEX_DEFAULT_MATCH_TIMEOUT`, `ALLOW_LOCALDB_IN_PARTIAL_TRUST`, `ASP.NET Domain Trace`,
-`ConfigurationBuilders.IgnoreLoadFailure`, `System.Data.DataSetDefaultAllowedTypes`, or any that begins with `.` or
-`AppContext.`; and a value that can't cross, as for `RequestValues`. As each AppDomain is created: a value that it can't
-deserialize, or a name that the application's start-up code has given data of its own, fails the creation.
+`ConfigurationBuilders.IgnoreLoadFailure`, or `System.Data.DataSetDefaultAllowedTypes`; a name that begins with `.`,
+since those are kept for ASP.NET's own; and a value that can't cross, as for `RequestValues`. As each AppDomain is
+created: a value that it can't deserialize, or a name that the application's start-up code has given data of its own,
+fails the creation.
 
 ### `RequestValues`
 
@@ -269,9 +270,10 @@ Values from the host for each request, which the application finds in the reques
 names. Each function is given the host's `HttpContext`, and runs once for each request that goes to ASP.NET, in the
 mapping's middleware, before the request's body is read; not for what the middleware answers itself, nor for a warm-up
 request. One that returns `null` puts nothing in `Items`. The application gets a copy of each value: the library copies
-a string, a primitive type, `decimal`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `Guid` and `byte[]` itself, and
-BinaryFormatter anything else, whose type must load in the application's AppDomain, and which on .NET 10 the host must
-turn on. The mapping copies the dictionary: what changes it later does nothing. Names are compared ordinally. See
+a `string`, `bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`,
+`decimal`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `Guid` or `byte[]` itself, by its exact type, and BinaryFormatter
+anything else, whose type must load in the application's AppDomain, and which on .NET 10 the host must turn on. The
+mapping copies the dictionary: what changes it later does nothing. Names are compared ordinally. See
 [values from the host](values.md).
 
 **Checked** at the mapping: an empty name, or a name with a `null` function, throws `ArgumentException`. At each
@@ -346,11 +348,13 @@ The rest come from a mapping, or from the first mapping of a registered applicat
     function, which may return null for a request without the value.`
 15. **`ArgumentException`**, for `options`: `An application value for the classic ASP.NET application at {VirtualPath}
     has an empty name.`, or `The application value "{name}" for the classic ASP.NET application at {VirtualPath} can't
-    be given: ASP.NET or the .NET Framework uses that name for an AppDomain's data.`, or `The application value "{name}"
-    for the classic ASP.NET application at {VirtualPath} can't cross into ASP.NET's AppDomain: BinaryFormatter can't
-    serialize its {type}.`, with BinaryFormatter's exception inside, or, on .NET 10 without BinaryFormatter, `The
-    application value "{name}" for the classic ASP.NET application at {VirtualPath} is a {type}, which crosses into
-    ASP.NET's AppDomain only through BinaryFormatter. …`: see [values from the host](values.md#when-a-value-cant-cross).
+    be given: ASP.NET or the .NET Framework keeps an AppDomain's own data or settings under that name.`, or `The
+    application value "{name}" for the classic ASP.NET application at {VirtualPath} can't be given: names that begin
+    with "." are kept for ASP.NET's own.`, or `The application value "{name}" for the classic ASP.NET application at
+    {VirtualPath} can't cross into ASP.NET's AppDomain: BinaryFormatter can't serialize its {type}.`, with
+    BinaryFormatter's exception inside, or, on .NET 10 without BinaryFormatter, `The application value "{name}" for the
+    classic ASP.NET application at {VirtualPath} is a {type}, which crosses into ASP.NET's AppDomain only through
+    BinaryFormatter. …`: see [values from the host](values.md#when-a-value-cant-cross).
 16. **Whatever .NET throws** for a `PhysicalPath` that is not a valid path.
 17. **`DirectoryNotFoundException`**: `The application's folder {PhysicalPath} does not exist.`, where `{PhysicalPath}`
     is the folder's full path, ending in a backslash. A relative path is resolved against the process's current

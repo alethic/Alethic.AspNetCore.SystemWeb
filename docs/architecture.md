@@ -185,7 +185,10 @@ over before the last goes.
   middleware runs the application's `RequestValues` functions, and the request carries what they give, after the
   certificate: the simple kinds in an encoding of the library's own, whose kinds `NativeValueKind` numbers on both
   sides, and anything else as a BinaryFormatter stream, which .NET 10 writes only where the host has turned
-  BinaryFormatter back on. The .NET Framework side deserializes the streams as it makes the worker request, so that a
+  BinaryFormatter back on. A `DateTime` goes as its ticks and kind, but a local time on the first pass through the hour
+  that a fall back repeats goes as its UTC instant, which the other side turns back with `ToLocalTime`: a bit of
+  `DateTime`'s own, which neither ticks nor kind show, tells it from the same clock time on the second pass, and only
+  that conversion sets it. The .NET Framework side deserializes the streams as it makes the worker request, so that a
   type the AppDomain can't load fails the request before any of the application's code runs, and puts the values in
   `Items` in `SetEndOfSendNotification`. ASP.NET calls that with the request's new `HttpContext` before anything of the
   application's, the first `Application_Start` and the modules' `Init` included, and outside any `try`, so it does

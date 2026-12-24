@@ -115,6 +115,26 @@ public sealed class ApplicationValuesTests
     }
 
     /// <summary>
+    /// A local time in the hour that a fall back repeats arrives on its own pass through it, as a request value does. Only
+    /// where the machine's time zone has daylight saving time: in UTC, as on CI's runners, it skips.
+    /// </summary>
+    [Fact]
+    public async Task LocalTimesAboutDaylightSavingArriveAsThemselves()
+    {
+        var times = ValueKinds.AroundDaylightSaving();
+        Assert.SkipWhen(times == null, $"The machine's time zone, {TimeZoneInfo.Local.Id}, changes its clock for daylight saving time neither this year nor next.");
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            foreach (var (name, value, _) in times!)
+                options.ApplicationValues[name] = value;
+        });
+
+        var text = await host.Client.GetStringAsync(Data(times!.Select(time => time.Name)));
+        foreach (var (name, _, written) in times!)
+            Assert.Equal((name, written), (name, Lines.Get(text, name)));
+    }
+
+    /// <summary>
     /// Through BinaryFormatter, which a .NET Framework host always has, and a .NET 10 host only if the application has turned
     /// it on, which the tests don't: without it, the mapping fails.
     /// </summary>
@@ -194,8 +214,8 @@ public sealed class ApplicationValuesTests
     [Theory]
     [InlineData("")]
     [InlineData(".appVPath")]
-    [InlineData("AppContext.SetSwitch:Switch.System.Example")]
     [InlineData("APPBASE")]
+    [InlineData("LOADER_OPTIMIZATION")]
     [InlineData("DataDirectory")]
     public async Task MappingRefusesAnEmptyOrReservedName(string name)
     {
@@ -204,7 +224,8 @@ public sealed class ApplicationValuesTests
             await using var host = await SiteHost.StartAsync("/legacy", options => options.ApplicationValues[name] = "x");
         });
 
-        Assert.StartsWith(name.Length == 0 ? "An application value for the classic ASP.NET application at /legacy has an empty name." : $"The application value \"{name}\" for the classic ASP.NET application at /legacy can't be given: ASP.NET or the .NET Framework uses that name for an AppDomain's data.", thrown.Message);
+        var reason = name.StartsWith(".", StringComparison.Ordinal) ? "names that begin with \".\" are kept for ASP.NET's own." : "ASP.NET or the .NET Framework keeps an AppDomain's own data or settings under that name.";
+        Assert.StartsWith(name.Length == 0 ? "An application value for the classic ASP.NET application at /legacy has an empty name." : $"The application value \"{name}\" for the classic ASP.NET application at /legacy can't be given: {reason}", thrown.Message);
     }
 
     [Fact]

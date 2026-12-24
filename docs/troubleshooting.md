@@ -52,8 +52,9 @@ have passed. [Starting and stopping](starting-and-stopping.md#what-a-mapping-doe
    a request without the value.` (`ArgumentException`). Give each name in `RequestValues` a function; one that may have
    no value returns `null`. See [values from the host](values.md#request-values). Then `An application value for the
    classic ASP.NET application at {VirtualPath} has an empty name.`, or `The application value "{name}" for the classic
-   ASP.NET application at {VirtualPath} …` (`ArgumentException`): a name in `ApplicationValues` that ASP.NET or the
-   .NET Framework uses, or a value that can't cross, as the rest of the message says. See
+   ASP.NET application at {VirtualPath} …` (`ArgumentException`): a name in `ApplicationValues` under which ASP.NET or
+   the .NET Framework keeps an AppDomain's own data or settings, or that begins with `.`, since those are kept for
+   ASP.NET's own; or a value that can't cross, as the rest of the message says. See
    [values from the host](values.md#when-a-value-cant-cross).
 10. `The application's folder {PhysicalPath} does not exist.` (`DirectoryNotFoundException`). `{PhysicalPath}` is the
     full path the folder was resolved to, ending in a backslash. A relative path is resolved against the process's

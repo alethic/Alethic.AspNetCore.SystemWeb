@@ -92,6 +92,8 @@ A mapping takes every request under its path: map a nested path before its paren
 - [Responses](docs/responses.md): flushing, files, disconnects and limits.
 - [Threads and concurrency](docs/threads.md): how many requests run at once, what waits, how to tune it, and choosing
   between `Dedicated` and `ThreadPool`.
+- [Values from the host](docs/values.md): what the host knows of a request, such as the user it signed in, given to the
+  application's pages in `HttpContext.Items`; and what it knows of the application, given to it as its AppDomain's data.
 - [Deployment](docs/deployment.md): what to ship, what the machine needs, and how to update a running application.
 - [Logging](docs/logging.md): what the library logs, and how to see it on each target.
 - [Troubleshooting](docs/troubleshooting.md): what a symptom or a message means, and how to fix it.

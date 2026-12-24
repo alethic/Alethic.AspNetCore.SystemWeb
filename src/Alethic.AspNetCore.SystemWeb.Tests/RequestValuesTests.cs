@@ -72,6 +72,29 @@ public sealed class RequestValuesTests
     }
 
     /// <summary>
+    /// A local time in the hour that a fall back repeats arrives on its own pass through it, which its ticks and kind
+    /// don't say, and one in the hour that a spring forward skips with its own ticks. Only where the machine's time zone has
+    /// daylight saving time: in UTC, as on CI's runners, it skips.
+    /// </summary>
+    [Fact]
+    public async Task LocalTimesAboutDaylightSavingArriveAsThemselves()
+    {
+        var times = ValueKinds.AroundDaylightSaving();
+        Assert.SkipWhen(times == null, $"The machine's time zone, {TimeZoneInfo.Local.Id}, changes its clock for daylight saving time neither this year nor next.");
+
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            foreach (var (name, value, _) in times!)
+                options.RequestValues[name] = _ => value;
+        });
+
+        var text = await host.Client.GetStringAsync(Items(times!.Select(time => time.Name)));
+
+        foreach (var (name, _, written) in times!)
+            Assert.Equal((name, written), (name, Lines.Get(text, name)));
+    }
+
+    /// <summary>
     /// Through BinaryFormatter, which a .NET Framework host always has, and a .NET 10 host only if the application has turned
     /// it on, which the tests don't: without it, the request fails in the middleware, before anything of it crosses.
     /// </summary>

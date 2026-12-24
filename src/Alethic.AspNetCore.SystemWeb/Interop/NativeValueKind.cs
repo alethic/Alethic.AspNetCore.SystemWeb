@@ -84,7 +84,8 @@ enum NativeValueKind
     Decimal = 15,
 
     /// <summary>
-    /// A <c>long</c> of ticks, then an <c>int</c>, its <c>DateTimeKind</c>.
+    /// A <c>long</c> of ticks, then an <c>int</c>, its <c>DateTimeKind</c>; but for a local time that
+    /// <see cref="AmbiguousDaylightTime"/> is for.
     /// </summary>
     DateTime = 16,
 
@@ -112,5 +113,14 @@ enum NativeValueKind
     /// A <c>byte[]</c>: an <c>int</c> length, then the bytes.
     /// </summary>
     Bytes = 35,
+
+    /// <summary>
+    /// A <c>DateTime</c> of the <c>Local</c> kind in the hour that a fall back repeats, on its first pass, in daylight
+    /// saving time, as <c>DateTime.Now</c> or <c>ToLocalTime</c> gives it: a <c>long</c>, the ticks of its UTC instant. Its
+    /// ticks and kind are those of the same clock time on the second pass, in standard time, which is what
+    /// <c>new DateTime(ticks, kind)</c> makes of them: <c>DateTime</c> tells the two apart by a bit that neither shows. So
+    /// the .NET Framework side makes it from its instant, with <c>ToLocalTime</c>, which sets that bit.
+    /// </summary>
+    AmbiguousDaylightTime = 36,
 
 }

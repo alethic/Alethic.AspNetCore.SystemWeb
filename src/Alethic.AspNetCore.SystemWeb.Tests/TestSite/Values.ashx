@@ -43,7 +43,7 @@ public class ValuesHandler : IHttpHandler
         if (value is double)
             return BitConverter.DoubleToInt64Bits((double)value).ToString("X16");
         if (value is DateTime)
-            return ((DateTime)value).Ticks.ToString(CultureInfo.InvariantCulture) + " " + ((DateTime)value).Kind;
+            return Format((DateTime)value);
         if (value is DateTimeOffset)
             return ((DateTimeOffset)value).Ticks.ToString(CultureInfo.InvariantCulture) + " " + ((DateTimeOffset)value).Offset.TotalMinutes.ToString(CultureInfo.InvariantCulture);
         if (value is TimeSpan)
@@ -64,6 +64,19 @@ public class ValuesHandler : IHttpHandler
 
         IFormattable formattable = value as IFormattable;
         return formattable != null ? formattable.ToString(null, CultureInfo.InvariantCulture) : value.ToString();
+    }
+
+    /// <summary>
+    /// A DateTime's ticks and kind; and for a local time in the hour that a fall back repeats, which pass through it, which
+    /// they don't show.
+    /// </summary>
+    static string Format(DateTime time)
+    {
+        string written = time.Ticks.ToString(CultureInfo.InvariantCulture) + " " + time.Kind;
+        if (time.Kind == DateTimeKind.Local && TimeZoneInfo.Local.IsAmbiguousTime(time))
+            written += time.IsDaylightSavingTime() ? ", daylight saving time" : ", standard time";
+
+        return written;
     }
 
 }
