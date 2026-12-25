@@ -191,13 +191,20 @@ over before the last goes.
   `DateTime`'s own, which neither ticks nor kind show, tells it from the same clock time on the second pass, and only
   that conversion sets it. The .NET Framework side deserializes the streams as it makes the worker request, so that a
   type the AppDomain can't load fails the request before any of the application's code runs. BinaryFormatter by itself
-  doesn't fail for every such type: for a value inside a `Hashtable` or a `Dictionary<string, object>`, it puts an
-  object of its own in the value's place and goes on. So it is given a binder, `ValueBinder`, which looks for a type
-  where BinaryFormatter would, and throws if there is none. It also reads the name of .NET 10's core library, which .NET
-  10 writes for the `TimeSpan` of a `List<TimeSpan>`, as that of .NET Framework's. The values go in `Items` in
-  `SetEndOfSendNotification`. ASP.NET calls that with the request's new `HttpContext` before anything of the
-  application's, the first `Application_Start` and the modules' `Init` included, and outside any `try`, so it does
-  nothing there that can throw.
+  doesn't fail for every such type. For a value inside a `Hashtable` or a `Dictionary<string, object>`, it puts an
+  object of its own in the value's place and goes on. For a nested type that can't load, for want of its base class say,
+  it makes an object of the class around it. So it is given a binder, `ValueBinder`, which finds each type first, and
+  throws if there is none, or if it has the class around it, which the names tell. It has BinaryFormatter do the
+  finding, by reading an empty array of the type. If the library asked .NET Framework for the type itself, it could get
+  another one. What .NET Framework finds depends on which assembly asks, and the library's is loaded by its path. Such
+  an assembly gets a copy that the application has loaded by path, a plug-in's say, before the one in `bin`. The
+  application's pages use the one in `bin`, and can't cast an object of the other. BinaryFormatter doesn't say why it
+  fails, so `ValueBinder` asks .NET Framework then. If the type loads by that time, it takes it: BinaryFormatter
+  remembers the class around a nested type that couldn't load, even once the application can find the library that was
+  missing. It also reads the name of .NET 10's core library, which .NET 10 writes for the `TimeSpan` of a
+  `List<TimeSpan>`, as that of .NET Framework's. The values go in `Items` in `SetEndOfSendNotification`. ASP.NET calls
+  that with the request's new `HttpContext` before anything of the application's, the first `Application_Start` and the
+  modules' `Init` included, and outside any `try`, so it does nothing there that can throw.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
   `SystemWebWorkerRequest`, on the thread the host calls on: a dedicated thread, or a thread of the host's thread pool
   if the application's `Threads` says `ThreadPool` (see Threads). The worker request buffers the response and calls the

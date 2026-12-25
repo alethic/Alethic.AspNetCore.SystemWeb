@@ -141,6 +141,10 @@ deserialized once in each AppDomain.
     10 records one, as it does for `HashSet<T>` (`System.Core`) and `Uri` (`System`), and otherwise with that of .NET
     10's own, which .NET Framework has too for `HttpStatusCode` (`System.Net.Primitives`), say, but not for `UriKind`
     (`System.Private.Uri`);
+  - **a `Dictionary` or `HashSet` whose key is a `Uri`,** an `IntPtr`, a `UIntPtr`, or a structure of `System.Drawing`
+    such as `Point` or of `System.Data.SqlTypes` such as `SqlInt32`, doesn't load, though its parts would: its comparer
+    goes with it, and .NET Framework can't make the one that .NET 10 uses for such a key. A list of them loads, and so
+    does a `Dictionary` with the key's text as its key;
   - **a type from a library that the application also has** needs that library built for `netstandard2.0`, or for
     `net48` and `net10.0` under one name.
 
