@@ -32,8 +32,8 @@ Adds what the mappings need, and returns `services`. Call it before mapping. Cal
 - **On .NET 10** it also widens Kestrel's HTTP/2 connection window, unless the host sets a size other than Kestrel's
   default. See [servers](servers.md#the-http2-connection-window).
 - **The applications log** through the host's logging. See [logging](logging.md).
-- **They stop with the host**, once its server has stopped taking requests, or as the host is disposed of, if it never
-  stopped: all of them together, each within its [`ShutdownTimeout`](#shutdowntimeout). See
+- **They stop with the host**, once its server has stopped taking requests, or as the host is disposed of, if that
+  comes first: all of them together, each within its [`ShutdownTimeout`](#shutdowntimeout). See
   [starting and stopping](starting-and-stopping.md#stopping-the-host).
 
 ### `AddSystemWebApplication`

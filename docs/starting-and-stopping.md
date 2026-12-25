@@ -277,12 +277,21 @@ the `Program.cs` of [A .NET 10 host](getting-started.md#a-net-10-host), which ha
 Framework ones go in the `Main` of [A .NET Framework 4.8 host](getting-started.md#a-net-framework-48-host), whose usings
 have `System`, for `TimeSpan`, and `Microsoft.AspNetCore.Hosting`, for `UseShutdownTimeout`.
 
-- **When.** The library stops its applications once the server has stopped taking requests, all of them at once.
+- **When.** The library stops its applications once the server has stopped taking requests, all of them at once. On .NET
+  10, that is before the host signals `ApplicationStopped`, unless a `WebHostBuilder` built it or it never started.
+  Unless `HostOptions.ServicesStopConcurrently` is on, it is also before the `StoppedAsync` of a hosted service
+  registered before `AddSystemWeb`, whose token may say by then that the host's time is up. So what an application waits
+  for as it stops has to be let go earlier, on `ApplicationStopping` say.
 - **A host that is disposed of without having stopped** stops them then, in the same way. That goes for one that fails
   to start once its applications have, for a port that is taken say: `Run` disposes of it before it throws. A mapping on
   a .NET 10 `WebApplication` throws before `Run`, though ([above](#where-its-exceptions-come-out)), so the applications
   mapped before it stop only if the program disposes of the `WebApplication` itself, as `await using` does. Disposing of
   a host that has stopped does nothing more to them.
+- **With one thread in `Run` and another that calls `StopAsync`**, `Run` returns only once the applications have
+  stopped, or their `ShutdownTimeout` has passed, so the process may end after it. On .NET 10 so does `StopAsync`,
+  whatever else stops the host, unless a `WebHostBuilder` built it. The `StopAsync` of such a host, and .NET
+  Framework's, returns at once if something has begun to stop the host before, Ctrl+C say. So there, what needs the
+  applications stopped goes after `Run`.
 - **In order.** For each application, its requests finish, its registered objects stop, `Application_End` runs, and its
   AppDomains unload.
 - **The two timeouts add up.** The host's own comes first: `HostOptions.ShutdownTimeout` on .NET 10, which is 30 s by

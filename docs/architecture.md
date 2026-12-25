@@ -873,8 +873,19 @@ A host may also be disposed of without having stopped, most often as it failed t
 .NET Framework's web host does stop, but signals it only if it had built its pipeline, which a mapping that throws
 prevents. So the applications also stop as the host's service provider disposes of `SystemWebRuntime`, unless they have
 stopped already. On .NET 10 the server still runs then: the provider disposes of services in the reverse of the order
-it made them in, and it made the server before the first mapping. So requests that run in ASP.NET finish, and new ones
-that reach a mapping get 503.
+it made them in, and `SystemWebRuntime` has it make the server first. So requests that run in ASP.NET finish, and new
+ones that reach a mapping get 503.
+
+More than one thread may stop the host. With one in `Run` and another that calls `StopAsync`, `Run` goes on to stop the
+host too, and then disposes of it, while the applications may still be stopping for the other. So `SystemWebRuntime`
+stops them under a lock, and whoever comes second waits for the first. But with `ApplicationStopped` alone, not every
+stop would come there. .NET 10's host signals it once, from whichever `StopAsync` gets to it first, and lets the others
+return without waiting for what the signal began. Each of them does wait for the host's services, though. So there a
+service of the library's stops the applications, once all services have stopped, the server's included
+(`SystemWebLifecycleService`, in its `StoppedAsync`), and `ApplicationStopped` is left for a host that never started,
+and for one that a `WebHostBuilder` built. That one calls no `StoppedAsync`, and .NET Framework's web host knows no such
+services: the `StopAsync` of either returns at once if another has begun, and the applications stop with the first, on
+`ApplicationStopped`, or as `Run` disposes of the host.
 
 ## Overlapped recycling
 

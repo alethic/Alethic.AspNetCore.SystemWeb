@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 #if NET
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 #endif
 
@@ -26,6 +27,7 @@ public static class SystemWebServiceCollectionExtensions
     {
         services.TryAddSingleton<SystemWebRuntime>();
 #if NET
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SystemWebLifecycleService>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<KestrelServerOptions>, Http2ConnectionWindow>());
 #endif
         return services;
