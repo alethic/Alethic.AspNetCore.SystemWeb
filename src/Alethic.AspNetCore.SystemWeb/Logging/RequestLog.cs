@@ -76,7 +76,7 @@ sealed partial class RequestLog
     [LoggerMessage(215, LogLevel.Debug, "The response to {Path} was cut short.")]
     public partial void CutShort(Exception exception, string path);
 
-    [LoggerMessage(216, LogLevel.Debug, "ASP.NET could not finish its response to {Path}, which is answered with 500 if none of it had gone out, and otherwise cut short: its client had gone, or the .NET Framework side has logged why.")]
+    [LoggerMessage(216, LogLevel.Debug, "ASP.NET could not finish its response to {Path}, which is answered with 500 if none of it had gone out, and otherwise cut short: its client had gone, or an error in the log says why.")]
     public partial void Unfinished(Exception exception, string path);
 
     [LoggerMessage(217, LogLevel.Error, "Writing ASP.NET's response to {Path} failed; it is answered with 500.")]

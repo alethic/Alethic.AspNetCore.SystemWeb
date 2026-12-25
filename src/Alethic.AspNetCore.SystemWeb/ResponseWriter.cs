@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
@@ -11,8 +12,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 
 #if !NET
-using System.Threading;
-
 using Microsoft.AspNetCore.Server.Kestrel.Core.Internal.Http;
 #endif
 
@@ -47,14 +46,17 @@ sealed class ResponseWriter
     long? left;
     bool overlong;
 
-    // what cut the response short, if something has; and whether ASP.NET's side ended the response unfinished
+    // what cut the response short, if something has; and whether that was a part of it which couldn't be handed over
     Exception? cut;
     bool unfinished;
 
     // how much of the body has been handed to the server
     long written;
 
-#if !NET
+#if NET
+    // whether the connection had gone by the time the response was cut short, before the host aborted it
+    bool gone;
+#else
     static readonly byte[] LineEnd = Encoding.ASCII.GetBytes("\r\n");
 
     // whether it has been logged that Kestrel serves without what says at once that it takes no more: once per process
@@ -148,8 +150,16 @@ sealed class ResponseWriter
         // What is shorter than its Content-Length, caches leave out by themselves
         var shows = !begun || response.ContentLength != null || ServerStream.IsResponseBody(context);
 #endif
-        if (!shows)
-            throw new OperationCanceledException("ASP.NET's response was cut short.", cut, state.Aborted);
+        if (shows)
+            return;
+
+#if NET
+        // by which ASP.NET Core's exception handlers, if one is in front, tell a client that has gone from an error of the
+        // application's. Kestrel cancels its own only later, on the thread pool
+        if (gone)
+            context.RequestAborted = new CancellationToken(canceled: true);
+#endif
+        throw new OperationCanceledException("ASP.NET's response was cut short.", cut, state.Aborted);
     }
 
     /// <summary>
@@ -199,10 +209,20 @@ sealed class ResponseWriter
         if (left != 0)
             state.Aborted.ThrowIfCancellationRequested();
 
+        // ASP.NET may hear that the client has gone before the tokens say so, or though they never do, where middleware goes on
+        // without its client. With what ASP.NET sends then, half a response would pass for a whole one
+        if (chunk.ForNobody)
+        {
+            if (left == 0)
+                return;
+
+            throw new OperationCanceledException("The client has gone: ASP.NET has heard so, and left the response unfinished.");
+        }
+
         if (chunk.Failed)
         {
             unfinished = true;
-            throw new InvalidOperationException("ASP.NET could not hand its response over.");
+            throw new InvalidOperationException("Not all of ASP.NET's response could be handed over.");
         }
 
         if (chunk.Close)
@@ -366,8 +386,8 @@ sealed class ResponseWriter
         var allowed = (int)Math.Min(count, left ?? count);
         left -= allowed;
 
-        // before it goes out, as the client may leave as soon as it has it
-        if (left == 0)
+        // before it goes out, as the client may leave as soon as it has it: but not one that has gone already
+        if (left == 0 && !state.IsClientGone)
             state.OnLastWrite();
 #if !NET
         if (framing)
@@ -464,8 +484,8 @@ sealed class ResponseWriter
     /// Ends a response that cannot be finished, so that nobody takes it for a whole one: as a 500 if nothing has gone out yet,
     /// otherwise by aborting the connection, which also tells ASP.NET the client has gone. Throws nothing. Only a failure
     /// that nothing else reports is an error: not a client's leaving, by which ASP.NET may have ended the response too, as it
-    /// takes the client for gone on more than the server's tokens; nor ASP.NET's ending the response unfinished, which its
-    /// side logs, if it was not for that.
+    /// takes the client for gone on more than the server's tokens; nor a part of the response that couldn't be handed over,
+    /// which is logged where that failed, if it was not for that.
     /// </summary>
     void Fail(Exception e)
     {
@@ -504,8 +524,10 @@ sealed class ResponseWriter
 
         cut = e;
 #if NET
-        // there may still be an answer: see ThrowIfCut
-        if (!response.HasStarted)
+        // there may still be an answer, as long as somebody is there for it: see ThrowIfCut. If not, Kestrel's HTTP layer may not
+        // have heard yet that the client has gone, and would log what ThrowIfCut throws as an error, but for the abort
+        gone = state.IsConnectionGone;
+        if (!response.HasStarted && !gone)
             return;
 #endif
         context.Abort();
