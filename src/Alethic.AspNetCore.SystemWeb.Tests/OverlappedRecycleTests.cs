@@ -141,6 +141,11 @@ public sealed class OverlappedRecycleTests : OverlappedTests
             // of which the first and the last work, where one page doesn't
             options.WarmUpUrls.Insert(0, "/state/State.ashx");
             options.WarmUpUrls.Add("/state/State.ashx");
+
+            // which can't load in one whose web.config doesn't parse, and the log is to say what is wrong all the same
+            var order = ValueKinds.FromBin(Site).Value;
+            options.RequestValues["order"] = _ => order;
+            options.ApplicationValues["order"] = order;
         });
         var before = await GetStateAsync(host);
         var path = Path.Combine(Site, file);

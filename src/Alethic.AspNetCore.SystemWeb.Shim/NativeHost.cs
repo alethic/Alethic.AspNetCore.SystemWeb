@@ -105,10 +105,15 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     /// host keeps for the length of the call: what came through BinaryFormatter deserialized here, where its type loads from
     /// the application's bin. All or none: throws, having published nothing, for a value it can't deserialize, or a name
     /// the AppDomain has data under already, which the start-up code that ASP.NET ran as it created the AppDomain may have
-    /// set. Called before <see cref="Attach"/>, after which requests may come.
+    /// set. If ASP.NET could not initialize the application, and so answers its requests itself, this publishes nothing and
+    /// doesn't throw: a value may fail for the same reason, and ASP.NET's is the error that <see cref="Attach"/> is to
+    /// report. Called before <see cref="Attach"/>, after which requests may come.
     /// </summary>
     public void PublishValues(long values, int length)
     {
+        if (HostingEnvironment.InitializationException != null)
+            return;
+
         var offset = 0;
         NativeValueReader.Read((byte*)values, ref offset, length, out var names, out var read);
         if (offset != length)

@@ -37,7 +37,8 @@ var userId = (string)HttpContext.Current.Items["Legacy.UserId"];   // null when 
 
 - **In the mapping's middleware,** on the server's thread that brings the request, once the middleware has the path that
   goes to ASP.NET, and before it reads any of the request's body or waits for an AppDomain. A request that then gets 503,
-  as no AppDomain is ready, has run them.
+  as no AppDomain is ready, has run them, and so has one that ASP.NET answers with why it could not initialize the
+  application.
 - **Not for the 301, 400 and 404 that the middleware answers itself,** for a folder without its `/` or a hidden segment
   say: see [what a mapping answers by itself](mapping.md#what-a-mapping-answers-by-itself).
 - **Not for a warm-up request,** under `Overlapped`: a new AppDomain's warm-ups carry no request values. See
@@ -187,3 +188,8 @@ An application value:
 An AppDomain that isn't created fails as any other does: the host's start, with `StartImmediately`; later, the request
 that tried gets 500 and the others 503 for 5 seconds; and under `Overlapped`, a recycle that fails leaves the old copy
 serving. See [a broken application after start](starting-and-stopping.md#a-broken-application-after-start).
+
+An application that ASP.NET could not initialize gets no values, of either kind, so none can fail as above. Its
+`web.config` doesn't parse, say, or its `App_Code` doesn't compile. ASP.NET then answers its requests with that error
+itself, and that error is what the log has. A value could only hide it: with a `web.config` that doesn't parse, for
+example, no type loads from the application's `bin`.

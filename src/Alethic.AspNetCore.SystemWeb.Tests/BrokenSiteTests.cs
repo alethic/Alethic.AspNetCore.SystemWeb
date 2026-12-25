@@ -51,10 +51,29 @@ public sealed class BrokenSiteTests
         await WaitForStatusAsync(host, "/Ping.ashx", status => status == HttpStatusCode.OK);
     }
 
-    [Fact]
-    public async Task UnreadableWebConfigIsAnsweredByAspNetThenGets503sBetweenAttemptsUntilFixed()
+    /// <summary>
+    /// With a value from the host too, an <c>item</c> of each request's or <c>data</c> of the AppDomain's, which is there again
+    /// in the end. Its type is from the application's <c>bin</c>, which ASP.NET puts on an AppDomain's path only once it has
+    /// read <c>web.config</c>: until the file is fixed, the type loads nowhere.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("item")]
+    [InlineData("data")]
+    public async Task UnreadableWebConfigIsAnsweredByAspNetThenGets503sBetweenAttemptsUntilFixed(string? value)
     {
-        await using var host = await SiteHost.StartAsync();
+        var written = "";
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            if (value == null)
+                return;
+
+            (var order, written) = ValueKinds.FromBin(options.PhysicalPath);
+            if (value == "item")
+                options.RequestValues["order"] = _ => order;
+            else
+                options.ApplicationValues["order"] = order;
+        });
         host.Log.Expect("ASP.NET could not initialize the application in AppDomain ");
         Assert.Equal(HttpStatusCode.OK, (await host.Client.GetAsync("/Ping.ashx")).StatusCode);
 
@@ -86,6 +105,8 @@ public sealed class BrokenSiteTests
 
         File.WriteAllText(file, original);
         await WaitForStatusAsync(host, "/Ping.ashx", status => status == HttpStatusCode.OK);
+        if (value != null)
+            Assert.Equal(written, Lines.Get(await host.Client.GetStringAsync($"/Values.ashx?{value}=order"), "order"));
     }
 
     [Fact]

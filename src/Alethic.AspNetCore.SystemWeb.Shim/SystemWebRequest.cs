@@ -82,7 +82,8 @@ sealed class SystemWebRequest
 
     /// <summary>
     /// The host's values for the request, parallel to <see cref="ValueNames"/>. What came through BinaryFormatter is a
-    /// <c>NativeValueReader.Serialized</c> until <see cref="SystemWebWorkerRequest"/> deserializes it.
+    /// <c>NativeValueReader.Serialized</c> until <see cref="SystemWebWorkerRequest"/> deserializes it, which drops them all
+    /// if ASP.NET could not initialize the application.
     /// </summary>
     public object[] Values = [];
 

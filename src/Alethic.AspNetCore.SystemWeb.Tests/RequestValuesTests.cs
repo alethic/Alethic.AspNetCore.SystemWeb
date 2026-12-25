@@ -355,6 +355,29 @@ public sealed class RequestValuesTests
         Assert.Equal("Shop.Order+Line: Shop.Order+Line", Lines.Get(await host.Client.GetStringAsync(Items("line")), "line"));
     }
 
+    /// <summary>
+    /// An application whose start-up code would find the value's type, but doesn't compile: ASP.NET answers with that error, as it
+    /// does without the value.
+    /// </summary>
+    [Fact]
+    public async Task ApplicationThatCannotStartSaysWhy()
+    {
+        var log = new LogCapture().Expect("ASP.NET could not initialize the application in AppDomain ");
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            options.StartImmediately = false;
+            Compiler.Compile(options.PhysicalPath, "App_Data", "Shop", "namespace Shop { [System.Serializable] public class Order { } }");
+            Directory.CreateDirectory(Path.Combine(options.PhysicalPath, "App_Code"));
+            File.WriteAllText(Path.Combine(options.PhysicalPath, "App_Code", "Libraries.cs"), ResolvingAppInitialize);
+            File.WriteAllText(Path.Combine(options.PhysicalPath, "App_Code", "Broken.cs"), "not C#");
+            options.RequestValues["order"] = _ => new StandIn("Shop.Order", "Shop");
+        }, log: log);
+
+        using var response = await host.Client.GetAsync(Items("order"));
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Contains("Broken.cs", await response.Content.ReadAsStringAsync());
+    }
+
     [Serializable]
     sealed class HostOnly
     {

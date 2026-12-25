@@ -83,6 +83,22 @@ public sealed class ApplicationValuesTests
         }
         """;
 
+    /// <summary>
+    /// The same, but it then fails.
+    /// </summary>
+    const string FailingAppInitialize = """
+        using System;
+
+        public static class Claim
+        {
+            public static void AppInitialize()
+            {
+                AppDomain.CurrentDomain.SetData("Shop.Name", "the application's own");
+                throw new InvalidOperationException("It does not start.");
+            }
+        }
+        """;
+
 #if !NET
     /// <summary>
     /// An assembly for bin with a type that throws an exception of the assembly's own as it is deserialized.
@@ -368,6 +384,34 @@ public sealed class ApplicationValuesTests
 
         Assert.StartsWith("Creating the ASP.NET AppDomain for / at ", thrown.Message);
         Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Creating the ASP.NET AppDomain for / at ") && entry.Contains("The application value \"Shop.Name\" can't be given: the AppDomain has data of that name already, which the application's start-up code may have set."));
+    }
+
+    /// <summary>
+    /// An application that ASP.NET can't initialize fails with ASP.NET's reason, not with what has become of its values there.
+    /// Until ASP.NET has read <c>web.config</c>, no type loads from the application's <c>bin</c>; and start-up code may have
+    /// used a value's name before it failed.
+    /// </summary>
+    [Theory]
+    [InlineData("web.config", "<configuration><not closed", "ConfigurationErrorsException")]
+    [InlineData("App_Code/Claim.cs", FailingAppInitialize, "It does not start.")]
+    public async Task ApplicationThatCannotStartSaysWhy(string file, string content, string error)
+    {
+        var log = new LogCapture();
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var host = await SiteHost.StartAsync(configure: options =>
+            {
+                var path = Path.Combine(options.PhysicalPath, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, content);
+                options.ApplicationValues["Shop.Name"] = "the host's";
+                options.ApplicationValues["Shop.Order"] = ValueKinds.FromBin(options.PhysicalPath).Value;
+            }, log: log);
+        });
+
+        Assert.StartsWith("ASP.NET could not initialize the application for / at ", thrown.Message);
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("ASP.NET could not initialize the application in AppDomain ") && entry.Contains(error));
+        Assert.DoesNotContain(log.Entries, entry => entry.Contains("The application value "));
     }
 
     [Fact]
