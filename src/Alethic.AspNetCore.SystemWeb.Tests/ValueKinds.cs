@@ -44,6 +44,20 @@ static class ValueKinds
     ];
 
     /// <summary>
+    /// A value of a type from the <c>bin</c> of the site at <paramref name="site"/>, where this puts its library. On .NET 10,
+    /// where it takes BinaryFormatter, which the tests don't turn on, a string.
+    /// </summary>
+    public static (object Value, string Written) FromBin(string site)
+    {
+#if NET
+        return ("order", "System.String: \"order\"");
+#else
+        Compiler.Compile(site, "bin", "Shop", "namespace Shop { [System.Serializable] public class Order { } }");
+        return (new StandIn("Shop.Order", "Shop"), "Shop.Order: Shop.Order");
+#endif
+    }
+
+    /// <summary>
     /// Values of other kinds, which BinaryFormatter serializes, and the application loads from the .NET Framework.
     /// </summary>
     public static readonly (string Name, object Value, string Written)[] Other =

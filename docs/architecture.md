@@ -96,7 +96,8 @@ value with `AppDomain.SetData`: all of them, or, if one fails, none, and the cre
 application's start-up code by then, its `PreApplicationStartMethod`s and App_Code's `AppInitialize`, which see none of
 them; `Application_Start` runs with the first request, and sees them all. A name that the start-up code has set is
 refused rather than overwritten, as a name of ASP.NET's or the .NET Framework's own is at the mapping
-(`ApplicationValueNames`).
+(`ApplicationValueNames`). An application that ASP.NET could not initialize gets none of its values, and the creation
+goes on (see Recycling).
 
 The `NativeHost` then publishes `ProcessRequest`, `WarmUp` and `Release`. Those are function pointers made from
 delegates created *in that AppDomain*, and in .NET Framework such a pointer belongs to its delegate's AppDomain, so
@@ -202,7 +203,8 @@ over before the last goes.
   fails, so `ValueBinder` asks .NET Framework then. If the type loads by that time, it takes it: BinaryFormatter
   remembers the class around a nested type that couldn't load, even once the application can find the library that was
   missing. It also reads the name of .NET 10's core library, which .NET 10 writes for the `TimeSpan` of a
-  `List<TimeSpan>`, as that of .NET Framework's. The values go in `Items` in `SetEndOfSendNotification`. ASP.NET calls
+  `List<TimeSpan>`, as that of .NET Framework's. A request to an application that ASP.NET could not initialize loses its
+  values here (see Recycling). The others go in `Items` in `SetEndOfSendNotification`. ASP.NET calls
   that with the request's new `HttpContext` before anything of the application's, the first `Application_Start` and the
   modules' `Init` included, and outside any `try`, so it does nothing there that can throw.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
@@ -882,7 +884,12 @@ Creating an AppDomain can still fail:
   get 503 until 5 seconds after that AppDomain was created, and AppDomains are tried one per 5 seconds until the error
   is fixed, rather than one per request. (IIS answers a `web.config` that does not parse itself, with 500.19, and
   creates no AppDomain at all.) At startup, with `StartImmediately`, the library unloads it at once and `MapSystemWeb`
-  fails instead.
+  fails instead. Such an AppDomain gets no values from the host, neither the application's nor a request's, which
+  `HostingEnvironment.InitializationException` decides. ASP.NET answers in the application's place there, and a value
+  could only do harm. ASP.NET puts `bin` on an AppDomain's path once it has read the configuration, so with a
+  `web.config` that does not parse, no type loads from there. An application value that failed for that would hide
+  ASP.NET's error from the log. A request value would keep each request from ASP.NET, which unloads the AppDomain only
+  after one, and the application would stay down even once the file is mended.
 - **The AppDomain refuses the library**: ASP.NET runs the application in partial trust (`<trust level="Medium" />`),
   where an assembly from outside the application's folder and the GAC may not load: loading it from its file demands a
   permission the AppDomain's grant set lacks, a `SecurityException`, or in the legacy CAS model the AppDomain's policy

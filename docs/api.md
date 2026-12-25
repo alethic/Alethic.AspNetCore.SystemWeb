@@ -281,7 +281,7 @@ keeps an AppDomain's own data or settings, which is `APPBASE`, `APP_CONFIG_FILE`
 `ConfigurationBuilders.IgnoreLoadFailure`, or `System.Data.DataSetDefaultAllowedTypes`; a name that begins with `.`,
 since those are kept for ASP.NET's own; and a value that can't cross, as for `RequestValues`. As each AppDomain is
 created: a value that it can't deserialize, or a name that the application's start-up code has given data of its own,
-fails the creation.
+fails the creation. An application that ASP.NET could not initialize gets none of the values, so none can fail there.
 
 ### `RequestValues`
 

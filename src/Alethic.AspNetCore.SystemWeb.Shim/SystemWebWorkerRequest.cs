@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Web;
+using System.Web.Hosting;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
 using Alethic.AspNetCore.SystemWeb.Shim.Hosting;
@@ -63,8 +64,19 @@ class SystemWebWorkerRequest : HttpWorkerRequest
         this.host = host ?? throw new ArgumentNullException(nameof(host));
 
         // here, where their types load from the application's bin, and before anything else is taken: one that doesn't
-        // fails the request before any of its code runs, and the log says which
-        NativeValueReader.Deserialize("request value", request.ValueNames, request.Values);
+        // fails the request before any of its code runs, and the log says which. An application that ASP.NET could not
+        // initialize goes without: ASP.NET answers in its place, and what is wrong with it may keep the types from loading
+        // too, as a web.config that doesn't parse does. ASP.NET must get the request even so, as it unloads such an AppDomain
+        // only once it has answered one
+        if (HostingEnvironment.InitializationException == null)
+        {
+            NativeValueReader.Deserialize("request value", request.ValueNames, request.Values);
+        }
+        else
+        {
+            request.ValueNames = [];
+            request.Values = [];
+        }
 
         var unknown = new List<string[]>();
         for (var i = 0; i < request.HeaderNames.Length; i++)
