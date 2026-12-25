@@ -133,6 +133,14 @@ public static class Leave
 </script>
 ";
 
+    /// <summary>
+    /// The same, but it takes a second, before which it writes <c>App_Data\ending.txt</c>. What waits for it is behind by that,
+    /// and the AppDomain unloads only then.
+    /// </summary>
+    static readonly string SlowlyEndingGlobalAsax = EndingGlobalAsax.Replace("File.AppendAllText", @"File.WriteAllText(Path.Combine(HttpRuntime.AppDomainAppPath, ""App_Data"", ""ending.txt""), """");
+            System.Threading.Thread.Sleep(1000);
+            File.AppendAllText");
+
     [Fact]
     public async Task ApplicationServesAtItsVirtualPath()
     {
@@ -263,6 +271,81 @@ public static class Leave
         // nothing in the folder may change before the AppDomain has gone, and disposing deletes it
         Assert.True(await WaitUntilAsync(() => host.Log.Entries.Any(entry => entry.Contains(" has unloaded, ")), TimeSpan.FromSeconds(30)), "The AppDomain did not unload within 30 seconds of the page's end.");
     }
+
+    /// <summary>
+    /// With one thread in <c>Run</c> and another that stops the host, more than one has the application stop, at about the same
+    /// time: each as it stops the host, on .NET 10, and the first as it disposes of it too. Neither may go on while the
+    /// application still ends, as the process may end after either, or a next host start on the same folder. Nor may a stop, if
+    /// <paramref name="late"/>, that comes only once something else has the application end: but on .NET Framework, whose host has
+    /// such a one return at once.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+#if NET
+    [InlineData(true)]
+#endif
+    public async Task StoppingAHostThatRunsWaitsForTheApplicationToEnd(bool late)
+    {
+        // before the application starts, so its first AppDomain has it
+        await using var host = await SiteHost.StartAsync(configure: options => File.WriteAllText(Path.Combine(options.PhysicalPath, "Global.asax"), SlowlyEndingGlobalAsax));
+
+        var appDomain = Lines.Get(await host.Client.GetStringAsync("/Echo.aspx"), "appDomain")?.Split(' ')[1];
+        Assert.NotNull(appDomain);
+
+        var running = AssertEndedAfterAsync(host.RunAsync());
+        if (late)
+        {
+            host.StopApplication();
+            Assert.True(await WaitUntilAsync(() => File.Exists(Path.Combine(host.SitePath, "App_Data", "ending.txt")), TimeSpan.FromSeconds(60)), "Application_End did not run within 60 seconds.");
+        }
+
+        await Task.WhenAll(running, AssertEndedAfterAsync(host.StopAsync()));
+
+        async Task AssertEndedAfterAsync(Task stop)
+        {
+            await stop;
+            AssertEnded(host.SitePath, appDomain);
+        }
+    }
+
+#if NET
+
+    /// <summary>
+    /// .NET 10's host doesn't stop as it is disposed of. The application does, and waits for its requests, which the server must
+    /// not cut off meanwhile: it has to go after the application, so to be made before it, whether the host maps the application
+    /// itself or, if <paramref name="generic"/>, makes its services before anything is mapped.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DisposingOfAHostThatRunsLetsItsRequestsFinish(bool generic)
+    {
+        // which leaves the server a second to send what the page has written
+        Action<SystemWebApplicationOptions> configure = options => File.WriteAllText(Path.Combine(options.PhysicalPath, "Global.asax"), SlowlyEndingGlobalAsax);
+        using var pages = new WaitingPages();
+        await using var host = generic ? await SiteHost.StartGenericAsync(configure) : await SiteHost.StartAsync(configure: configure);
+
+        var request = host.Client.GetStringAsync(pages.Url);
+        var disposing = Task.CompletedTask;
+        try
+        {
+            Assert.True(await WaitUntilAsync(() => pages.Count > 0 || request.IsCompleted, TimeSpan.FromSeconds(60)), "The page did not run within 60 seconds.");
+            Assert.False(request.IsCompleted, "The request ended before the host was disposed of.");
+
+            disposing = Task.Run(() => host.DisposeHostAsync().AsTask());
+            Assert.True(await WaitUntilAsync(() => host.Log.Entries.Any(entry => entry.Contains(": Stopping the ASP.NET application for / at ")), TimeSpan.FromSeconds(60)), "The application did not begin to stop within 60 seconds.");
+        }
+        finally
+        {
+            await pages.GoAsync(request, disposing);
+        }
+
+        Assert.NotNull(Lines.Get(await request, "appDomain"));
+        await disposing;
+        await AssertStoppedAsync(host.Log, host.SitePath, "/");
+    }
+
+#endif
 
     [Fact]
     public async Task StartThatFailsForATakenPortStopsTheApplication()

@@ -28,7 +28,7 @@ namespace Alethic.AspNetCore.SystemWeb;
 
 /// <summary>
 /// The classic ASP.NET applications of one host. Registered by <c>AddSystemWeb</c>; stops its applications once the
-/// host has stopped taking requests, or as the host is disposed of, if it never stopped.
+/// host has stopped taking requests, or as the host is disposed of, if that comes first.
 /// </summary>
 sealed class SystemWebRuntime : IDisposable
 {
@@ -36,15 +36,28 @@ sealed class SystemWebRuntime : IDisposable
     readonly SystemWebLogs logs;
     readonly ApplicationLifetime lifetime;
     readonly List<SystemWebApplication> applications = new List<SystemWebApplication>();
+    readonly IServer? server;
+#if NET
     readonly IServiceProvider services;
+#endif
+
+    // held for as long as the applications take to stop
+    readonly object stopLock = new object();
 
     public SystemWebRuntime(ILoggerFactory loggerFactory, ApplicationLifetime lifetime, IServiceProvider services)
     {
         this.lifetime = lifetime;
+#if NET
         this.services = services;
+#endif
         logs = new SystemWebLogs(loggerFactory);
 
-        // after the server has stopped, so no new request arrives while ASP.NET unloads
+        // has the server made before this object. A host that is only disposed of disposes of its services in the reverse of the
+        // order it made them in: so the server goes after the applications, and requests that run in ASP.NET finish
+        server = services.GetService<IServer>();
+
+        // after the server has stopped, so no new request arrives while ASP.NET unloads. On .NET 10 SystemWebLifecycleService has
+        // had them stop by then, but not in a host that never started, nor in one of the older kind, a WebHostBuilder's
         lifetime.ApplicationStopped.Register(Stop);
     }
 
@@ -97,7 +110,7 @@ sealed class SystemWebRuntime : IDisposable
     /// </summary>
     void RefuseInline(SystemWebApplication application)
     {
-        if (application.Threads == SystemWebThreads.ThreadPool && services.GetService<IServer>() is KestrelServer { Options.ApplicationSchedulingMode: SchedulingMode.Inline })
+        if (application.Threads == SystemWebThreads.ThreadPool && server is KestrelServer { Options.ApplicationSchedulingMode: SchedulingMode.Inline })
             throw new InvalidOperationException($"The ASP.NET application for {application.VirtualPath} can't have its Threads at ThreadPool, as Kestrel's ApplicationSchedulingMode is Inline: its pages would run on Kestrel's I/O threads, and one that waits for its client to take what it writes would wait for the thread it holds. Leave ApplicationSchedulingMode at Default, or the application's Threads at Dedicated.");
     }
 
@@ -112,7 +125,7 @@ sealed class SystemWebRuntime : IDisposable
     /// </summary>
     void RefuseInline(SystemWebApplication application)
     {
-        if (application.Threads == SystemWebThreads.ThreadPool && services.GetService<IServer>()?.GetType().Namespace == "Microsoft.AspNetCore.Server.Kestrel.Core" && services.GetService<IOptions<SocketTransportOptions>>()?.Value.UnsafePreferInlineScheduling == true)
+        if (application.Threads == SystemWebThreads.ThreadPool && server?.GetType().Namespace == "Microsoft.AspNetCore.Server.Kestrel.Core" && services.GetService<IOptions<SocketTransportOptions>>()?.Value.UnsafePreferInlineScheduling == true)
             throw new InvalidOperationException($"The ASP.NET application for {application.VirtualPath} can't have its Threads at ThreadPool, as Kestrel's sockets have UnsafePreferInlineScheduling on: its pages would run on the threads that read their requests, and one that waits for more of its request's body would wait for the thread it holds. Leave UnsafePreferInlineScheduling off, or the application's Threads at Dedicated.");
     }
 
@@ -121,24 +134,34 @@ sealed class SystemWebRuntime : IDisposable
     /// <summary>
     /// Stops the applications of a host that is disposed of without having stopped, most often as it failed to start once they
     /// had. <c>ApplicationStopped</c> doesn't tell of that: .NET 10's host never signals it then, nor does .NET Framework's if
-    /// it failed to build its pipeline. After a stop this does nothing, as an application stops only once.
+    /// it failed to build its pipeline. After a stop this does nothing, as an application stops only once; during one it waits
+    /// for that to end.
     /// </summary>
     public void Dispose() => Stop();
 
-    void Stop()
+    /// <summary>
+    /// Stops the applications, and returns once they have stopped, whichever call has them stop. With one thread in <c>Run</c>
+    /// and another that stops the host, more than one comes here at about the same time: one as each of them stops the host, or
+    /// from <c>ApplicationStopped</c>, and one as <c>Run</c> disposes of it. The process may end after any, or the next host start
+    /// on the same folder.
+    /// </summary>
+    public void Stop()
     {
-        SystemWebApplication[] stopping;
-        lock (applications)
-            stopping = applications.ToArray();
+        lock (stopLock)
+        {
+            SystemWebApplication[] stopping;
+            lock (applications)
+                stopping = applications.ToArray();
 
-        try
-        {
-            Task.WaitAll(stopping.Select(a => Task.Run(a.Stop)).ToArray());
-        }
-        finally
-        {
-            // the host's loggers go with it: what the bridge logs for no host in particular goes to another, if one runs
-            HostBridge.Forget(logs);
+            try
+            {
+                Task.WaitAll(stopping.Select(a => Task.Run(a.Stop)).ToArray());
+            }
+            finally
+            {
+                // the host's loggers go with it: what the bridge logs for no host in particular goes to another, if one runs
+                HostBridge.Forget(logs);
+            }
         }
     }
 

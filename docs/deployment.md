@@ -157,7 +157,9 @@ host runs as a service:
 
 - **Paths.** Pass absolute paths: a service's current directory is `C:\Windows\System32`.
 - **Stopping.** The host's own shutdown timeout comes first, and then the applications' `ShutdownTimeout`, so the two
-  add up. Keep their sum within the time the service manager allows a service to stop. See
+  add up. Keep their sum within the time the service manager allows a service to stop. With `UseWindowsService`, the
+  service reports that it has stopped once the applications have, and at the latest once the host's `ShutdownTimeout`
+  has passed since it was told to stop. Its process may be ended then, so give the host's enough for both. See
   [starting and stopping](starting-and-stopping.md#stopping-the-host).
 - **The service's account** needs to read the applications' folders, and to write their compiled output
   ([above](#compiled-output-and-app-ids)). To impersonate signed-in users, it needs the right "Impersonate a client

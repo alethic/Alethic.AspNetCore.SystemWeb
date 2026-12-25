@@ -162,6 +162,39 @@ public sealed class SiteHost : IAsyncDisposable
 #endif
     }
 
+#if NET
+    /// <summary>
+    /// Copies the test site and serves it as <c>StartAsync</c> does, but from a host that <c>ConfigureWebHost</c> gives its
+    /// pipeline, as it does one with a <c>Startup</c>: that maps the application only as it starts, after it has made its
+    /// hosted services.
+    /// </summary>
+    public static async Task<SiteHost> StartGenericAsync(Action<SystemWebApplicationOptions>? configure = null)
+    {
+        var site = CopySite();
+        var log = new LogCapture();
+        var host = new HostBuilder()
+            .ConfigureLogging(logging => AddLogging(logging, log))
+            .ConfigureWebHost(web => web
+                .UseKestrel(options => options.Listen(IPAddress.Loopback, 0))
+                .ConfigureServices(services => services.AddSystemWeb())
+                .Configure(app => app.MapSystemWeb("/", site, configure)))
+            .Build();
+        try
+        {
+            await host.StartAsync();
+        }
+        catch
+        {
+            host.Dispose();
+            Delete(site);
+            throw;
+        }
+
+        var address = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+        return new SiteHost(site, new Uri(address), log, host, () => host.StopAsync());
+    }
+#endif
+
     /// <summary>
     /// Finds a port that is free, for HTTP.sys, which can't be asked to take any. It isn't one of those Windows gives whoever
     /// does ask for any, so nothing else gets it before HTTP.sys does.
@@ -278,6 +311,31 @@ public sealed class SiteHost : IAsyncDisposable
     /// Stops the host, which unloads the site's AppDomain once its requests are done.
     /// </summary>
     public Task StopAsync() => stop();
+
+    /// <summary>
+    /// Has <see cref="RunAsync"/> stop the host, as Ctrl+C does, and waits for nothing.
+    /// </summary>
+    public void StopApplication()
+    {
+#if NET
+        ((IHost)host).Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+#else
+        ((IWebHost)host).Services.GetRequiredService<IApplicationLifetime>().StopApplication();
+#endif
+    }
+
+    /// <summary>
+    /// Waits until something stops the host, stops it too, and disposes of it: what <c>Run</c> does once the host has started.
+    /// </summary>
+    public async Task RunAsync()
+    {
+#if NET
+        await ((IHost)host).WaitForShutdownAsync();
+#else
+        await ((IWebHost)host).WaitForShutdownAsync();
+#endif
+        await DisposeHostAsync();
+    }
 
     /// <summary>
     /// Disposes of the host as it is, running if the test hasn't stopped it, and has <see cref="DisposeAsync"/> leave it alone:
