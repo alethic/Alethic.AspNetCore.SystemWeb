@@ -2,8 +2,10 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization.Formatters.Binary;
+using System.Web.Hosting;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
+using Alethic.AspNetCore.SystemWeb.Shim.Hosting;
 
 namespace Alethic.AspNetCore.SystemWeb.Shim.Interop;
 
@@ -62,10 +64,16 @@ static unsafe class NativeValueReader
     /// <summary>
     /// Deserializes what <see cref="Read"/> left as a <see cref="Serialized"/>, in the AppDomain that calls, where its type,
     /// and that of everything in it, must load: see <see cref="ValueBinder"/>. One that fails throws an exception that names
-    /// it, as the <paramref name="what"/> it is, and has the text of the exception it failed with.
+    /// it, as the <paramref name="what"/> it is, and has the text of the exception it failed with. Returns <c>false</c> if the
+    /// application is to go without the values, as ASP.NET answers this AppDomain's requests in its place: with why it could not
+    /// initialize the application, or with <c>App_Offline.htm</c>.
     /// </summary>
-    public static void Deserialize(string what, string[] names, object[] values)
+    public static bool Deserialize(string what, string[] names, object[] values)
     {
+        // what is wrong with the application may keep the types from loading too, as a web.config that doesn't parse does
+        if (HostingEnvironment.InitializationException != null)
+            return false;
+
         for (var i = 0; i < values.Length; i++)
         {
             if (values[i] is not Serialized serialized)
@@ -78,11 +86,18 @@ static unsafe class NativeValueReader
             }
             catch (Exception e)
             {
+                // partway through a deployment, say, which has taken the library of the type out of bin, and has the file there
+                // meanwhile
+                if (HostingInternals.IsOffline() == true)
+                    return false;
+
                 // the text alone: an application value's failure goes to the default AppDomain, and if that can't be given the
                 // exception inside, one of the application's own types say, remoting throws one there that names no value
                 throw new InvalidOperationException($"The {what} \"{names[i]}\" couldn't be deserialized in ASP.NET's AppDomain: {e}");
             }
         }
+
+        return true;
     }
 
     /// <summary>

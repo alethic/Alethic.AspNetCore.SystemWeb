@@ -105,21 +105,21 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
     /// host keeps for the length of the call: what came through BinaryFormatter deserialized here, where its type loads from
     /// the application's bin. All or none: throws, having published nothing, for a value it can't deserialize, or a name
     /// the AppDomain has data under already, which the start-up code that ASP.NET ran as it created the AppDomain may have
-    /// set. If ASP.NET could not initialize the application, and so answers its requests itself, this publishes nothing and
-    /// doesn't throw: a value may fail for the same reason, and ASP.NET's is the error that <see cref="Attach"/> is to
-    /// report. Called before <see cref="Attach"/>, after which requests may come.
+    /// set. If ASP.NET answers the AppDomain's requests in the application's place, this publishes nothing and doesn't throw:
+    /// as it could not initialize the application, where a value may fail for the same reason, and ASP.NET's is the error that
+    /// <see cref="Attach"/> is to report; or as the application is offline, which ASP.NET looks into if a value fails. Called
+    /// before <see cref="Attach"/>, after which requests may come.
     /// </summary>
     public void PublishValues(long values, int length)
     {
-        if (HostingEnvironment.InitializationException != null)
-            return;
-
         var offset = 0;
         NativeValueReader.Read((byte*)values, ref offset, length, out var names, out var read);
         if (offset != length)
             throw new InvalidOperationException($"The block of application values is {length} bytes long, but its values end at {offset}.");
 
-        NativeValueReader.Deserialize("application value", names, read);
+        if (!NativeValueReader.Deserialize("application value", names, read))
+            return;
+
         var domain = AppDomain.CurrentDomain;
         foreach (var name in names)
             if (domain.GetData(name) != null)
@@ -210,8 +210,12 @@ public sealed unsafe class NativeHost : MarshalByRefObject, IRegisteredObject
             HostCallbacks.Log(HostCallbacks.Warning, LogEvents.RecyclesAsOnChange, token, $"The application in AppDomain {HttpRuntime.AppDomainId} recycles as with OnChange, not Overlapped: its web.config turns on compilation's optimizeCompilations, with which a new AppDomain would get the code of the one still serving.");
 
         // a configuration error, App_Code that doesn't compile, a start-up method that throws. What comes of it the host
-        // says: only it knows whether the start or a request asked for this AppDomain
+        // says: only it knows whether the start or a request asked for this AppDomain. App_Offline.htm is no such error, though
+        // ASP.NET keeps it as one, if it has looked for it by now
         var error = HostingEnvironment.InitializationException;
+        if (error != null && HostingInternals.IsOffline() == true)
+            error = null;
+
         if (error != null)
             HostCallbacks.Log(HostCallbacks.Error, LogEvents.NotInitialized, token, $"ASP.NET could not initialize the application in AppDomain {HttpRuntime.AppDomainId} (host {token}).", error);
 

@@ -97,7 +97,7 @@ application's start-up code by then, its `PreApplicationStartMethod`s and App_Co
 them; `Application_Start` runs with the first request, and sees them all. A name that the start-up code has set is
 refused rather than overwritten, as a name of ASP.NET's or the .NET Framework's own is at the mapping
 (`ApplicationValueNames`). An application that ASP.NET could not initialize gets none of its values, and the creation
-goes on (see Recycling).
+goes on, as it does if one can't be deserialized while the application is offline (see Recycling).
 
 The `NativeHost` then publishes `ProcessRequest`, `WarmUp` and `Release`. Those are function pointers made from
 delegates created *in that AppDomain*, and in .NET Framework such a pointer belongs to its delegate's AppDomain, so
@@ -204,9 +204,10 @@ over before the last goes.
   remembers the class around a nested type that couldn't load, even once the application can find the library that was
   missing. It also reads the name of .NET 10's core library, which .NET 10 writes for the `TimeSpan` of a
   `List<TimeSpan>`, as that of .NET Framework's. A request to an application that ASP.NET could not initialize loses its
-  values here (see Recycling). The others go in `Items` in `SetEndOfSendNotification`. ASP.NET calls
-  that with the request's new `HttpContext` before anything of the application's, the first `Application_Start` and the
-  modules' `Init` included, and outside any `try`, so it does nothing there that can throw.
+  values here, as does one with a value that can't be deserialized while the application is offline (see Recycling). The
+  others go in `Items` in `SetEndOfSendNotification`. ASP.NET calls that with the request's new `HttpContext` before
+  anything of the application's, the first `Application_Start` and the modules' `Init` included, and outside any `try`,
+  so it does nothing there that can throw.
 - **Inside ASP.NET.** The .NET Framework side copies the request out and has ASP.NET process it, as a
   `SystemWebWorkerRequest`, on the thread the host calls on: a dedicated thread, or a thread of the host's thread pool
   if the application's `Threads` says `ThreadPool` (see Threads). The worker request buffers the response and calls the
@@ -890,6 +891,21 @@ Creating an AppDomain can still fail:
   `web.config` that does not parse, no type loads from there. An application value that failed for that would hide
   ASP.NET's error from the log. A request value would keep each request from ASP.NET, which unloads the AppDomain only
   after one, and the application would stay down even once the file is mended.
+- **An application value can't be deserialized**, as the library that has its type isn't in `bin`, say: the creation
+  fails (see Starting). But partway through a deployment there may be an `App_Offline.htm`, which ASP.NET is to answer
+  with meanwhile, and a value must not keep it from that, nor a request value each request. ASP.NET looks for the file
+  only at an AppDomain's first request, as it begins what it leaves until then of initializing the application, and does
+  once. (It doesn't look in an application that it failed to initialize before that: the error is its answer there, with
+  the file or without.) So if a value fails, and the file is there, the library has ASP.NET do that part at once, by
+  reflection (`HostingInternals.IsOffline`). If ASP.NET finds the file, it keeps it, and answers every request of the
+  AppDomain with it. The application then goes without the values, and its AppDomain counts as created, though ASP.NET
+  keeps the file as an initialization error. If ASP.NET doesn't find it, as it has just gone, or is larger than the
+  megabyte that ASP.NET takes, the value's failure stands. The library doesn't go by the file itself: were that gone by
+  the time ASP.NET looked, the application would run without its values, its one `Application_Start` included, and
+  nothing would say so. In an AppDomain that has had its first request, ASP.NET has looked already, and doesn't again. A
+  request value that fails there fails its request, whether the file has come since or not. Without the file, the
+  library leaves ASP.NET alone: the rest of that part may run code of the application's, as it makes objects of types
+  that `web.config` names, and the AppDomain is about to go.
 - **The AppDomain refuses the library**: ASP.NET runs the application in partial trust (`<trust level="Medium" />`),
   where an assembly from outside the application's folder and the GAC may not load: loading it from its file demands a
   permission the AppDomain's grant set lacks, a `SecurityException`, or in the legacy CAS model the AppDomain's policy

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using System.Web;
 using System.Web.Hosting;
@@ -91,6 +92,52 @@ static class HostingInternals
         catch
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether the application is offline in this AppDomain: ASP.NET has found <c>App_Offline.htm</c> in its folder, and answers
+    /// every request with that. ASP.NET looks for it once, at the AppDomain's first request. If none has come yet, and the file
+    /// is there, this has ASP.NET look now, rather than go by the file itself: what it finds then holds for every request to
+    /// come, though the file may be gone by the first.
+    /// </summary>
+    public static bool? IsOffline()
+    {
+        try
+        {
+            var runtime = typeof(HttpRuntime).GetField("_theRuntime", NonPublicStatic)?.GetValue(null);
+            var content = typeof(HttpRuntime).GetField("_appOfflineMessage", NonPublicInstance);
+            if (runtime == null || content == null)
+                return null;
+
+            // only if it is there, as ASP.NET otherwise goes on to the rest of what it leaves until the first request, which may
+            // run code of the application's: it makes objects of types that web.config names
+            if (content.GetValue(runtime) == null && File.Exists(Path.Combine(HttpRuntime.AppDomainAppPath, "App_Offline.htm")))
+                InitializeForRequests(runtime);
+
+            return content.GetValue(runtime) != null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Has ASP.NET do what it leaves until the AppDomain's first request, and does once, unless it has: finish initializing the
+    /// application, which begins with a look for <c>App_Offline.htm</c>. It asks for a request's context, but goes by nothing in
+    /// it.
+    /// </summary>
+    static void InitializeForRequests(object runtime)
+    {
+        try
+        {
+            var context = new HttpContext(new SimpleWorkerRequest("", "", TextWriter.Null));
+            typeof(HttpRuntime).GetMethod("EnsureFirstRequestInit", NonPublicInstance, null, [typeof(HttpContext)], null)?.Invoke(runtime, [context]);
+        }
+        catch (TargetInvocationException)
+        {
+            // what it found, App_Offline.htm say: ASP.NET keeps it, and answers every request with it
         }
     }
 
