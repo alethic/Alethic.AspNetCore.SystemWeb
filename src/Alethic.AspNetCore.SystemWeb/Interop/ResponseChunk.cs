@@ -62,9 +62,15 @@ sealed class ResponseChunk : IDisposable
     public bool End;
 
     /// <summary>
-    /// Whether ASP.NET could not hand its response over, so that what came before is incomplete.
+    /// Whether ASP.NET could not hand its response over, or the host not take it, so that what came before is incomplete.
     /// </summary>
     public bool Failed;
+
+    /// <summary>
+    /// Whether ASP.NET had heard that the client has gone before it sent this, which is then none of the response, but its error
+    /// page, say, as a flush has failed.
+    /// </summary>
+    public bool ForNobody;
 
     /// <summary>
     /// Whether this is ASP.NET's <c>Response.Close()</c>, which then carries nothing else: it comes after the flushes

@@ -11,7 +11,9 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 
-#if !NET
+#if NET
+using System.Net.Sockets;
+#else
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -57,8 +59,12 @@ sealed class RequestState
     volatile bool closed;
     volatile bool failed;
     volatile bool whole;
+    volatile bool toldGone;
 
-#if !NET
+#if NET
+    // the connection's, if the server's transport has sockets: see ServerTakesNoMore
+    readonly Socket? socket;
+#else
     // Kestrel 2.3's HTTP layer, if that serves the request, which is the collection of the request's features itself; and the
     // connection as the server's transport has it. Middleware leaves both in place where it puts a lifetime of its own
     readonly HttpProtocol? protocol;
@@ -92,7 +98,9 @@ sealed class RequestState
         aborted = context.RequestAborted;
         lifetime = context.Features.Get<IHttpRequestLifetimeFeature>()!; // which asking for that puts there, if need be
         disconnected = context.Features.Get<IConnectionLifetimeFeature>()?.ConnectionClosed ?? CancellationToken.None;
-#if !NET
+#if NET
+        socket = context.Features.Get<IConnectionSocketFeature>()?.Socket;
+#else
         protocol = context.Features as HttpProtocol ?? lifetime as HttpProtocol;
         transport = context.Features.Get<IConnectionTransportFeature>();
         shutDown = transport != null ? GetShutDown(transport.GetType()) : null;
@@ -171,7 +179,13 @@ sealed class RequestState
     /// Whether the client has gone, or the host has given the request up, as far as the server says: what
     /// <see cref="IsClientConnected"/> also takes for that, but not ASP.NET's own close, nor a failure of the response.
     /// </summary>
-    public bool IsClientGone => aborted.IsCancellationRequested || disconnected.IsCancellationRequested || ServerTakesNoMore;
+    public bool IsClientGone => aborted.IsCancellationRequested || IsConnectionGone;
+
+    /// <summary>
+    /// Whether the connection has gone, as far as the server says. Nobody is left to answer then, as there may be where only the
+    /// host has given the request up.
+    /// </summary>
+    public bool IsConnectionGone => disconnected.IsCancellationRequested || ServerTakesNoMore;
 
     /// <summary>
     /// Whether ASP.NET has been told the client has gone, but for its own close: <see cref="IsClientGone"/>, or writing the
@@ -188,10 +202,14 @@ sealed class RequestState
 
 #if NET
     /// <summary>
-    /// Whether the server takes no more of the response, though its tokens may not say so yet: on .NET 10 a flush of Kestrel's
-    /// writer tells the <see cref="ResponseWriter"/> instead.
+    /// Whether the server takes no more of the response, though its tokens may not say so yet. Kestrel takes without a word what
+    /// is written once the client has gone, and cancels its tokens only later, on the thread pool, in turn with all else that
+    /// waits there. Its sockets transport disposes of the socket before it lets a write that waits for room go on, or drops one:
+    /// so the socket says so at once, to whichever thread asks. That is of the whole connection: over HTTP/2 a client may give up
+    /// one request and keep it, of which a flush of Kestrel's writer tells the <see cref="ResponseWriter"/>. Over another
+    /// transport only that and the tokens tell; with another server, only the tokens. Throws nothing.
     /// </summary>
-    public bool ServerTakesNoMore => false;
+    public bool ServerTakesNoMore => socket is { Connected: false };
 #else
     /// <summary>
     /// Whether the server takes no more of the response, though its tokens may not say so yet. Kestrel 2.3 takes without a word
@@ -257,10 +275,34 @@ sealed class RequestState
     public void OnWriteFailed() => failed = true;
 
     /// <summary>
-    /// The last of a response with a <c>Content-Length</c> is about to be written. From here on a client that goes may have all
-    /// of it, so that fails only a flush that begins later.
+    /// The last of a response with a <c>Content-Length</c> is about to be written, to a client that is still there. From here on
+    /// one that goes may have all of it, so that fails only a flush that begins later.
     /// </summary>
     public void OnLastWrite() => whole = true;
+
+    /// <summary>
+    /// ASP.NET asks whether the client is there, and hears <see cref="IsClientConnected"/>: see
+    /// <see cref="NativeBridgeTable.IsClientConnected"/>.
+    /// </summary>
+    public bool OnIsClientConnected()
+    {
+        if (IsClientConnected)
+            return true;
+
+        OnToldGone();
+        return false;
+    }
+
+    /// <summary>
+    /// ASP.NET hears that nobody is there, so what it sends from here on is <see cref="ResponseChunk.ForNobody"/>. Not if it hears
+    /// so only as it has closed the connection itself, or as writing the response has failed: what a close does to the response
+    /// is for the <see cref="ResponseWriter"/> to decide, and after a failure nothing more is written as it is.
+    /// </summary>
+    void OnToldGone()
+    {
+        if (IsClientGone)
+            toldGone = true;
+    }
 
     /// <summary>
     /// ASP.NET's <c>Response.Close()</c>, queued behind the flushes before it, which are still to be written. The
@@ -302,6 +344,7 @@ sealed class RequestState
                 // a later one comes, so what counts then is what became of those
                 flushFailed = partway ? flushFailed || IsCutShort : !IsClientConnected;
                 partway = flush->Room == IntPtr.Zero && flush->End == 0;
+                chunk.ForNobody = toldGone;
                 queued = Chunks.Writer.TryWrite(chunk);
                 if (queued)
                 {
@@ -311,7 +354,13 @@ sealed class RequestState
                 }
 
                 if (!queued || flushFailed)
+                {
+                    // ASP.NET hears only the answer to the last part of a flush, so all of its parts are of the response still
+                    if (!partway)
+                        OnToldGone();
+
                     return NativeBridgeTable.ClientGone;
+                }
 
                 // a file too: ASP.NET may change or delete it once its flush returns, as applications do with temporary ones
                 if (flush->Room == IntPtr.Zero || (queuedBytes <= Full && queuedFiles == 0))
@@ -344,7 +393,14 @@ sealed class RequestState
     /// <summary>
     /// What became of a flush that had to wait, once it has room: see <see cref="NativeBridgeTable.FinishFlush"/>.
     /// </summary>
-    public int FinishFlush() => IsCutShort ? NativeBridgeTable.ClientGone : NativeBridgeTable.GoOn;
+    public int FinishFlush()
+    {
+        if (!IsCutShort)
+            return NativeBridgeTable.GoOn;
+
+        OnToldGone();
+        return NativeBridgeTable.ClientGone;
+    }
 
     /// <summary>
     /// Copies the error the end of the request hands over, if there is one. Throws nothing: one that can't be read goes
@@ -463,12 +519,14 @@ sealed class RequestState
 
     /// <summary>
     /// Ends a response that cannot be completed by aborting the connection, so that the client never takes it for a
-    /// whole one; ASP.NET takes the client for gone from here on.
+    /// whole one; ASP.NET takes the client for gone from here on. The <see cref="ResponseWriter"/> hears of it by the queue, as
+    /// middleware that keeps the response mustn't take it for a whole one either.
     /// </summary>
     void Abort()
     {
         closed = true;
         lifetime.Abort();
+        Chunks.Writer.TryWrite(new ResponseChunk() { Failed = true });
     }
 
     /// <summary>

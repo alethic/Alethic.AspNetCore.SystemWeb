@@ -244,22 +244,51 @@ with the length it had; but it may be deleted, or replaced by another. A flush t
 knows when to stop. Kestrel takes without a word what is written once the client has gone, and cancels its tokens only
 later, on the thread pool, in turn with all else that waits there. So the host asks after each piece, before ASP.NET is
 given room again, which would otherwise go on as if all had gone out. A flush of Kestrel 10's writer says so at once,
-where middleware has left that writer in place. Kestrel 2.3's says nothing, but private fields of its own do, which the
-host also reads whenever ASP.NET asks whether the client is connected. Its sockets transport sets `_aborted` as it shuts
+where middleware has left that writer in place. Middleware that compresses or caches the response has a body of its own
+there, whose flush would send what it holds back. Nor may the host flush Kestrel's writer behind it: the middleware may
+be collecting what it sends in that writer's memory, which a flush takes away. So with each flush, and whenever ASP.NET
+asks whether the client is connected, the host also looks at the connection's socket (`IConnectionSocketFeature`), which
+Kestrel 10's sockets transport disposes of before it lets a write that waits for room go on, or drops one. Behind such
+middleware that leaves only the tokens to tell of a request that the client gives up over HTTP/2 while it keeps the
+connection, and of any over a transport without sockets, as HTTP/3's. HTTP.sys never has more than `RequestAborted` to
+tell.
+
+Kestrel 2.3's flush says nothing, but private fields of its own do, which the host reads after each piece, with each
+flush, and whenever ASP.NET asks whether the client is connected. Its sockets transport sets `_aborted` as it shuts
 the connection, before it lets a write that waits for room go on, or drops one; the host finds that connection as the
 transport has it, `IConnectionTransportFeature`, not through its lifetime, which middleware may replace. Its HTTP layer
 sets `_ioCompleted` before it drops what is written of its own accord, as it does once the client has closed its side.
 Over another transport only `_ioCompleted` and the tokens tell; with another server, or a version of Kestrel without
-those fields, only the tokens. Where Kestrel 2.3 serves without one of the two, the host logs that the first time. The
-last flush of a request never waits: what is left is the host's, and a slow client holds no thread for it.
+those fields, only the tokens. Where Kestrel 2.3 serves without one of the two, the host logs that the first time.
+
+The last flush of a request never waits: what is left is the host's, and a slow client holds no thread for it.
 
 None of this may fail the flush that brings a client the last of a response with a `Content-Length`: the client may well
 leave once it has that, and the application's code after the flush would never run. So the host looks whether the client
 is there before it queues the first part of a flush, not after, when the part may have gone out already. With each later
 part, and once a flush that waited has room (`FinishFlush`), the question is instead whether the response was cut short.
-A client that goes cuts it short only until the host writes the last piece, which the host notes just before. From then
-on it doesn't ask after the piece either, and a client that goes fails only the next flush. The tokens don't tell the
-two apart: the connection's is cancelled whenever the client goes, and with HTTP.sys so is `RequestAborted`.
+A client that goes cuts it short only until the host writes the last piece, which the host notes just before, if the
+client hasn't gone already. From then on it doesn't ask after the piece either, and a client that goes fails only the
+next flush. The tokens don't tell the two apart: the connection's is cancelled whenever the client goes, and with
+HTTP.sys so is `RequestAborted`.
+
+What ASP.NET sends once it has heard that the client has gone is none of the response: its error page, say, as a flush
+has failed. The client doesn't get that. But middleware that keeps the response would take it for the end, and a cache
+would then serve half a page as a whole one. Nor can the host go by the tokens there: they may say so only later, or
+never, where middleware has put a token of its own in `RequestAborted` to go on without its client. So the host marks
+what ASP.NET sends from then on (`ResponseChunk.ForNobody`), and writes none of it. Unless the response was whole by
+then, by its `Content-Length`, it was cut short. What follows ASP.NET's own `Response.Close()` isn't marked, though
+ASP.NET takes the client for gone from then on as well: after a flush the response ends in order, and with nothing
+flushed the connection drops.
+
+A page that catches the failure and writes on is cut short too, as the host can't tell the rest of it from ASP.NET's
+error page. For one that has seen `Response.IsClientConnected` false, ASP.NET itself sends nothing more, not even the
+response's end, which the .NET Framework side reports as a response that isn't whole.
+
+The middleware in front hears that a response was cut short from the exception that comes out of the mapping: on .NET
+Framework, only if part of the response had come, and no `Content-Length` shows what is missing. ASP.NET Core's
+exception handlers tell a client that has gone from an error of the application's by `RequestAborted`, which Kestrel may
+not have cancelled yet. So on .NET 10 the host puts a cancelled token there first.
 
 Over HTTP/2 the requests of a connection share a window, which is how much the client may send before anybody has read
 it: 1 MB by default with Kestrel, of which each request may take 768 KB. ASP.NET runs the requests of a session one at a
@@ -394,14 +423,14 @@ Middleware may have put streams of its own in the place of the server's, to deco
 library knows of Kestrel's doesn't hold for those: whether there is a body, how long it is, or that the client sees the
 end of a response that is complete. `ServerStream` tells the two apart, by the assembly a stream comes from.
 
-A flush the host cannot take, out of memory say, aborts the connection, rather than the response going on without it. If
-the .NET Framework side cannot hand over the end of a response, it reports the response as failed instead, and the host
-cuts it short as above. So it does where ASP.NET ends a request without a final flush, as one that failed on a file that
-is gone. After any other flush that fails ASP.NET goes on, with its error page if the application has nothing else to
-send, though it may have said already how long the chunk is that it could not finish. A client would take what follows
-for the rest of that, be it the next response on the connection. So once part of a flush could not be handed over,
-nothing more is, and the response ends as failed too. In any case the request ends, rather than waiting for an end that
-never comes.
+A flush the host cannot take, out of memory say, aborts the connection, rather than the response going on without it,
+and the middleware in front hears that the response was cut short, as above. If the .NET Framework side cannot hand over
+the end of a response, it reports the response as failed instead, and the host cuts it short in the same way. So it does
+where ASP.NET ends a request without a final flush, as one that failed on a file that is gone. After any other flush
+that fails ASP.NET goes on, with its error page if the application has nothing else to send, though it may have said
+already how long the chunk is that it could not finish. A client would take what follows for the rest of that, be it the
+next response on the connection. So once part of a flush could not be handed over, nothing more is, and the response
+ends as failed too. In any case the request ends, rather than waiting for an end that never comes.
 
 ### An application at another path than its root
 

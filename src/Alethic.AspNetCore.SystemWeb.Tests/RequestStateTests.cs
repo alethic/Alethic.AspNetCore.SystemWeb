@@ -128,7 +128,7 @@ public sealed unsafe class RequestStateTests : IDisposable
         Flush(10);
         Assert.True(state.IsClientConnected);
         state.Close();
-        EndThatCannotBeQueuedStillEndsTheRequest();
+        PartThatCannotBeQueuedCutsTheResponseShort(end: true);
         Assert.Equal(uses, features.Uses);
     }
 
@@ -158,21 +158,32 @@ public sealed unsafe class RequestStateTests : IDisposable
         Assert.Equal(0, logger.Open);
     }
 
-    [Fact]
-    public void EndThatCannotBeQueuedStillEndsTheRequest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PartThatCannotBeQueuedCutsTheResponseShort(bool end)
     {
         // a name without a value, which only another build of the .NET Framework side could send
         var headers = "\0\u0001X";
         fixed (char* h = headers)
         {
-            var flush = new NativeFlush() { StatusCode = 200, Headers = h, HeadersLength = headers.Length, End = 1 };
+            var flush = new NativeFlush() { StatusCode = 200, Headers = h, HeadersLength = headers.Length, End = end ? 1 : 0 };
             var p = (IntPtr)(&flush);
             Assert.Throws<InvalidOperationException>(() => { state.OnFlush((NativeFlush*)p); });
         }
 
         Assert.True(lifetime.Aborted);
         Assert.False(state.IsClientConnected);
-        Assert.False(state.Chunks.Writer.TryWrite(new ResponseChunk()));
+
+        // which the writer hears last, or middleware that keeps the response would take what came before for all of it
+        ResponseChunk? last = null;
+        while (state.Chunks.Reader.TryRead(out var chunk))
+            last = chunk;
+
+        Assert.True(last is { Failed: true });
+
+        // the end still ends the request
+        Assert.Equal(!end, state.Chunks.Writer.TryWrite(new ResponseChunk()));
     }
 
     [Fact]
@@ -339,6 +350,53 @@ public sealed unsafe class RequestStateTests : IDisposable
         state.OnWriteFailed();
         state.OnTaken(Take());
         Assert.Equal(NativeBridgeTable.ClientGone, waits ? state.FinishFlush() : Flush(0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhatFollowsAFailedFlushIsForNobody(bool waits)
+    {
+        // as ASP.NET's error page follows it. But not what the flush itself hands over, in one part or, with a large file, in more
+        if (waits)
+            Assert.Equal(NativeBridgeTable.Wait, Flush(Large));
+
+        lifetime.Leave();
+        if (waits)
+        {
+            Assert.Equal(NativeBridgeTable.ClientGone, state.FinishFlush());
+        }
+        else
+        {
+            Flush(10, wait: false);
+            Assert.Equal(NativeBridgeTable.ClientGone, Flush(10));
+        }
+
+        Flush(10);
+        Assert.Equal(waits ? new[] { false, true } : new[] { false, false, true }, Enumerable.Range(0, waits ? 2 : 3).Select(_ => Take().ForNobody).ToArray());
+    }
+
+    [Fact]
+    public void SoIsWhatFollowsTheAnswerThatTheClientHasGone()
+    {
+        // after which ASP.NET sends nothing more, if it asked for the page, but does if a module asked the worker request itself
+        Assert.True(state.OnIsClientConnected());
+        Flush(10);
+        lifetime.Leave();
+        Assert.False(state.OnIsClientConnected());
+        Flush(10);
+        Assert.Equal(new[] { false, true }, Enumerable.Range(0, 2).Select(_ => Take().ForNobody).ToArray());
+    }
+
+    [Fact]
+    public void WhatFollowsAspNetsOwnCloseIsNot()
+    {
+        // it takes the client for gone from then on, but the response ends in order
+        state.Close();
+        Assert.False(state.OnIsClientConnected());
+        Assert.Equal(NativeBridgeTable.ClientGone, Flush(10));
+        Flush(10);
+        Assert.Equal(new[] { false, false, false }, Enumerable.Range(0, 3).Select(_ => Take().ForNobody).ToArray());
     }
 
     [Fact]

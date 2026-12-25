@@ -16,6 +16,8 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 
 #if NET
+using System.IO.Pipelines;
+
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.Extensions.DependencyInjection;
@@ -273,12 +275,16 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
     }
 
     [Theory]
-    [InlineData("sync")]
-    [InlineData("async")]
-    public async Task SoDoesItBeforeTheServerCancelsItsTokens(string how)
+    [InlineData("sync", false)]
+    [InlineData("async", false)]
+    [InlineData("sync", true)]
+    [InlineData("async", true)]
+    public async Task SoDoesItBeforeTheServerCancelsItsTokens(string how, bool behindMiddleware)
     {
         // Kestrel takes no more of the response at once, but cancels its tokens only later, on the thread pool: when that is
-        // busy, after ASP.NET has asked. Here, not before the test ends
+        // busy, after ASP.NET has asked. Here, not before the test ends. Middleware may have put a body of its own in the place of
+        // the server's; and with a Content-Length, a client that has gone must not pass for one that left with all of it
+        const int Length = 30_000_000;
         using var late = new CancellationTokenSource();
         await using var host = await SiteHost.StartAsync((app, site) =>
         {
@@ -289,6 +295,8 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
                     var server = context.Features.Get<IConnectionLifetimeFeature>()!;
                     context.Features.Set<IConnectionLifetimeFeature>(new LateConnection(server, late.Token));
                     context.RequestAborted = late.Token;
+                    if (behindMiddleware)
+                        context.Response.Body = new PassingStream(context.Response.Body);
                 }
 
                 return next();
@@ -296,10 +304,13 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
             app.MapSystemWeb("/", site);
         });
 
+        // which compiles the page, for longer than the client below waits, maybe
         var token = Guid.NewGuid().ToString("N");
-        CreateFile(host, $"App_Data/{token}.bin", 30_000_000);
+        Assert.Equal("", await GetOutcomeAsync(host, token));
+
+        CreateFile(host, $"App_Data/{token}.bin", Length);
         using var connection = await RawConnection.OpenAsync(host.Address, slow: true);
-        await connection.SendAsync($"GET /Flood.ashx?how={how}&file={token}.bin&count=1&token={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        await connection.SendAsync($"GET /Flood.ashx?how={how}&file={token}.bin&count=1{(behindMiddleware ? $"&length={Length}" : "")}&token={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         Assert.StartsWith("HTTP/1.1 200 ", await connection.ReadSomeAsync());
         await Task.Delay(200);
         Assert.Equal("", await GetOutcomeAsync(host, token));
@@ -355,6 +366,9 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
 
         try
         {
+            // which compiles the page, for longer than the client below waits, maybe
+            Assert.Equal("", await GetOutcomeAsync(host, "a"));
+
             var token = Guid.NewGuid().ToString("N");
             CreateFile(host, $"App_Data/{token}.bin", 30_000_000);
             using var connection = await RawConnection.OpenAsync(host.Address, slow: true);
@@ -503,10 +517,52 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         // once the last of it is written, Kestrel itself says no more of the client
         var token = Guid.NewGuid().ToString("N");
         using var connection = await RawConnection.OpenAsync(host.Address);
-        await connection.SendAsync($"GET /Flood.ashx?how=watch&token={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        await connection.SendAsync($"GET /Flood.ashx?how=watch&length=8&token={token} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         await connection.ReadAsync("\r\n\r\nanswered");
         connection.Leave(reset);
         Assert.Equal("ended as the client has gone", await WaitForEndAsync(host, token));
+    }
+
+    [Theory]
+
+    // as the token of its connection says so, or before that does
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClientCanBeSeenToHaveGoneBehindMiddlewareToo(bool before)
+    {
+        // which must not take what the page has sent by then for all of it. It hears so by what comes out of the library's
+        // middleware, as the request's own token may say nothing yet
+        using var late = new CancellationTokenSource();
+        var end = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (!context.Request.Query.ContainsKey("how"))
+                {
+                    await next();
+                    return;
+                }
+
+                if (before)
+                    context.Features.Set<IConnectionLifetimeFeature>(new LateConnection(context.Features.Get<IConnectionLifetimeFeature>()!, late.Token));
+
+                context.RequestAborted = late.Token;
+                context.Response.Body = new PassingStream(context.Response.Body);
+                end.SetResult(await Record.ExceptionAsync(next));
+            });
+            app.MapSystemWeb("/", site);
+        });
+
+        // which compiles the page, for longer than the client below waits, maybe
+        Assert.Equal("", await GetOutcomeAsync(host, "a"));
+
+        using var connection = await RawConnection.OpenAsync(host.Address);
+        await connection.SendAsync("GET /Flood.ashx?how=watch&token=a HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        Assert.EndsWith("answered\r\n", await connection.ReadAsync("answered\r\n"));
+        connection.Leave(reset: true);
+        Assert.Equal("ended as the client has gone", await WaitForEndAsync(host, "a"));
+        Assert.IsType<OperationCanceledException>(await end.Task);
     }
 
     [Theory]
@@ -575,6 +631,9 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
             app.MapSystemWeb("/", site);
         });
 
+        // which compiles the page, for longer than the client below waits, maybe
+        Assert.Equal("", await GetOutcomeAsync(host, "a"));
+
         using var connection = await RawConnection.OpenAsync(host.Address, slow: true);
         await connection.SendAsync("GET /Flood.ashx?count=500&token=a HTTP/1.1\r\nHost: localhost\r\n\r\n");
         Assert.StartsWith("HTTP/1.1 200 ", await connection.ReadSomeAsync());
@@ -612,16 +671,48 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         Assert.Equal(HttpStatusCode.GatewayTimeout, (await response).StatusCode);
     }
 
-    [Fact]
-    public async Task ClientThatLeavesLeavesNoHalfResponseInACache()
+    [Theory]
+
+    // as the server's tokens say that it has gone, or before the request's does, or before either
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ClientThatLeavesLeavesNoHalfResponseInACache(bool beforeRequest, bool beforeConnection)
     {
+        // which would take ASP.NET's error page, sent as a flush fails, for the end of the response. Nor does it leave an error in
+        // the log, which would fail the test: an exception handler in front goes by the request's token to tell the two apart
+        using var late = new CancellationTokenSource();
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var host = await SiteHost.StartAsync((app, site) =>
         {
+            app.UseExceptionHandler(errors => errors.Run(context => Task.CompletedTask));
+            app.Use(async (context, next) =>
+            {
+                if (beforeConnection)
+                    context.Features.Set<IConnectionLifetimeFeature>(new LateConnection(context.Features.Get<IConnectionLifetimeFeature>()!, late.Token));
+
+                if (beforeRequest)
+                    context.RequestAborted = late.Token;
+
+                try
+                {
+                    await next();
+                }
+                finally
+                {
+                    if (context.Request.Query.ContainsKey("cache"))
+                        ended.TrySetResult();
+                }
+            });
             app.UseResponseCaching();
             app.MapSystemWeb("/", site);
         }, addServices: services => services.AddResponseCaching());
 
-        const string Request = "GET /Flood.ashx?count=100&token=a&cache=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        // which compiles the page, for longer than the client below waits, maybe
+        Assert.Equal("", await GetOutcomeAsync(host, "a"));
+
+        // by a path of its own, as the cache doesn't tell the queries of one apart: what it keeps would answer for the outcome
+        const string Request = "GET /Flood.ashx/kept?count=100&token=a&cache=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
         using (var connection = await RawConnection.OpenAsync(host.Address, slow: true))
         {
             await connection.SendAsync(Request);
@@ -630,12 +721,36 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         }
 
         Assert.Equal("ended by 0x800704CD", await WaitForEndAsync(host, "a"));
+
+        // and the cache has what it keeps
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(30));
         using (var connection = await RawConnection.OpenAsync(host.Address))
         {
             await connection.SendAsync(Request);
             var response = await connection.ReadAsync(null);
             Assert.Equal(100 * 64 * 1024, response.Substring(response.IndexOf("\r\n\r\n", StringComparison.Ordinal)).Count(c => c == 'x'));
         }
+    }
+
+    [Fact]
+    public async Task MiddlewareMayCollectTheResponseInTheServersMemory()
+    {
+        // and holds some of it between two writes of the host's, which would lose it if the host flushed the server's writer
+        const int Length = 1_000_000;
+        await using var host = await SiteHost.StartAsync((app, site) =>
+        {
+            app.Use(async (context, next) =>
+            {
+                var body = new CollectingStream(context.Response.BodyWriter);
+                context.Response.Body = body;
+                await next();
+                await body.EndAsync();
+            });
+            app.MapSystemWeb("/", site);
+        });
+
+        var bytes = CreateFile(host, "App_Data/collected.bin", Length);
+        Assert.Equal(bytes, await host.Client.GetByteArrayAsync($"/Flood.ashx?file=collected.bin&count=1&length={Length}&token=a"));
     }
 
 #endif
@@ -651,5 +766,47 @@ public sealed class DownloadTests : IClassFixture<SharedSiteFixture>
         public void Abort() => connection.Abort();
 
     }
+
+#if NET
+
+    /// <summary>
+    /// Collects what is written to it in the memory of <paramref name="server"/>, and sends that whenever it is full.
+    /// </summary>
+    sealed class CollectingStream(PipeWriter server) : MemoryStream
+    {
+
+        Memory<byte> memory;
+        int used;
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            for (var rest = buffer.AsMemory(offset, count); !rest.IsEmpty;)
+            {
+                // of a length that the host's writes are no multiple of
+                if (memory.IsEmpty)
+                    memory = server.GetMemory(1700).Slice(0, 1700);
+
+                var some = Math.Min(rest.Length, memory.Length - used);
+                rest.Slice(0, some).CopyTo(memory.Slice(used));
+                rest = rest.Slice(some);
+                used += some;
+                if (used == memory.Length)
+                    await EndAsync();
+            }
+        }
+
+        public async Task EndAsync()
+        {
+            server.Advance(used);
+            memory = default;
+            used = 0;
+            await server.FlushAsync();
+        }
+
+    }
+
+#endif
 
 }

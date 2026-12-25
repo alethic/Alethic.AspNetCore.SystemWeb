@@ -475,7 +475,7 @@ At Debug the host side adds:
   {Status}.`: the server refused the body, or the client left;
 - (215) `The response to {Path} was cut short.`: its client had gone, most likely;
 - (216) `ASP.NET could not finish its response to {Path}, which is answered with 500 if none of it had gone out, and
-  otherwise cut short: its client had gone, or the .NET Framework side has logged why.`;
+  otherwise cut short: its client had gone, or an error in the log says why.`;
 - (220) `The ASP.NET application for {VirtualPath} at {PhysicalPath} answered {Method} {Path} with an error that says
   the request was at fault: {Status}.`: a page that isn't there, say, which ASP.NET answers with 404, the error as the
   entry's exception;

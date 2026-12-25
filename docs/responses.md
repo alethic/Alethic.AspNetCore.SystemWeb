@@ -206,7 +206,10 @@ ASP.NET's own `executionTimeout` is in [threads](threads.md#threadabort-response
 
 - **When a response is cut short** and nothing else shows it, the mapping throws an `OperationCanceledException`,
   `ASP.NET's response was cut short.`, to the middleware in front of it. That is how request timeouts know to answer
-  504, and a cache not to keep the response. Middleware that catches exceptions sees it.
+  504, and a cache not to keep the response. Middleware that catches exceptions sees it. On .NET 10, if the client has
+  gone, `RequestAborted` has been cancelled by then, so ASP.NET Core's `UseExceptionHandler` and
+  `UseDeveloperExceptionPage` don't log it as an error. They still may with `UseRequestTimeouts` behind them, which puts
+  Kestrel's own token back as a timed request ends.
 - **Response caching**, ASP.NET Core's `UseResponseCaching`, keeps no half response: a client that leaves in the middle
   of a response leaves nothing in the cache, and the next request gets the whole response. On .NET Framework this is
   untested.

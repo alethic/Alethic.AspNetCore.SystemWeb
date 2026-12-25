@@ -274,7 +274,7 @@ static unsafe class HostBridge
     {
         try
         {
-            return RequestState.FromId(request).IsClientConnected ? 1 : 0;
+            return RequestState.FromId(request).OnIsClientConnected() ? 1 : 0;
         }
         catch
         {

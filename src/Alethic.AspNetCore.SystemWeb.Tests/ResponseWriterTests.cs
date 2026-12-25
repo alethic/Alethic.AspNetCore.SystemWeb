@@ -6,11 +6,18 @@ using System.IO;
 using System.IO.Pipelines;
 #endif
 using System.Linq;
+#if NET
+using System.Net;
+using System.Net.Sockets;
+#endif
 using System.Threading;
 using System.Threading.Tasks;
 
 using Alethic.AspNetCore.SystemWeb.Interop;
 
+#if NET
+using Microsoft.AspNetCore.Connections.Features;
+#endif
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 
@@ -251,6 +258,84 @@ public sealed class ResponseWriterTests : IDisposable
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("10")]
+    public async Task WhatIsForNobodyIsNoneOfTheResponse(string? contentLength)
+    {
+        // which it leaves unfinished, unless that was whole by then: no longer than its Content-Length says, in that case
+        var body = new ResponseStream();
+        context.Response.Body = body;
+        state.Chunks.Writer.TryWrite(CreateChunk(contentLength == null ? [] : ["Content-Length", contentLength], end: false));
+        var error = CreateChunk(null, end: true);
+        error.ForNobody = true;
+        state.Chunks.Writer.TryWrite(error);
+        state.Chunks.Writer.TryComplete();
+        await writer.WriteAsync();
+
+        Assert.Equal(10, body.Length);
+        Assert.Equal(contentLength == null ? typeof(OperationCanceledException) : null, Record.Exception(writer.ThrowIfCut)?.GetType());
+        Assert.DoesNotContain(log.Entries, entry => !entry.StartsWith("Debug ", StringComparison.Ordinal));
+    }
+
+#if NET
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task CutBeforeTheStartIsPutDownToTheClientOnlyIfTheConnectionHasGone(bool disposed, bool closed)
+    {
+        // or Kestrel, whose HTTP layer may not have heard yet that the client has gone, would log what comes out of the
+        // library's middleware as an error, and so would ASP.NET Core's exception handlers, which go by the request's token; but
+        // whoever gave the request up can still answer it, as long as somebody is there. The socket says that the client has gone
+        // where that was reset, and the connection's token where it has closed its side
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen();
+        using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await client.ConnectAsync(listener.LocalEndPoint!);
+        using var accepted = await listener.AcceptAsync();
+        context.Features.Set<IConnectionSocketFeature>(new ConnectionSocket(accepted));
+        context.Features.Set<IConnectionLifetimeFeature>(new Connection(closed));
+        if (disposed)
+            accepted.Dispose();
+
+        var given = new RequestState(context, log.Requests);
+        try
+        {
+            var error = CreateChunk([], end: true);
+            error.ForNobody = true;
+            given.Chunks.Writer.TryWrite(error);
+            given.Chunks.Writer.TryComplete();
+            var writing = new ResponseWriter(given);
+            await writing.WriteAsync();
+            Assert.Equal(disposed || closed, lifetime.Aborted);
+            Assert.Throws<OperationCanceledException>(writing.ThrowIfCut);
+            Assert.Equal(disposed || closed, context.RequestAborted.IsCancellationRequested);
+        }
+        finally
+        {
+            given.Free();
+        }
+    }
+
+    sealed class ConnectionSocket(Socket socket) : IConnectionSocketFeature
+    {
+
+        public Socket Socket => socket;
+
+    }
+
+    sealed class Connection(bool closed) : IConnectionLifetimeFeature
+    {
+
+        public CancellationToken ConnectionClosed { get => new CancellationToken(closed); set => throw new NotSupportedException(); }
+
+        public void Abort() => throw new NotSupportedException();
+
+    }
+#endif
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ServerIsToldOfACutByAnAbortAlone(bool started)
@@ -394,7 +479,12 @@ public sealed class ResponseWriterTests : IDisposable
 
         readonly CancellationTokenSource source = new CancellationTokenSource();
 
-        public CancellationToken RequestAborted { get => source.Token; set => throw new NotSupportedException(); }
+        public Lifetime()
+        {
+            RequestAborted = source.Token;
+        }
+
+        public CancellationToken RequestAborted { get; set; }
 
         public bool Aborted { get; private set; }
 
