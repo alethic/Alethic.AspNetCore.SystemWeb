@@ -36,6 +36,63 @@ public sealed class RequestValuesTests
         </script>
         """;
 
+#if !NET
+    /// <summary>
+    /// App_Code whose <c>AppInitialize</c>, which ASP.NET calls as it creates the AppDomain, loads the copy of <c>Shop.dll</c>
+    /// in the site's <c>plugins</c>.
+    /// </summary>
+    const string LoadingAppInitialize = """
+        public static class Plugins
+        {
+            public static void AppInitialize()
+            {
+                System.Reflection.Assembly.LoadFrom(System.Web.Hosting.HostingEnvironment.MapPath("~/plugins/Shop.dll"));
+            }
+        }
+        """;
+
+    /// <summary>
+    /// App_Code whose <c>AppInitialize</c> has the application look for a library that is missing in its <c>App_Data</c>.
+    /// </summary>
+    const string ResolvingAppInitialize = """
+        public static class Libraries
+        {
+            public static void AppInitialize()
+            {
+                System.AppDomain.CurrentDomain.AssemblyResolve += (sender, e) =>
+                {
+                    string dll = System.Web.Hosting.HostingEnvironment.MapPath("~/App_Data/" + new System.Reflection.AssemblyName(e.Name).Name + ".dll");
+                    return System.IO.File.Exists(dll) ? System.Reflection.Assembly.LoadFrom(dll) : null;
+                };
+            }
+        }
+        """;
+
+    /// <summary>
+    /// Writes how many assemblies called <c>Shop</c> the AppDomain has loaded, and whether the request's <c>order</c> is what
+    /// the application's own code calls a <c>Shop.Order</c>.
+    /// </summary>
+    const string OrderHandler = """
+        <%@ WebHandler Language="C#" Class="OrderHandler" %>
+
+        using System.Linq;
+
+        public class OrderHandler : System.Web.IHttpHandler
+        {
+            public bool IsReusable
+            {
+                get { return true; }
+            }
+
+            public void ProcessRequest(System.Web.HttpContext context)
+            {
+                bool isOrder = context.Items["order"] is Shop.Order;
+                context.Response.Write(System.AppDomain.CurrentDomain.GetAssemblies().Count(a => a.GetName().Name == "Shop") + " " + isOrder);
+            }
+        }
+        """;
+#endif
+
     /// <summary>
     /// <c>Values.ashx</c>, asked for the request's items of <paramref name="names"/>.
     /// </summary>
@@ -196,6 +253,106 @@ public sealed class RequestValuesTests
 
         Assert.Equal(HttpStatusCode.InternalServerError, (await host.Client.GetAsync(Items("settings"))).StatusCode);
         Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("Processing the request to /Values.ashx in ASP.NET AppDomain ") && entry.Contains("The request value \"settings\" couldn't be deserialized in ASP.NET's AppDomain: System.TypeLoadException: Could not load type 'Shop.Order' from assembly 'mscorlib, "));
+    }
+
+    /// <summary>
+    /// The log names what is missing, and not another library that the value's type names, which .NET Framework has in a version
+    /// of its own, as it does many of .NET 10's.
+    /// </summary>
+    [Fact]
+    public async Task LogNamesTheLibraryThatTheApplicationLacks()
+    {
+        var log = new LogCapture().Expect("couldn't be deserialized in ASP.NET's AppDomain");
+        await using var host = await SiteHost.StartAsync(configure: options => options.RequestValues["orders"] = _ =>
+            new StandIn("System.Collections.Generic.Dictionary`2[[System.Net.HttpStatusCode, System.Net.Primitives, Version=10.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a],[Shop.Order, Shop]]", typeof(object).Assembly.FullName), log: log);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await host.Client.GetAsync(Items("orders"))).StatusCode);
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("The request value \"orders\" couldn't be deserialized in ASP.NET's AppDomain: System.IO.FileNotFoundException: Could not load file or assembly 'Shop' or one of its dependencies."));
+    }
+
+    /// <summary>
+    /// An application may have loaded a copy of a library in its <c>bin</c> from another folder, as one with plug-ins does.
+    /// .NET Framework tells the two apart, and so do casts: the application's own code goes by the one in <c>bin</c>.
+    /// </summary>
+    [Fact]
+    public async Task ValueIsOfTheTypeThatTheApplicationsOwnCodeKnows()
+    {
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            var shop = Compiler.Compile(options.PhysicalPath, "bin", "Shop", "namespace Shop { [System.Serializable] public class Order { } }");
+            var plugins = Directory.CreateDirectory(Path.Combine(options.PhysicalPath, "plugins")).FullName;
+            File.Copy(shop, Path.Combine(plugins, "Shop.dll"));
+            Directory.CreateDirectory(Path.Combine(options.PhysicalPath, "App_Code"));
+            File.WriteAllText(Path.Combine(options.PhysicalPath, "App_Code", "Plugins.cs"), LoadingAppInitialize);
+            File.WriteAllText(Path.Combine(options.PhysicalPath, "Order.ashx"), OrderHandler);
+            options.RequestValues["order"] = _ => new StandIn("Shop.Order", "Shop");
+        });
+
+        Assert.Equal("2 True", await host.Client.GetStringAsync("/Order.ashx"));
+    }
+
+    /// <summary>
+    /// A type loads though another nested in the same class can't, for want of a library that the application doesn't have. The
+    /// compiler makes such types too, of async methods and iterators.
+    /// </summary>
+    [Fact]
+    public async Task ValueOfANestedTypeArrivesThoughAnotherInItsClassCantLoad()
+    {
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            var parts = Compiler.Compile(options.PhysicalPath, "elsewhere", "Parts", "namespace Parts { public class Part { } }");
+            Compiler.Compile(options.PhysicalPath, "bin", "Shop", "namespace Shop { public class Orders { [System.Serializable] public class Query { } class Spare : Parts.Part { } } }", parts);
+            options.RequestValues["query"] = _ => new StandIn("Shop.Orders+Query", "Shop");
+        });
+
+        Assert.Equal("Shop.Orders+Query: Shop.Orders+Query", Lines.Get(await host.Client.GetStringAsync(Items("query")), "query"));
+    }
+
+    /// <summary>
+    /// A nested type that can't load itself, for want of such a library, fails the request, by itself or as another's argument.
+    /// BinaryFormatter would take the class around it, and the application get an object that it can't tell from a real one.
+    /// </summary>
+    [Theory]
+    [InlineData("Shop.Order+Line", "Shop")]
+    [InlineData("Shop.Order+Line[]", "Shop")]
+    [InlineData("Shop.Order+Page`1[[System.Int32, mscorlib]]", "Shop")]
+    [InlineData("System.Collections.Generic.List`1[[Shop.Order+Line, Shop]]", "mscorlib")]
+    public async Task ValueOfANestedTypeThatCantLoadFailsItsRequest(string type, string assembly)
+    {
+        var log = new LogCapture().Expect("couldn't be deserialized in ASP.NET's AppDomain");
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            var parts = Compiler.Compile(options.PhysicalPath, "elsewhere", "Parts", "namespace Parts { [System.Serializable] public class Part { } }");
+            Compiler.Compile(options.PhysicalPath, "bin", "Shop", "namespace Shop { [System.Serializable] public class Order { [System.Serializable] public class Line : Parts.Part { } [System.Serializable] public class Page<T> : Parts.Part { } } }", parts);
+            options.RequestValues["lines"] = _ => new Hashtable { ["today"] = new StandIn(type, assembly) };
+        }, log: log);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await host.Client.GetAsync(Items("lines"))).StatusCode);
+        Assert.Contains(log.Entries, entry => entry.StartsWith("Error ", StringComparison.Ordinal) && entry.Contains("The request value \"lines\" couldn't be deserialized in ASP.NET's AppDomain: System.IO.FileNotFoundException: Could not load file or assembly 'Parts, "));
+    }
+
+    /// <summary>
+    /// A nested type that couldn't load as one request came may do so for the next, once the application can find what it was
+    /// missing.
+    /// </summary>
+    [Fact]
+    public async Task ValueOfANestedTypeArrivesOnceItCanLoad()
+    {
+        string parts = "", found = "";
+        var log = new LogCapture().Expect("couldn't be deserialized in ASP.NET's AppDomain");
+        await using var host = await SiteHost.StartAsync(configure: options =>
+        {
+            parts = Compiler.Compile(options.PhysicalPath, "elsewhere", "Parts", "namespace Parts { [System.Serializable] public class Part { } }");
+            found = Path.Combine(Directory.CreateDirectory(Path.Combine(options.PhysicalPath, "App_Data")).FullName, "Parts.dll");
+            Compiler.Compile(options.PhysicalPath, "bin", "Shop", "namespace Shop { [System.Serializable] public class Order { [System.Serializable] public class Line : Parts.Part { } } }", parts);
+            Directory.CreateDirectory(Path.Combine(options.PhysicalPath, "App_Code"));
+            File.WriteAllText(Path.Combine(options.PhysicalPath, "App_Code", "Libraries.cs"), ResolvingAppInitialize);
+            options.RequestValues["line"] = _ => new StandIn("Shop.Order+Line", "Shop");
+        }, log: log);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await host.Client.GetAsync(Items("line"))).StatusCode);
+        File.Copy(parts, found);
+        Assert.Equal("Shop.Order+Line: Shop.Order+Line", Lines.Get(await host.Client.GetStringAsync(Items("line")), "line"));
     }
 
     [Serializable]
