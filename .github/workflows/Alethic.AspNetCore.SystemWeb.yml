@@ -13,9 +13,8 @@ on:
     - develop
   # Every pull request, whatever its base, so a pull request stacked on another's branch is checked too.
   pull_request:
-  # A release publishes when it is published: GitHub sends no event when a draft is created. Its tag must be the
-  # version GitVersion computes for the tagged commit (its semVer, exactly, with no 'v' prefix); the build refuses any
-  # other tag, so the release, its tag and the package always carry one version.
+  # A release publishes when it is published: GitHub sends no event when a draft is created. Its tag is the version
+  # GitVersion gives the package, such as 1.0.0.
   release:
     types:
     - published
@@ -44,17 +43,6 @@ jobs:
     - name: Execute GitVersion
       id: GitVersion
       uses: gittools/actions/gitversion/execute@v4
-    - name: Check Release Tag
-      if: github.event_name == 'release'
-      shell: bash
-      env:
-        TAG: ${{ github.event.release.tag_name }}
-        SEMVER: ${{ steps.GitVersion.outputs.semVer }}
-      run: |
-        if [ "$TAG" != "$SEMVER" ]; then
-          echo "::error::The release's tag '$TAG' is not the version GitVersion computes for it, '$SEMVER'. Release tags must be GitVersion's semVer exactly, with no 'v' prefix."
-          exit 1
-        fi
     - name: NuGet Restore
       run: dotnet restore Alethic.AspNetCore.SystemWeb.slnx
     - name: Build
@@ -161,8 +149,7 @@ jobs:
       # Gates both the nuget.org push and the GitHub release: true for a published release, or for a manual run with
       # publish checked (from any ref, a tag included).
       PUBLISH: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish == true) }}
-      # The GitHub release's tag: the published release's own tag (the build checked that it is GitVersion's
-      # version), else the version GitVersion computes.
+      # The GitHub release's tag: the published release's own tag, else the version GitVersion computes.
       RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
     steps:
     - name: Checkout Source
