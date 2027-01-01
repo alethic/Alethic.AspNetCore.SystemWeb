@@ -415,6 +415,10 @@ side's line for each AppDomain says so:
 | `Overlapped` | the application goes offline at once, between attempts too: its AppDomain unloads before another is there, and the next answers with the file's content and 503 until the file goes; then the application recycles again |
 | `Never` | nothing, unless the file is there at the application's first request: then ASP.NET answers with the file's content and 503, ends the application about 10 s later, and the next request starts it again |
 
+ASP.NET looks for the file only in an application that it could initialize. With an `App_Code` that doesn't compile, or
+a `web.config` that doesn't parse, as partway through a deployment that copies them, requests get what they would
+[without the file](starting-and-stopping.md#a-broken-application-after-start), until that is put right.
+
 ## What a recycle loses
 
 - **What the AppDomain held in memory goes with it,** as with any AppDomain that unloads: in-process session state,

@@ -37,8 +37,8 @@ var userId = (string)HttpContext.Current.Items["Legacy.UserId"];   // null when 
 
 - **In the mapping's middleware,** on the server's thread that brings the request, once the middleware has the path that
   goes to ASP.NET, and before it reads any of the request's body or waits for an AppDomain. A request that then gets 503,
-  as no AppDomain is ready, has run them, and so has one that ASP.NET answers with why it could not initialize the
-  application.
+  as no AppDomain is ready, has run them, and so has one that ASP.NET answers itself, with why it could not initialize
+  the application or with an `App_Offline.htm`.
 - **Not for the 301, 400 and 404 that the middleware answers itself,** for a folder without its `/` or a hidden segment
   say: see [what a mapping answers by itself](mapping.md#what-a-mapping-answers-by-itself).
 - **Not for a warm-up request,** under `Overlapped`: a new AppDomain's warm-ups carry no request values. See
@@ -193,3 +193,12 @@ An application that ASP.NET could not initialize gets no values, of either kind,
 `web.config` doesn't parse, say, or its `App_Code` doesn't compile. ASP.NET then answers its requests with that error
 itself, and that error is what the log has. A value could only hide it: with a `web.config` that doesn't parse, for
 example, no type loads from the application's `bin`.
+
+Nor does a value that couldn't be deserialized keep an [`App_Offline.htm`](recycling.md#app_offlinehtm-in-each-mode)
+from being served. Partway through a deployment, the library that has its type may be gone from `bin`, with the file
+there meanwhile. The AppDomain is then created without the values, so the host starts too, and ASP.NET answers every
+request with the file's content and 503. The log has no error.
+
+That goes for an AppDomain whose first request comes with the file there. One that has had its first request runs the
+application until ASP.NET unloads it, and a request value that fails there still fails its request: the application
+never runs without a value that the host gave it.

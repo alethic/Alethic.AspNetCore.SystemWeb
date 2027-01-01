@@ -281,7 +281,8 @@ keeps an AppDomain's own data or settings, which is `APPBASE`, `APP_CONFIG_FILE`
 `ConfigurationBuilders.IgnoreLoadFailure`, or `System.Data.DataSetDefaultAllowedTypes`; a name that begins with `.`,
 since those are kept for ASP.NET's own; and a value that can't cross, as for `RequestValues`. As each AppDomain is
 created: a value that it can't deserialize, or a name that the application's start-up code has given data of its own,
-fails the creation. An application that ASP.NET could not initialize gets none of the values, so none can fail there.
+fails the creation. An application that ASP.NET could not initialize gets none of the values, so none can fail there. A
+value that can't be deserialized fails nothing either while an `App_Offline.htm` takes the application offline.
 
 ### `RequestValues`
 
@@ -300,7 +301,8 @@ mapping copies the dictionary: what changes it later does nothing. Names are com
 
 **Checked** at the mapping: an empty name, or a name with a `null` function, throws `ArgumentException`. At each
 request, in the middleware: what a function throws comes out of the middleware, and so does `InvalidOperationException`
-for a value that can't cross. A value that the application's AppDomain can't deserialize fails its request with 500.
+for a value that can't cross. A value that the application's AppDomain can't deserialize fails its request with 500,
+unless ASP.NET answers the request itself, as it could not initialize the application, or found an `App_Offline.htm`.
 
 ## `SystemWebRecycling`
 
